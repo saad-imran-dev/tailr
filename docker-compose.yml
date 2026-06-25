@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: tailr-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: tailr
+      POSTGRES_PASSWORD: tailr
+      POSTGRES_DB: tailr
+    ports:
+      - "55432:5432"
+    volumes:
+      - tailr-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tailr -d tailr"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  tailr-pgdata:

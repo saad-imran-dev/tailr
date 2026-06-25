@@ -1,0 +1,37 @@
+import "./globals.css"
+import Link from "next/link"
+import type { ReactNode } from "react"
+
+export const metadata = {
+  title: "Tailr",
+  description: "AI-tailored CV generator",
+}
+
+export default function RootLayout({ children }: { children: ReactNode }) {
+  return (
+    <html lang="en">
+      <body>
+        <nav className="no-print bg-white border-b">
+          <div className="max-w-5xl mx-auto px-6 py-3 flex items-center gap-6">
+            <Link href="/" className="font-bold text-lg">
+              Tailr
+            </Link>
+            <Link
+              href="/profile"
+              className="text-sm text-gray-700 hover:text-black"
+            >
+              Profile
+            </Link>
+            <Link
+              href="/generate"
+              className="text-sm text-gray-700 hover:text-black"
+            >
+              Generate CV
+            </Link>
+          </div>
+        </nav>
+        <main className="max-w-5xl mx-auto px-6 py-6">{children}</main>
+      </body>
+    </html>
+  )
+}

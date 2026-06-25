@@ -1,0 +1,83 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Profile {
+  id           String  @id @default(cuid())
+  name         String
+  email        String
+  phone        String?
+  location     String?
+  summary      String  @db.Text
+  githubUrl    String?
+  linkedinUrl  String?
+  portfolioUrl String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model Skill {
+  id              String  @id @default(cuid())
+  name            String  @unique
+  category        String
+  proficiency     Int
+  yearsExperience Float
+  notes           String?
+  experienceBullets ExperienceBullet[] @relation("ExperienceBulletSkills")
+  projectBullets    ProjectBullet[]    @relation("ProjectBulletSkills")
+}
+
+model Experience {
+  id        String   @id @default(cuid())
+  company   String
+  role      String
+  location  String?
+  startDate DateTime
+  endDate   DateTime?
+  order     Int      @default(0)
+  bullets   ExperienceBullet[]
+}
+
+model ExperienceBullet {
+  id           String     @id @default(cuid())
+  experienceId String
+  experience   Experience @relation(fields: [experienceId], references: [id], onDelete: Cascade)
+  text         String     @db.Text
+  order        Int        @default(0)
+  skills       Skill[]    @relation("ExperienceBulletSkills")
+}
+
+model Project {
+  id          String  @id @default(cuid())
+  name        String
+  description String  @db.Text
+  techUsed    String
+  link        String?
+  order       Int     @default(0)
+  bullets     ProjectBullet[]
+}
+
+model ProjectBullet {
+  id        String  @id @default(cuid())
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  text      String  @db.Text
+  order     Int     @default(0)
+  skills    Skill[] @relation("ProjectBulletSkills")
+}
+
+model Education {
+  id          String   @id @default(cuid())
+  institution String
+  degree      String
+  field       String?
+  country     String?
+  startDate   DateTime
+  endDate     DateTime?
+  order       Int      @default(0)
+}

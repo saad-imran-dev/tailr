@@ -1,0 +1,181 @@
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+const { prismaMock } = vi.hoisted(() => {
+  const model = () => ({
+    findFirst: vi.fn(),
+    findMany: vi.fn(),
+    create: vi.fn(),
+    update: vi.fn(),
+    delete: vi.fn(),
+  })
+  return {
+    prismaMock: {
+      profile: model(),
+      skill: model(),
+      experience: model(),
+      project: model(),
+      education: model(),
+      experienceBullet: model(),
+      projectBullet: model(),
+    },
+  }
+})
+vi.mock("@/lib/prisma", () => ({ prisma: prismaMock }))
+
+import { loadProfileSnapshot } from "../profile-snapshot"
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  // Sensible empty defaults; individual tests override.
+  prismaMock.profile.findFirst.mockResolvedValue(null)
+  prismaMock.skill.findMany.mockResolvedValue([])
+  prismaMock.experience.findMany.mockResolvedValue([])
+  prismaMock.project.findMany.mockResolvedValue([])
+  prismaMock.education.findMany.mockResolvedValue([])
+})
+
+describe("loadProfileSnapshot", () => {
+  it("returns a null profile when none exists", async () => {
+    const snapshot = await loadProfileSnapshot()
+    expect(snapshot.profile).toBeNull()
+    expect(snapshot.skills).toEqual([])
+  })
+
+  it("maps profile fields through", async () => {
+    prismaMock.profile.findFirst.mockResolvedValue({
+      id: "x",
+      name: "Ada",
+      email: "ada@example.com",
+      phone: null,
+      location: "London",
+      summary: "Summary",
+      githubUrl: "https://github.com/ada",
+      linkedinUrl: null,
+      portfolioUrl: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
+    const { profile } = await loadProfileSnapshot()
+    expect(profile).toEqual({
+      name: "Ada",
+      email: "ada@example.com",
+      phone: null,
+      location: "London",
+      summary: "Summary",
+      githubUrl: "https://github.com/ada",
+      linkedinUrl: null,
+      portfolioUrl: null,
+    })
+  })
+
+  it("maps skills and drops the internal relation fields", async () => {
+    prismaMock.skill.findMany.mockResolvedValue([
+      {
+        id: "s1",
+        name: "TS",
+        category: "Lang",
+        proficiency: 5,
+        yearsExperience: 6,
+        notes: "primary",
+      },
+    ])
+    const { skills } = await loadProfileSnapshot()
+    expect(skills).toEqual([
+      {
+        id: "s1",
+        name: "TS",
+        category: "Lang",
+        proficiency: 5,
+        yearsExperience: 6,
+        notes: "primary",
+      },
+    ])
+  })
+
+  it("formats experience dates as YYYY-MM-DD and flattens bullet skills to names", async () => {
+    prismaMock.experience.findMany.mockResolvedValue([
+      {
+        id: "e1",
+        company: "Co",
+        role: "Eng",
+        location: null,
+        startDate: new Date("2020-03-15T00:00:00.000Z"),
+        endDate: new Date("2022-06-30T00:00:00.000Z"),
+        order: 0,
+        bullets: [
+          {
+            id: "b1",
+            text: "Did things",
+            order: 0,
+            skills: [{ name: "TS" }, { name: "Go" }],
+          },
+        ],
+      },
+    ])
+    const { experiences } = await loadProfileSnapshot()
+    expect(experiences[0].startDate).toBe("2020-03-15")
+    expect(experiences[0].endDate).toBe("2022-06-30")
+    expect(experiences[0].bullets[0].skills).toEqual(["TS", "Go"])
+  })
+
+  it("keeps a null endDate for ongoing experiences", async () => {
+    prismaMock.experience.findMany.mockResolvedValue([
+      {
+        id: "e1",
+        company: "Co",
+        role: "Eng",
+        location: null,
+        startDate: new Date("2020-01-01T00:00:00.000Z"),
+        endDate: null,
+        order: 0,
+        bullets: [],
+      },
+    ])
+    const { experiences } = await loadProfileSnapshot()
+    expect(experiences[0].endDate).toBeNull()
+  })
+
+  it("maps projects with flattened bullet skills", async () => {
+    prismaMock.project.findMany.mockResolvedValue([
+      {
+        id: "p1",
+        name: "Proj",
+        description: "desc",
+        techUsed: "TS",
+        link: null,
+        order: 0,
+        bullets: [
+          { id: "pb1", text: "built", order: 0, skills: [{ name: "TS" }] },
+        ],
+      },
+    ])
+    const { projects } = await loadProfileSnapshot()
+    expect(projects[0].name).toBe("Proj")
+    expect(projects[0].bullets[0].skills).toEqual(["TS"])
+  })
+
+  it("formats education dates and preserves nullable fields", async () => {
+    prismaMock.education.findMany.mockResolvedValue([
+      {
+        id: "ed1",
+        institution: "Uni",
+        degree: "BSc",
+        field: null,
+        country: "UK",
+        startDate: new Date("2015-09-01T00:00:00.000Z"),
+        endDate: null,
+        order: 0,
+      },
+    ])
+    const { education } = await loadProfileSnapshot()
+    expect(education[0]).toEqual({
+      id: "ed1",
+      institution: "Uni",
+      degree: "BSc",
+      field: null,
+      country: "UK",
+      startDate: "2015-09-01",
+      endDate: null,
+    })
+  })
+})
