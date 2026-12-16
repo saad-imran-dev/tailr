@@ -198,3 +198,25 @@ describe("README: search and shortlist", () => {
     expect(readme).toMatch(/not covered by an automated browser test/)
   })
 })
+
+describe("README environment variables", () => {
+  // The first column of the "Environment variables" table.
+  const named = (() => {
+    const start = readme.indexOf("## Environment variables")
+    const next = readme.indexOf("\n## ", start + 1)
+    const table = readme.slice(start, next === -1 ? undefined : next)
+    return [...table.matchAll(/^\|([^|]+)\|/gm)].flatMap((m) =>
+      [...m[1].matchAll(/`([A-Z][A-Z0-9_]+)`/g)].map((x) => x[1]),
+    )
+  })()
+
+  it("finds the variables the README names", () => {
+    expect(named).toContain("DATABASE_URL")
+    expect(named).toContain("JOBSPY_SITES")
+  })
+
+  it("has every one of them in .env.example", () => {
+    const missing = named.filter((name) => !envKeys.includes(name))
+    expect(missing).toEqual([])
+  })
+})
