@@ -295,7 +295,7 @@ describe("matchRequirement", () => {
       ).toBe(false)
       expect(
         matchRequirement(
-          { text: "Spring Boot services", must: true },
+          { text: "Backend services in Spring", must: true },
           withSkills("Spring"),
         ).covered,
       ).toBe(true)
@@ -307,7 +307,7 @@ describe("matchRequirement", () => {
       ).toBe(false)
       expect(
         matchRequirement(
-          { text: "iOS apps in Swift", must: true },
+          { text: "Services written in Swift", must: true },
           withSkills("Swift"),
         ).covered,
       ).toBe(true)
@@ -856,19 +856,23 @@ describe("scoreJob", () => {
     expect(out.blockers[0]).toMatch(/^Requires 3\+ years/)
   })
 
-  it("applies the signals penalty", async () => {
+  it("applies the signals penalty only for two or more signals", async () => {
     const llm = fakeLlm({
       requirements: [{ text: "PostgreSQL", must: true }],
       summary: "s",
     })
-    const out = await scoreJob(
-      { ...posting, description: "PostgreSQL" },
-      snapshot(),
-      ["Very short description"],
-      NOW,
-      llm,
-    )
-    expect(out.score).toBe(4.5)
+    const score = async (signals: string[]) =>
+      (
+        await scoreJob(
+          { ...posting, description: "PostgreSQL" },
+          snapshot(),
+          signals,
+          NOW,
+          llm,
+        )
+      ).score
+    expect(await score(["Very short description"])).toBe(5)
+    expect(await score(["Very short description", "No location"])).toBe(4.5)
   })
 
   it("scores 1.0 with a blocker when the model finds no requirements", async () => {

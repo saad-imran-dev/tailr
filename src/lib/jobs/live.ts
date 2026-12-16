@@ -35,9 +35,28 @@ function isPublicHttpUrl(raw: string): boolean {
   const host = url.hostname.toLowerCase().replace(/\.+$/, "")
   if (!host.includes(".")) return false // also rejects "localhost" and IPv6 ("[::1]")
   if (/^\d+(\.\d+){3}$/.test(host)) return false // IPv4 literal (URL normalises numeric forms)
-  return !/\.(localhost|local|internal|intranet|private|svc|localdomain|lan|home|corp)$/.test(
+  return !/\.(localhost|local|internal|intranet|private|svc|localdomain|lan|home|corp|arpa|box|test|docker|example|invalid|cluster)$/.test(
     host,
   )
+}
+
+// Read the body as a stream and stop at the cap, so a huge or endless page is
+// never held in memory; the rest of the stream is cancelled.
+async function readCapped(res: Response, maxChars: number): Promise<string> {
+  if (!res.body) return ""
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ""
+  try {
+    while (text.length < maxChars) {
+      const { done, value } = await reader.read()
+      if (done) break
+      text += decoder.decode(value, { stream: true })
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
+  return text.slice(0, maxChars)
 }
 
 // Anything uncertain is "unknown": a network error, a block (403, 429), a
@@ -84,15 +103,13 @@ export async function checkLive(
 
     let body: string
     try {
-      body = await res.text()
+      body = await readCapped(res, MAX_BODY_CHARS)
     } catch {
       return "unknown"
     }
     // Visible text only: closed phrases inside scripts, styles or attributes
     // (an SPA's "page not found" route, say) do not mean the job is closed.
-    return CLOSED_RE.test(htmlToText(body.slice(0, MAX_BODY_CHARS)))
-      ? "closed"
-      : "open"
+    return CLOSED_RE.test(htmlToText(body)) ? "closed" : "open"
   }
   return "unknown" // more than MAX_REDIRECTS redirects
 }

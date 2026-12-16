@@ -43,19 +43,6 @@ const MAX_DESCRIPTION_CHARS = 12_000
 const MAX_REQUIREMENTS = 15
 const YEAR_MS = 365.25 * 86_400_000
 
-function tokens(text: string): Set<string> {
-  const out = new Set<string>()
-  for (const raw of text
-    .toLowerCase()
-    .match(/[\p{L}\p{N}][\p{L}\p{N}+#.]*/gu) ?? []) {
-    let t = raw.replace(/\.+$/, "")
-    // Light plural folding, applied to both sides so "pipelines" meets "pipeline".
-    if (t.length > 4 && t.endsWith("s") && !t.endsWith("ss")) t = t.slice(0, -1)
-    if (t.length >= 3 && !STOP_WORDS.has(t)) out.add(t)
-  }
-  return out
-}
-
 // Skill names that are also everyday English words ("Go", "Spring", "Swift").
 // They (and single-letter names such as "R" and "C") only match with the exact
 // case, as whole tokens. Other short names (Git, SQL, AWS, PHP, iOS, CSS, npm)
@@ -75,26 +62,196 @@ const COMMON_WORD_SKILLS = new Set([
   "julia",
   "nest",
   "spark",
+  "rest",
+  "make",
+  "chef",
+  "puppet",
+  "unity",
+  "bash",
 ])
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
+const isStrictName = (name: string) =>
+  name.length === 1 || COMMON_WORD_SKILLS.has(name.toLowerCase())
+
+// Spellings of one technology. The first is the canonical one. A strict spelling
+// ("Go", "Nest", "REST") keeps its exact-case rule, so a plain "go" or "rest" is
+// never read as the technology; a spelling that is not an ordinary word is
+// matched in any case, in the requirement, in a bullet and in a skill name.
+const ALIAS_GROUPS: string[][] = [
+  ["Node.js", "NodeJS", "Node JS", "Node"],
+  ["PostgreSQL", "Postgres", "psql"],
+  ["TypeScript", "TS"],
+  ["JavaScript", "JS"],
+  ["NestJS", "Nest.js", "Nest JS", "Nest"],
+  ["AWS", "Amazon Web Services"],
+  ["Kubernetes", "k8s"],
+  ["Golang", "Go"],
+  ["CI/CD", "CI CD", "CI / CD", "CI-CD", "CICD"],
+  ["REST", "RESTful"],
+  ["MongoDB", "Mongo"],
+]
+
+const squeeze = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "")
+
+const GROUP_OF = new Map<string, string[]>()
+const TOKEN_ALIAS = new Map<string, string>()
+const PHRASE_ALIASES: [RegExp, string][] = []
+for (const group of ALIAS_GROUPS) {
+  const canon = squeeze(group[0])
+  for (const spelling of group) {
+    GROUP_OF.set(spelling.toLowerCase(), group)
+    if (isStrictName(spelling)) continue
+    if (/[\s/-]/.test(spelling)) {
+      PHRASE_ALIASES.push([
+        new RegExp(
+          `(?<![\\p{L}\\p{N}])${escapeRegex(spelling).replace(/ /g, "\\s*")}(?![\\p{L}\\p{N}])`,
+          "giu",
+        ),
+        canon.toUpperCase(),
+      ])
+    } else {
+      TOKEN_ALIAS.set(spelling.toLowerCase(), canon)
+    }
+  }
+}
+
+// Multi-word spellings ("Amazon Web Services", "CI / CD") become one word; the
+// capitals keep it looking like a technology name to looksTechnical.
+const canonText = (text: string) =>
+  PHRASE_ALIASES.reduce((t, [re, canon]) => t.replace(re, canon), text)
+
 // Whole-name match: "Java" is not in "JavaScript", "C" is not in "C++". A strict
 // name also refuses a neighbouring "-" or "&" ("go-to-market", "R&D"); "/" and
-// "," separate tokens, so "Python/Go" and "Go/Python" both name Go.
+// "," separate tokens, so "Python/Go" and "Go/Python" both name Go. A short
+// spelling ("JS", "TS") is not read inside "Node.js".
+function spellingMatcher(spelling: string): (text: string) => boolean {
+  const strict = isStrictName(spelling)
+  const behind = strict
+    ? "(?<![\\p{L}\\p{N}\\-&])"
+    : spelling.length <= 2
+      ? "(?<![\\p{L}\\p{N}.])"
+      : "(?<![\\p{L}\\p{N}])"
+  const pattern = strict
+    ? new RegExp(
+        `${behind}${escapeRegex(spelling)}(?![\\p{L}\\p{N}+#\\-&])`,
+        "u",
+      )
+    : new RegExp(`${behind}${escapeRegex(spelling)}(?![\\p{L}\\p{N}+#])`, "iu")
+  return (text) => pattern.test(text)
+}
+
 function skillMatcher(name: string): ((text: string) => boolean) | null {
   const clean = name.trim()
   if (!clean) return null
-  const strict =
-    clean.length === 1 || COMMON_WORD_SKILLS.has(clean.toLowerCase())
-  const escaped = escapeRegex(clean)
-  const pattern = strict
-    ? new RegExp(
-        `(?<![\\p{L}\\p{N}\\-&])${escaped}(?![\\p{L}\\p{N}+#\\-&])`,
-        "u",
-      )
-    : new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}+#])`, "iu")
-  return (text) => pattern.test(text)
+  const group = GROUP_OF.get(clean.toLowerCase()) ?? [clean]
+  // The profile's own spelling keeps its case; the others use the table's.
+  const matchers = group.map((spelling) =>
+    spellingMatcher(
+      spelling.toLowerCase() === clean.toLowerCase() ? clean : spelling,
+    ),
+  )
+  return (text) => matchers.some((matches) => matches(text))
+}
+
+// Words that name no technology or skill, so sharing them proves nothing: a
+// requirement is matched on its other words when it has any. Stemmed, like
+// the words they are compared with.
+const GENERIC_WORDS = new Set(
+  `unit test built build user system service data design develop development developer
+  application code team architecture scalable engineer write writ wrote written`
+    .split(/\s+/)
+    .filter(Boolean),
+)
+
+// Light stemming, applied to both sides: plural "s" (4 letters or more),
+// "-ing", "-ed", "-ized" and "-ization", so "designing" meets "designed" and
+// "Dockerized" meets "Docker". A word that is an alias for a technology becomes
+// its canonical spelling instead.
+function canonToken(raw: string): string | null {
+  let t = raw.toLowerCase().replace(/\.+$/, "")
+  const alias = TOKEN_ALIAS.get(t)
+  if (alias) return alias
+  if (STOP_WORDS.has(t)) return null
+  if (t.length >= 4 && t.endsWith("s") && !t.endsWith("ss")) t = t.slice(0, -1)
+  if (t.length >= 10 && t.endsWith("ization")) t = t.slice(0, -7)
+  else if (t.length >= 8 && t.endsWith("ized")) t = t.slice(0, -4)
+  else if (t.length >= 7 && t.endsWith("ing")) t = t.slice(0, -3)
+  else if (t.length >= 6 && t.endsWith("ed")) t = t.slice(0, -2)
+  return t.length >= 3 && !STOP_WORDS.has(t) ? t : null
+}
+
+const WORD_RE = /[\p{L}\p{N}][\p{L}\p{N}+#.]*/gu
+
+function tokens(text: string): Set<string> {
+  const out = new Set<string>()
+  for (const raw of canonText(text).match(WORD_RE) ?? []) {
+    const t = canonToken(raw)
+    if (t) out.add(t)
+  }
+  return out
+}
+
+// Everything the profile mentions, for judging whether a requirement that names
+// one of its skills is really about that skill.
+function profileVocabulary(snapshot: ProfileSnapshot): Set<string> {
+  const text = [
+    ...snapshot.skills.map((s) => s.name),
+    ...snapshot.experiences.flatMap((e) => [
+      e.role,
+      ...e.bullets.map((b) => `${b.text} ${b.skills.join(" ")}`),
+    ]),
+    ...snapshot.projects.flatMap((p) => [
+      p.name,
+      p.techUsed,
+      ...p.bullets.map((b) => `${b.text} ${b.skills.join(" ")}`),
+    ]),
+  ].join("\n")
+  return tokens(text)
+}
+
+// A technology name is written with a capital inside the sentence ("Airflow"),
+// with capitals or digits inside the word ("gRPC", "SSIS"), never as plain
+// lower case.
+const looksTechnical = (raw: string, first: boolean) =>
+  /\p{Lu}/u.test(raw.slice(1)) ||
+  /\d/.test(raw) ||
+  (!first && /^\p{Lu}/u.test(raw))
+
+// "SQL Server" is not SQL, "React Native mobile apps" is not React, "Python for
+// data engineering with Airflow" is not Python. A requirement that names a
+// skill of the profile counts as met by it only when, in one of its
+// alternatives ("A or B", "A and B", "A, B"), the skill is mentioned and the
+// technologies the profile does not show are fewer than the ones it does.
+function mentionIsTheSkill(
+  text: string,
+  named: { skill: { name: string }; mentions: (text: string) => boolean }[],
+  vocabulary: Set<string>,
+): boolean {
+  const alternatives = canonText(text).split(/\s+(?:or|and)\s+|\s*[/,;]\s*/i)
+  return alternatives.some((alternative) => {
+    const mentioned = named.filter(({ mentions }) => mentions(alternative))
+    if (mentioned.length === 0) return false
+    // Only a technology or a named skill counts as shown: a plain word the
+    // profile happens to use ("app") proves nothing.
+    const skillWords = new Set(
+      mentioned.flatMap(({ skill }) => [...tokens(skill.name)]),
+    )
+    let known = 0
+    let unknown = 0
+    let first = true
+    for (const raw of alternative.match(WORD_RE) ?? []) {
+      const t = canonToken(raw)
+      const isFirst = first
+      first = false
+      if (!t || GENERIC_WORDS.has(t)) continue
+      const technical = looksTechnical(raw, isFirst)
+      if (vocabulary.has(t) && (technical || skillWords.has(t))) known++
+      else if (technical && !vocabulary.has(t)) unknown++
+    }
+    return unknown === 0 || unknown < known
+  })
 }
 
 const fold = (s: string) =>
@@ -242,25 +399,45 @@ export function matchRequirement(
   if (req.kind === "language") return matchLanguage(req, snapshot)
   if (req.kind === "soft") return uncovered(req)
 
-  const reqTokens = tokens(req.text)
-  // One keyword (e.g. "Kubernetes") can only ever share one token.
-  const needed = Math.min(2, reqTokens.size)
+  // Only the words that name something count, unless there are none ("unit
+  // testing"). One keyword (e.g. "Kubernetes") can only ever share one token.
+  const reqTokens = [...tokens(req.text)]
+  const specific = reqTokens.filter((t) => !GENERIC_WORDS.has(t))
+  const pool = specific.length > 0 ? specific : reqTokens
+  const needed = Math.min(2, pool.length)
 
-  const named = snapshot.skills.flatMap((skill) => {
+  const skillsNamed = snapshot.skills.flatMap((skill) => {
     const mentions = skillMatcher(skill.name)
     return mentions?.(req.text) ? [{ skill, mentions }] : []
   })
+  const named = mentionIsTheSkill(
+    req.text,
+    skillsNamed,
+    profileVocabulary(snapshot),
+  )
+    ? skillsNamed
+    : []
 
   const bullets = [
-    ...snapshot.experiences.flatMap((e) => e.bullets),
-    ...snapshot.projects.flatMap((p) => p.bullets),
+    ...snapshot.experiences.flatMap((e) =>
+      e.bullets.map((bullet) => ({ bullet, role: e.role })),
+    ),
+    ...snapshot.projects.flatMap((p) =>
+      p.bullets.map((bullet) => ({ bullet, role: "" })),
+    ),
   ]
 
-  let best: { bullet: (typeof bullets)[number]; rank: number } | null = null
-  for (const bullet of bullets) {
-    const bulletTokens = tokens(`${bullet.text} ${bullet.skills.join(" ")}`)
-    let overlap = 0
-    for (const t of reqTokens) if (bulletTokens.has(t)) overlap++
+  let best: {
+    bullet: (typeof bullets)[number]["bullet"]
+    rank: number
+  } | null = null
+  for (const { bullet, role } of bullets) {
+    // The role counts as part of the bullet: a "Backend" engineer's bullet is
+    // backend work.
+    const bulletTokens = tokens(
+      `${bullet.text} ${bullet.skills.join(" ")} ${role}`,
+    )
+    const overlap = pool.filter((t) => bulletTokens.has(t)).length
     const bulletSkills = bullet.skills.map((s) => s.trim().toLowerCase())
     const skillHits = named.filter(
       ({ skill, mentions }) =>
@@ -383,12 +560,25 @@ export function computeScore(input: {
   const pool = judged.length > 0 ? judged : input.matched
   const musts = pool.filter((r) => r.must)
   const basis = musts.length > 0 ? musts : pool
-  const coverage = basis.filter((r) => r.covered).length / basis.length
 
+  // The main language or framework counts double, and missing it is named.
+  const weight = (r: MatchedRequirement) => (r.core ? 2 : 1)
+  const total = basis.reduce((sum, r) => sum + weight(r), 0)
+  const met = basis.reduce((sum, r) => sum + (r.covered ? weight(r) : 0), 0)
+  const coverage = met / total
+  const missingCore = basis.filter((r) => r.core && !r.covered)
+  if (missingCore.length > 0) {
+    blockers.push(
+      `Missing core stack: ${missingCore.map((r) => r.text).join("; ")}`,
+    )
+  }
+
+  // One ghost signal is shown but is too common ("Listed on 3 or more boards",
+  // "No location") to cost anything; two or more cost half a point.
   const raw =
     1 +
     4 * coverage -
-    (input.signals.length > 0 ? 0.5 : 0) -
+    (input.signals.length >= 2 ? 0.5 : 0) -
     (yearsBlocker ? 1 : 0)
   const score = Math.round(Math.min(5, Math.max(1, raw)) * 10) / 10
   return { score, blockers }

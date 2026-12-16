@@ -79,11 +79,12 @@ describe("checkLive", () => {
 
   it("gives unknown when the body cannot be read", async () => {
     const { f } = fakeFetch(() => {
-      const res = new Response("x", { status: 200 })
-      res.text = async () => {
-        throw new Error("stream broke")
-      }
-      return res
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.error(new Error("stream broke"))
+        },
+      })
+      return new Response(body, { status: 200 })
     })
     expect(await checkLive(job(), f)).toBe("unknown")
   })
@@ -356,6 +357,13 @@ describe("checkLive host guard", () => {
     "http://x.lan/",
     "http://x.home/",
     "http://x.corp/",
+    "http://router.home.arpa/",
+    "http://fritz.box/",
+    "http://printer.test/",
+    "http://x.docker/",
+    "http://x.example/",
+    "http://x.invalid/",
+    "http://api.x.cluster/",
     "http://x.svc./",
     "http://wiki/",
     "http://intranet/",
@@ -409,5 +417,63 @@ describe("checkLive host guard", () => {
       expect(await checkLive(job({ url }), f)).toBe("open")
       expect(calls).toHaveLength(1)
     }
+  })
+})
+
+describe("checkLive body reading", () => {
+  // A body that never ends: each pull is 64 KB of text, and the stream records
+  // how much was pulled and whether the reader was cancelled.
+  const endless = (opening = "") => {
+    const state = { pulls: 0, cancelled: false }
+    const chunk = new TextEncoder().encode("a".repeat(65_536))
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        state.pulls++
+        controller.enqueue(
+          state.pulls === 1 && opening
+            ? new TextEncoder().encode(opening)
+            : chunk,
+        )
+      },
+      cancel() {
+        state.cancelled = true
+      },
+    })
+    return { state, res: new Response(body, { status: 200 }) }
+  }
+
+  it("stops reading after the character cap and cancels the stream", async () => {
+    const { state, res } = endless()
+    const { f } = fakeFetch(res)
+    expect(await checkLive(job(), f)).toBe("open")
+    // 300,000 characters is under 5 chunks of 64 KB; allow a little read-ahead
+    expect(state.pulls).toBeLessThan(10)
+    expect(state.cancelled).toBe(true)
+  })
+
+  it("still finds a closed notice near the top of an endless page", async () => {
+    const { state, res } = endless("<p>This position has been filled.</p>")
+    const { f } = fakeFetch(res)
+    expect(await checkLive(job(), f)).toBe("closed")
+    expect(state.pulls).toBeLessThan(10)
+    expect(state.cancelled).toBe(true)
+  })
+
+  it("reads a body that is split mid-character", async () => {
+    const bytes = new TextEncoder().encode("<p>Job expired: caf\u00e9</p>")
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.slice(0, 22)) // ends inside the two bytes of "é"
+        controller.enqueue(bytes.slice(22))
+        controller.close()
+      },
+    })
+    const { f } = fakeFetch(new Response(body, { status: 200 }))
+    expect(await checkLive(job(), f)).toBe("closed")
+  })
+
+  it("treats an empty body as open", async () => {
+    const { f } = fakeFetch(new Response(null, { status: 200 }))
+    expect(await checkLive(job(), f)).toBe("open")
   })
 })
