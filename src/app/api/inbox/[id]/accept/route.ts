@@ -1,3 +1,4 @@
+import { inboxGuard } from "@/lib/inbox/guard"
 import { isPlainId } from "@/lib/inbox/ids"
 import { acceptSuggestion } from "@/lib/mail/effects"
 import { NextResponse } from "next/server"
@@ -9,7 +10,9 @@ type Ctx = { params: Promise<{ id: string }> }
 // The owner accepts a pending suggestion. It is judged against the packet's
 // status now (forward only, never "applied"): a suggestion that is no longer
 // forward is a 409 and nothing changes.
-export async function POST(_req: Request, { params }: Ctx) {
+export async function POST(req: Request, { params }: Ctx) {
+  const refused = inboxGuard(req)
+  if (refused) return refused
   const { id } = await params
   if (!isPlainId(id)) {
     return NextResponse.json({ error: "not_found" }, { status: 404 })

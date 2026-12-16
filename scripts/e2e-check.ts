@@ -1483,10 +1483,19 @@ async function partMail() {
       )
       const ctx = (id: string) => ({ params: Promise.resolve({ id }) })
       const post = (b?: unknown) =>
-        new Request("http://x", {
+        new Request("http://localhost/x", {
           method: "POST",
+          headers: { "x-tailr-action": "sync" },
           body: b === undefined ? undefined : JSON.stringify(b),
         })
+      const noHeader = await assignRoute(
+        new Request("http://localhost/x", {
+          method: "POST",
+          body: JSON.stringify({ applicationId: "a" }),
+        }),
+        ctx(ev.id),
+      )
+      check(noHeader.status === 403, `no header ${noHeader.status}`)
       const bad = await assignRoute(post({ applicationId: "../x" }), ctx(ev.id))
       check(bad.status === 400, `bad body ${bad.status}`)
       const assigned = await assignRoute(

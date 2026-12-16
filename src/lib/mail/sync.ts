@@ -215,8 +215,45 @@ async function run(
       // (the read takes the newest messages, so this is bounded).
       const from = !row || row.uidValidity !== validity ? 0 : row.lastUid
       let found: Awaited<ReturnType<MailSource["fetchSince"]>>
+      // The UID this folder was stopped on last time, if the cursor is still the
+      // same one (a new validity number means the UIDs mean nothing).
+      const stuck = row && row.uidValidity === validity ? row.stuckUid : 0
       try {
-        found = await source.fetchSince(folder, from)
+        try {
+          found = await source.fetchSince(folder, from)
+        } catch (first) {
+          // Stopped by refused messages on the same first UID as last time: that
+          // message is the problem. It is skipped, once, and the read goes on.
+          if (
+            first instanceof MailError &&
+            first.code === "imap_read_failed" &&
+            first.uid !== undefined &&
+            first.uid === stuck
+          ) {
+            found = await source.fetchSince(folder, from, {
+              skipUids: [first.uid],
+            })
+          } else {
+            if (
+              first instanceof MailError &&
+              first.code === "imap_read_failed" &&
+              first.uid !== undefined
+            ) {
+              // The first stop: remembered, so a second one on it is recognised.
+              await prisma.mailSync.upsert({
+                where: { folder },
+                create: {
+                  folder,
+                  uidValidity: validity,
+                  lastUid: from,
+                  stuckUid: first.uid,
+                },
+                update: { uidValidity: validity, stuckUid: first.uid },
+              })
+            }
+            throw first
+          }
+        }
       } catch (err) {
         // A read that fails after the folder was opened (a timeout, a dropped
         // connection, a refusal) is this folder's warning: the other folder and
@@ -314,7 +351,7 @@ async function run(
       await prisma.mailSync.upsert({
         where: { folder },
         create: { folder, uidValidity: validity, lastUid: cursor },
-        update: { uidValidity: validity, lastUid: cursor },
+        update: { uidValidity: validity, lastUid: cursor, stuckUid: 0 },
       })
     } catch (err) {
       // A folder the server does not have is a warning; a failed connection or

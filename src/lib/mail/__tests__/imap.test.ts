@@ -87,6 +87,8 @@ function fakeClient(opts: {
   scripted?: Record<number, unknown[]>
   // The code of the dropped connection (default NoConnection).
   dropCode?: string
+  // The connection drops on exactly these fetchOne calls (1 = the first).
+  dropAt?: number[]
 }) {
   const calls: { name: string; args: unknown[] }[] = []
   const accessed: string[] = []
@@ -145,6 +147,11 @@ function fakeClient(opts: {
       if (opts.hangUids?.includes(uid)) await new Promise(() => {})
       const scripted = opts.scripted?.[uid]
       if (scripted && scripted.length > 0) throw scripted.shift()
+      if (opts.dropAt?.includes(fetches)) {
+        throw Object.assign(new Error("Connection not available"), {
+          code: opts.dropCode ?? "NoConnection",
+        })
+      }
       if (opts.dropOnFetch !== undefined && fetches >= opts.dropOnFetch) {
         throw Object.assign(new Error("Connection not available"), {
           code: opts.dropCode ?? "NoConnection",
@@ -953,6 +960,34 @@ describe("what was fetched before a failure is kept (partial results)", () => {
     expect(r2.lastUid).toBe(12)
   })
 
+  it("a drop on the FIRST message that recovers on a new connection stores the message: nothing is skipped", async () => {
+    const f = fakeClient({ messages: from10(3), dropAt: [1] })
+    const out = await source(f).fetchSince("INBOX", 10)
+    expect(uids(out)).toEqual([11, 12, 13])
+    expect(out.skipped).toEqual([])
+    expect(out.warning).toBeUndefined()
+    // Two connections were made: the first dropped, the second read.
+    expect(f.calls.filter((c) => c.name === "connect")).toHaveLength(2)
+  })
+
+  it("two drops on the first message (the retry drops as well): it is skipped with a code, after exactly one retry", async () => {
+    const f = fakeClient({ messages: from10(3), dropAt: [1, 2] })
+    const out = await source(f).fetchSince("INBOX", 10)
+    expect(out.skipped).toEqual([{ uid: 11, code: "message_timeout" }])
+    expect(out.warning).toBe("imap_connection_lost")
+    expect(out.lastUid).toBe(11)
+    expect(f.calls.filter((c) => c.name === "connect")).toHaveLength(2)
+    expect(f.calls.filter((c) => c.name === "fetchOne")).toHaveLength(2)
+  })
+
+  it("a drop after the first message is not retried on a new connection (what was read is kept)", async () => {
+    const f = fakeClient({ messages: from10(5), dropAt: [3] })
+    const out = await source(f).fetchSince("INBOX", 10)
+    expect(uids(out)).toEqual([11, 12])
+    expect(out.warning).toBe("imap_connection_lost")
+    expect(f.calls.filter((c) => c.name === "connect")).toHaveLength(1)
+  })
+
   it("a message that stalls is tried ONCE more, then skipped as message_timeout; the read ends there with what came before", async () => {
     const f = fakeClient({ messages: from10(5), hangUids: [13] })
     const out = await settle(
@@ -1091,6 +1126,34 @@ describe("three failures in a row end the read (the breaker)", () => {
     await expect(source(f).fetchSince("INBOX", 10)).rejects.toMatchObject({
       code: "imap_read_failed",
     })
+  })
+})
+
+describe("a folder stopped twice on the same UID goes past it (m-4)", () => {
+  it("the breaker error says which UID the refusals started at", async () => {
+    const f = fakeClient({ messages: from10(5), poison: [11, 12, 13] })
+    await expect(source(f).fetchSince("INBOX", 10)).rejects.toMatchObject({
+      code: "imap_read_failed",
+      uid: 11,
+    })
+  })
+
+  it("a UID in skipUids is not fetched: it comes back skipped with a code, the cursor goes past it and the rest is read", async () => {
+    const f = fakeClient({ messages: from10(5), poison: [11, 12, 13] })
+    const out = await source(f).fetchSince("INBOX", 10, { skipUids: [11] })
+    // 12 and 13 are still refused: two in a row is not the breaker.
+    expect(out.skipped.map((x) => x.uid)).toEqual([11, 12, 13])
+    expect(uids(out)).toEqual([14, 15])
+    const fetched = f.calls
+      .filter((c) => c.name === "fetchOne")
+      .map((c) => String(c.args[0]))
+    expect(fetched).not.toContain("11")
+  })
+
+  it("without skipUids nothing changes", async () => {
+    const f = fakeClient({ messages: from10(3) })
+    const out = await source(f).fetchSince("INBOX", 10)
+    expect(uids(out)).toEqual([11, 12, 13])
   })
 })
 

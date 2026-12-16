@@ -34,12 +34,15 @@ export const IMAP_LIMITS = {
 
 export class MailError extends Error {
   readonly code: string
+  // Only for imap_read_failed: the UID the refused messages started at.
+  readonly uid?: number
   // The message is a fixed text or the code itself: never anything the server
   // or a mail said.
-  constructor(code: string, message?: string) {
+  constructor(code: string, message?: string, uid?: number) {
     super(message ?? code)
     this.name = "MailError"
     this.code = code
+    this.uid = uid
   }
 }
 
@@ -74,7 +77,13 @@ export type FetchResult = {
 export interface MailSource {
   folders(): string[]
   uidValidity(folder: string): Promise<string>
-  fetchSince(folder: string, lastUid: number): Promise<FetchResult>
+  // skipUids: messages not to fetch at all (they come back skipped with a code):
+  // the sync passes a UID the folder was stopped on twice in a row.
+  fetchSince(
+    folder: string,
+    lastUid: number,
+    options?: { skipUids?: number[] },
+  ): Promise<FetchResult>
 }
 
 // ------------------------------------------------------------ parsing
@@ -356,6 +365,13 @@ type ReadState = {
   // Refused messages in a row, and the cursor before the first of them.
   failures: number
   lastUidBeforeFailures: number
+  // The UID the current streak of refusals started at.
+  firstFailedUid: number
+  // A connection that dropped on the first message was already tried once on a
+  // new connection.
+  reconnected: boolean
+  droppedOnFirst: boolean
+  skipUids: Set<number>
 }
 
 export function imapSource(
@@ -455,101 +471,127 @@ export function imapSource(
     // kept (the result says why and that more is waiting), and the cursor is
     // after the last message that was dealt with. A message the server cannot give
     // is skipped with a code and the read goes on.
-    fetchSince: async (folder, lastUid) => {
-      const result: FetchResult = {
-        uidValidity: "",
-        mails: [],
-        skipped: [],
-        lastUid,
-        more: false,
-      }
-      // Set when this call has given up: a read that is still running in the
-      // background (a timeout cannot cancel it) must add nothing afterwards.
-      const state: ReadState = {
-        stopped: false,
-        newestFirst: false,
-        failures: 0,
-        lastUidBeforeFailures: lastUid,
-      }
-      try {
-        await session(folder, async (client) => {
-          const box = client.mailbox
-          result.uidValidity = box ? String(box.uidValidity) : ""
-          const found =
-            (await client.search({ uid: `${lastUid + 1}:*` }, { uid: true })) ||
-            []
-          if (state.stopped) return
-          // "n:*" always includes the newest message, even below n.
-          const uids = [...new Set(found)]
-            .filter((u) => u > lastUid)
-            .sort((a, b) => a - b)
-          // The first read of a folder (or after UIDVALIDITY changed) takes the
-          // newest messages; after that the oldest first, so none is missed.
-          const first = lastUid === 0
-          const take = first
-            ? uids.slice(-limits.maxMessages)
-            : uids.slice(0, limits.maxMessages)
-          result.more = !first && uids.length > take.length
-          // The first read goes newest first (the recent mail matters most, and
-          // the cursor is the newest UID from the start, so nothing newer than it
-          // can be left behind); later reads go upward from the cursor.
-          const order = first ? [...take].reverse() : take
-          state.newestFirst = first
-
-          let batch = limits.firstBatch
-          for (let i = 0; i < order.length && !state.stopped; ) {
-            const chunk = order.slice(i, i + batch)
-            const started = Date.now()
-            // The sizes first, for the whole batch, with no body: a failure here
-            // only means they are not known.
-            const sizes = new Map<number, { size?: number; date?: Date }>()
-            try {
-              const rows = await sleepLimit(
-                client.fetchAll(
-                  chunk.join(","),
-                  { uid: true, size: true, internalDate: true },
-                  { uid: true },
-                ),
-                limits.messageTimeoutMs,
-              )
-              for (const r of rows) {
-                sizes.set(r.uid, {
-                  size: r.size,
-                  date:
-                    r.internalDate instanceof Date ? r.internalDate : undefined,
-                })
-              }
-            } catch {}
-            for (const uid of chunk) {
-              if (state.stopped) return
-              await readOne(client, folder, uid, sizes.get(uid), result, state)
-            }
-            i += chunk.length
-            if (
-              i < order.length &&
-              Date.now() - started > limits.quickBatchMs
-            ) {
-              // A slow batch: stop here, the rest is for the next run.
-              result.more = true
-              return
-            }
-            batch = limits.maxMessages
-          }
-        })
-      } catch (err) {
-        state.stopped = true
-        const done = result.mails.length + result.skipped.length
-        if (
-          done > 0 &&
-          err instanceof MailError &&
-          PARTIAL_CODES.has(err.code)
-        ) {
-          return { ...tidy(result), more: true, warning: err.code }
+    fetchSince: async (folder, lastUid, options) => {
+      // A connection that drops on the very first message is tried once more on
+      // a new connection before that message is skipped.
+      for (let reconnected = false; ; reconnected = true) {
+        const out: { state?: ReadState } = {}
+        try {
+          return await readFolder(
+            folder,
+            lastUid,
+            reconnected,
+            options?.skipUids ?? [],
+            out,
+          )
+        } catch (err) {
+          if (out.state?.droppedOnFirst && !reconnected) continue
+          throw err
         }
-        throw err
       }
-      return tidy(result)
     },
+  }
+
+  // One read of a folder on one connection. `state` is the caller's, so it can
+  // see how the read ended.
+  async function readFolder(
+    folder: string,
+    lastUid: number,
+    reconnected: boolean,
+    skipUids: number[],
+    out: { state?: ReadState },
+  ): Promise<FetchResult> {
+    const result: FetchResult = {
+      uidValidity: "",
+      mails: [],
+      skipped: [],
+      lastUid,
+      more: false,
+    }
+    // Set when this call has given up: a read that is still running in the
+    // background (a timeout cannot cancel it) must add nothing afterwards.
+    const state: ReadState = {
+      stopped: false,
+      newestFirst: false,
+      failures: 0,
+      lastUidBeforeFailures: lastUid,
+      firstFailedUid: 0,
+      reconnected,
+      droppedOnFirst: false,
+      skipUids: new Set(skipUids),
+    }
+    out.state = state
+    try {
+      await session(folder, async (client) => {
+        const box = client.mailbox
+        result.uidValidity = box ? String(box.uidValidity) : ""
+        const found =
+          (await client.search({ uid: `${lastUid + 1}:*` }, { uid: true })) ||
+          []
+        if (state.stopped) return
+        // "n:*" always includes the newest message, even below n.
+        const uids = [...new Set(found)]
+          .filter((u) => u > lastUid)
+          .sort((a, b) => a - b)
+        // The first read of a folder (or after UIDVALIDITY changed) takes the
+        // newest messages; after that the oldest first, so none is missed.
+        const first = lastUid === 0
+        const take = first
+          ? uids.slice(-limits.maxMessages)
+          : uids.slice(0, limits.maxMessages)
+        result.more = !first && uids.length > take.length
+        // The first read goes newest first (the recent mail matters most, and
+        // the cursor is the newest UID from the start, so nothing newer than it
+        // can be left behind); later reads go upward from the cursor.
+        const order = first ? [...take].reverse() : take
+        state.newestFirst = first
+
+        let batch = limits.firstBatch
+        for (let i = 0; i < order.length && !state.stopped; ) {
+          const chunk = order.slice(i, i + batch)
+          const started = Date.now()
+          // The sizes first, for the whole batch, with no body: a failure here
+          // only means they are not known.
+          const sizes = new Map<number, { size?: number; date?: Date }>()
+          try {
+            const rows = await sleepLimit(
+              client.fetchAll(
+                chunk.join(","),
+                { uid: true, size: true, internalDate: true },
+                { uid: true },
+              ),
+              limits.messageTimeoutMs,
+            )
+            for (const r of rows) {
+              sizes.set(r.uid, {
+                size: r.size,
+                date:
+                  r.internalDate instanceof Date ? r.internalDate : undefined,
+              })
+            }
+          } catch {}
+          for (const uid of chunk) {
+            if (state.stopped) return
+            await readOne(client, folder, uid, sizes.get(uid), result, state)
+          }
+          i += chunk.length
+          if (i < order.length && Date.now() - started > limits.quickBatchMs) {
+            // A slow batch: stop here, the rest is for the next run.
+            result.more = true
+            return
+          }
+          batch = limits.maxMessages
+        }
+      })
+    } catch (err) {
+      state.stopped = true
+      const done = result.mails.length + result.skipped.length
+      if (done > 0 && err instanceof MailError && PARTIAL_CODES.has(err.code)) {
+        return { ...tidy(result), more: true, warning: err.code }
+      }
+      throw err
+    }
+    return tidy(result)
   }
 
   // The result in UID order, as a copy (a read that was given up on cannot change
@@ -579,6 +621,12 @@ export function imapSource(
     }
     const nothingReadYet = () =>
       result.mails.length + result.skipped.length === 0
+    // A message the folder was stopped on twice in a row is not asked for again.
+    if (state.skipUids.has(uid)) {
+      result.skipped.push({ uid, code: "message_fetch_failed" })
+      reached()
+      return
+    }
     let message: Awaited<ReturnType<ImapClient["fetchOne"]>>
     let attempt = 0
     for (;;) {
@@ -609,7 +657,11 @@ export function imapSource(
         // A dropped connection ends the read. With nothing read before it, the
         // message is skipped as well, or the next run would meet it first again.
         if (isConnectionLost(code)) {
-          if (nothingReadYet()) {
+          if (nothingReadYet() && !state.reconnected) {
+            // The first message of the read: one new connection is tried before
+            // it is given up on.
+            state.droppedOnFirst = true
+          } else if (nothingReadYet()) {
             result.skipped.push({ uid, code: "message_timeout" })
             reached()
           }
@@ -617,7 +669,10 @@ export function imapSource(
         }
         // A temporary refusal is tried once more before the message is given up.
         if (isTransient(err) && attempt < 2) continue
-        if (state.failures === 0) state.lastUidBeforeFailures = result.lastUid
+        if (state.failures === 0) {
+          state.lastUidBeforeFailures = result.lastUid
+          state.firstFailedUid = uid
+        }
         state.failures++
         if (state.failures >= MAX_CONSECUTIVE_FAILURES) {
           // Something is wrong with the server: take back the skips of this
@@ -626,7 +681,11 @@ export function imapSource(
             result.skipped.pop()
           }
           result.lastUid = state.lastUidBeforeFailures
-          throw new MailError("imap_read_failed")
+          throw new MailError(
+            "imap_read_failed",
+            undefined,
+            state.firstFailedUid,
+          )
         }
         result.skipped.push({ uid, code: "message_fetch_failed" })
         reached()

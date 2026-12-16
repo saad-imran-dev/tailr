@@ -14,6 +14,7 @@ vi.mock("@/lib/prisma", () => ({ prisma: prismaMock }))
 vi.mock("@/lib/mail/effects", () => ({ acceptSuggestion, dismissSuggestion }))
 vi.mock("@/lib/inbox/assign", () => ({ assignEvent }))
 
+import { ACTION_HEADER, SYNC_ACTION } from "@/lib/action-header"
 import { POST as accept } from "../inbox/[id]/accept/route"
 import { POST as assign } from "../inbox/[id]/assign/route"
 import { POST as dismiss } from "../inbox/[id]/dismiss/route"
@@ -48,6 +49,7 @@ const ctx = (id: string) => ({ params: Promise.resolve({ id }) })
 const post = (body?: unknown) =>
   new Request("http://localhost/x", {
     method: "POST",
+    headers: { [ACTION_HEADER]: SYNC_ACTION },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
 
@@ -268,7 +270,11 @@ describe("POST /api/inbox/[id]/assign", () => {
       expect(res.status, JSON.stringify(body)).toBe(400)
     }
     const bad = await assign(
-      new Request("http://x", { method: "POST", body: "{not json" }),
+      new Request("http://localhost/x", {
+        method: "POST",
+        headers: { [ACTION_HEADER]: SYNC_ACTION },
+        body: "{not json",
+      }),
       ctx("e1"),
     )
     expect(bad.status).toBe(400)
@@ -284,4 +290,52 @@ describe("POST /api/inbox/[id]/assign", () => {
     expect(res.status).toBe(500)
     expect(await res.text()).toBe(JSON.stringify({ error: "failed" }))
   })
+})
+
+describe("the state-changing inbox routes take the sync route's guard", () => {
+  const routes = [
+    ["accept", accept, undefined],
+    ["dismiss", dismiss, undefined],
+    ["assign", assign, { applicationId: "a1" }],
+  ] as const
+  for (const [name, route, body] of routes) {
+    const make = (
+      headers: Record<string, string>,
+      url = "http://localhost/x",
+    ) =>
+      new Request(url, {
+        method: "POST",
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      })
+
+    it(`${name}: no action header is 403 and changes nothing`, async () => {
+      const res = await route(make({}), ctx("e1"))
+      expect(res.status).toBe(403)
+      expect((await res.json()).error).toBe("action_header_required")
+      expect(acceptSuggestion).not.toHaveBeenCalled()
+      expect(dismissSuggestion).not.toHaveBeenCalled()
+      expect(assignEvent).not.toHaveBeenCalled()
+    })
+
+    it(`${name}: a foreign Origin is 403 even with the header`, async () => {
+      const res = await route(
+        make({ [ACTION_HEADER]: SYNC_ACTION, origin: "https://evil.example" }),
+        ctx("e1"),
+      )
+      expect(res.status).toBe(403)
+      expect((await res.json()).error).toBe("local_only")
+      expect(acceptSuggestion).not.toHaveBeenCalled()
+      expect(dismissSuggestion).not.toHaveBeenCalled()
+      expect(assignEvent).not.toHaveBeenCalled()
+    })
+
+    it(`${name}: a foreign host is 403`, async () => {
+      const res = await route(
+        make({ [ACTION_HEADER]: SYNC_ACTION }, "http://evil.example/x"),
+        ctx("e1"),
+      )
+      expect(res.status).toBe(403)
+    })
+  }
 })

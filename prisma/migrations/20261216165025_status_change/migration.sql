@@ -1,3 +1,6 @@
+-- AlterTable
+ALTER TABLE "MailSync" ADD COLUMN "stuckUid" INTEGER NOT NULL DEFAULT 0;
+
 -- CreateTable
 CREATE TABLE "StatusChange" (
     "id" TEXT NOT NULL,

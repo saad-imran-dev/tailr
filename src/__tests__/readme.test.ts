@@ -1,6 +1,9 @@
 import { existsSync, readFileSync } from "node:fs"
 import { describe, expect, it, vi } from "vitest"
+import { MIN_APPLICATIONS, RECENT_APPLICATION_DAYS } from "../lib/insights"
 import { formatSummary } from "../lib/jobs/score-runner"
+import { SNIPPET_CHARS } from "../lib/mail/effects"
+import { IMAP_LIMITS } from "../lib/mail/imap"
 
 vi.mock("@/lib/prisma", () => ({ prisma: {} }))
 
@@ -523,7 +526,9 @@ describe("README: the whole system as it is", () => {
   it("says what runs, what is manual and what is never done", () => {
     const s = section("What runs, what is manual, what is never done")
     expect(s.length).toBeGreaterThan(300)
-    expect(s).toMatch(/sends nothing|never sends/i)
+    expect(s).toMatch(
+      /sends no email or application|sends nothing|never sends/i,
+    )
     expect(s).toMatch(/read-only/i)
     expect(s).toMatch(/Easy Apply/)
     expect(s).toMatch(/Part 2/)
@@ -592,5 +597,49 @@ describe("README: the whole system as it is", () => {
   it("does not still say the inbox or insights are unbuilt", () => {
     expect(readme).not.toMatch(/Insights are not built yet/)
     expect(readme).not.toMatch(/not built yet.*inbox/i)
+  })
+})
+
+describe("README: the numbers are the code's numbers", () => {
+  const constant = (file: string, name: string): number => {
+    const m = readFileSync(file, "utf8").match(
+      new RegExp(`${name}\\s*(?::[^=]+)?=\\s*([0-9_]+)`),
+    )
+    if (!m) throw new Error(`${name} not found in ${file}`)
+    return Number(m[1].replace(/_/g, ""))
+  }
+
+  it("says the group size, the days, the batch sizes, the snippet, the message size and the inbox and insights limits the code uses", () => {
+    expect(readme).toContain(`fewer than ${MIN_APPLICATIONS} applications`)
+    expect(readme).toContain(`last ${RECENT_APPLICATION_DAYS} days`)
+    expect(readme).toContain(`newest ${IMAP_LIMITS.firstBatch} messages`)
+    expect(readme).toContain(`newest ${IMAP_LIMITS.maxMessages}`)
+    expect(readme).toContain(`first ${SNIPPET_CHARS} characters`)
+    expect(IMAP_LIMITS.maxMessageBytes).toBe(1_000_000)
+    expect(readme).toContain("over 1 MB")
+    const inbox = constant("src/app/api/inbox/route.ts", "MAX_EVENTS")
+    expect(readme).toContain(`newest ${inbox} events`)
+    const cap = constant("src/app/api/insights/route.ts", "MAX_APPLICATIONS")
+    expect(readme).toContain(`At most ${cap.toLocaleString("en-US")} packets`)
+  })
+
+  it("the no_response rule is the 30 days the code uses", () => {
+    const days = constant("src/lib/mail/effects.ts", "days")
+    expect(days).toBe(30)
+    expect(readme).toContain(`${days}-day rule`)
+    expect(readme).toContain(`no reply after ${days} days`)
+  })
+
+  it("the claims the review found false are gone, and the true ones are said", () => {
+    expect(readme).not.toContain("is never sent to Gemini")
+    expect(readme).not.toContain("no message to anyone")
+    expect(readme).not.toContain("PDF export uses the browser print dialog.")
+    expect(readme).toContain("never reach Gemini")
+    expect(readme).toContain("editing inside Tailr is planned")
+    expect(readme).toContain("headless Chromium")
+    expect(readme).toContain("The CV PDF could not be rendered")
+    expect(readme).toContain("Render the PDF again")
+    expect(readme).toContain("Indeed Apply")
+    expect(readme).toContain("a status you correct stops counting")
   })
 })

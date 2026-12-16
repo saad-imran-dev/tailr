@@ -1,3 +1,4 @@
+import { inboxGuard } from "@/lib/inbox/guard"
 import { isPlainId } from "@/lib/inbox/ids"
 import { dismissSuggestion } from "@/lib/mail/effects"
 import { NextResponse } from "next/server"
@@ -7,7 +8,9 @@ export const dynamic = "force-dynamic"
 type Ctx = { params: Promise<{ id: string }> }
 
 // The owner turns a pending suggestion down. Doing it again changes nothing.
-export async function POST(_req: Request, { params }: Ctx) {
+export async function POST(req: Request, { params }: Ctx) {
+  const refused = inboxGuard(req)
+  if (refused) return refused
   const { id } = await params
   if (!isPlainId(id)) {
     return NextResponse.json({ error: "not_found" }, { status: 404 })

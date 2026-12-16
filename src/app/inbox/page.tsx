@@ -143,7 +143,10 @@ export default function InboxPage() {
     setNotice("")
     setActionError("")
     try {
-      const res = await fetch(url, init)
+      const res = await fetch(url, {
+        ...init,
+        headers: { ...syncHeaders, ...init.headers },
+      })
       const body: unknown = await res.json().catch(() => null)
       const text = words(res.status, body)
       if (res.ok) setNotice(text)

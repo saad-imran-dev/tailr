@@ -9,6 +9,7 @@ const { table, prismaMock, effects } = vi.hoisted(() => {
     folder: string
     uidValidity: string
     lastUid: number
+    stuckUid?: number
   }
   const table = new Map<string, Row>()
   let n = 0
@@ -21,7 +22,7 @@ const { table, prismaMock, effects } = vi.hoisted(() => {
       create: vi.fn(async ({ data }: { data: Omit<Row, "id"> }) => {
         if (table.has(data.folder))
           throw Object.assign(new Error("unique"), { code: "P2002" })
-        const row = { id: `r${++n}`, ...data }
+        const row = { id: `r${++n}`, stuckUid: 0, ...data }
         table.set(data.folder, row)
         return row
       }),
@@ -57,7 +58,7 @@ const { table, prismaMock, effects } = vi.hoisted(() => {
         }) => {
           const row = table.get(where.folder)
           if (row) return Object.assign(row, update)
-          const made = { id: `r${++n}`, ...create }
+          const made = { id: `r${++n}`, stuckUid: 0, ...create }
           table.set(create.folder, made)
           return made
         },
@@ -740,5 +741,120 @@ describe("what the source passes on", () => {
     const out = await syncMailbox(deps(source))
     expect(out.folders[0].warnings).toContain("message_fetch_failed")
     expect(table.get("INBOX")?.lastUid).toBe(3)
+  })
+})
+
+describe("a folder stopped twice on the same first UID goes past it (m-4)", () => {
+  const stop = (uid: number) => () => {
+    throw new MailError("imap_read_failed", undefined, uid)
+  }
+
+  it("the first stop is a warning and is remembered; the second stop on the same UID is read again with that UID skipped", async () => {
+    effects.recordMail.mockResolvedValue({
+      kind: "stored",
+      applicationId: null,
+      applied: null,
+      suggested: null,
+      lateReply: false,
+    })
+    table.set("INBOX", {
+      id: "r0",
+      folder: "INBOX",
+      uidValidity: "100",
+      lastUid: 10,
+      stuckUid: 0,
+    })
+    const first = fakeSource({ INBOX: { fetch: stop(11) } })
+    const out1 = await syncMailbox({
+      source: first.source,
+      now: () => NOW,
+      mailbox: "saad@example.com",
+    })
+    expect(out1.folders[0].warnings).toContain("imap_read_failed")
+    expect(table.get("INBOX")).toMatchObject({ lastUid: 10, stuckUid: 11 })
+
+    const calls: unknown[][] = []
+    const second = fakeSource({
+      INBOX: {
+        fetch: () =>
+          result([12], {
+            skipped: [{ uid: 11, code: "message_fetch_failed" }],
+          }),
+      },
+    })
+    second.fetchSince.mockImplementationOnce(async (...a: unknown[]) => {
+      calls.push(a)
+      throw new MailError("imap_read_failed", undefined, 11)
+    })
+    const out2 = await syncMailbox({
+      source: second.source,
+      now: () => NOW,
+      mailbox: "saad@example.com",
+    })
+    expect(second.fetchSince).toHaveBeenNthCalledWith(2, "INBOX", 10, {
+      skipUids: [11],
+    })
+    expect(out2.folders[0].skipped).toBeGreaterThanOrEqual(1)
+    expect(out2.folders[0].warnings).toContain("message_fetch_failed")
+    expect(table.get("INBOX")).toMatchObject({ lastUid: 12, stuckUid: 0 })
+  })
+
+  it("a stop on a DIFFERENT UID is only remembered, nothing is skipped", async () => {
+    table.set("INBOX", {
+      id: "r0",
+      folder: "INBOX",
+      uidValidity: "100",
+      lastUid: 10,
+      stuckUid: 11,
+    })
+    const s = fakeSource({ INBOX: { fetch: stop(14) } })
+    await syncMailbox({
+      source: s.source,
+      now: () => NOW,
+      mailbox: "saad@example.com",
+    })
+    expect(s.fetchSince).toHaveBeenCalledTimes(1)
+    expect(table.get("INBOX")).toMatchObject({ lastUid: 10, stuckUid: 14 })
+  })
+
+  it("a good read forgets the remembered UID", async () => {
+    table.set("INBOX", {
+      id: "r0",
+      folder: "INBOX",
+      uidValidity: "100",
+      lastUid: 10,
+      stuckUid: 11,
+    })
+    effects.recordMail.mockResolvedValue({
+      kind: "stored",
+      applicationId: null,
+      applied: null,
+      suggested: null,
+      lateReply: false,
+    })
+    const s = fakeSource({ INBOX: { fetch: () => result([11]) } })
+    await syncMailbox({
+      source: s.source,
+      now: () => NOW,
+      mailbox: "saad@example.com",
+    })
+    expect(table.get("INBOX")?.stuckUid).toBe(0)
+  })
+
+  it("a changed validity number forgets it: the old UID means nothing", async () => {
+    table.set("INBOX", {
+      id: "r0",
+      folder: "INBOX",
+      uidValidity: "99",
+      lastUid: 10,
+      stuckUid: 11,
+    })
+    const s = fakeSource({ INBOX: { fetch: stop(11) } })
+    await syncMailbox({
+      source: s.source,
+      now: () => NOW,
+      mailbox: "saad@example.com",
+    })
+    expect(s.fetchSince).toHaveBeenCalledTimes(1)
   })
 })
