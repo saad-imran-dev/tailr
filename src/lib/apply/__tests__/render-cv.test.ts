@@ -67,3 +67,45 @@ describe("renderCvPdf", () => {
     expect(Array.from(await readFile(outPath))).toEqual([37, 80, 68, 70])
   })
 })
+
+describe("renderCvPdf and the environment", () => {
+  const real = process.getBuiltinModule
+  afterEach(() => {
+    process.getBuiltinModule = real
+  })
+
+  it("says what is needed when process.getBuiltinModule is missing", async () => {
+    ;(process as unknown as { getBuiltinModule: unknown }).getBuiltinModule =
+      undefined
+    const err = await renderCvPdf({
+      cv,
+      profile,
+      outPath: path.join(tmpdir(), "never-written.pdf"),
+    }).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(Error)
+    expect((err as Error).message).toBe(
+      `Tailr needs Node 22.3 or newer to render PDFs; you are running ${process.version}`,
+    )
+    expect((err as { code?: string }).code).toBe("NODE_TOO_OLD")
+    expect((err as Error).name).toBe("RenderEnvironmentError")
+    expect(renderPdf).not.toHaveBeenCalled()
+  })
+
+  it("says to start from the repository root when react-dom cannot be loaded", async () => {
+    const cwd = process.cwd()
+    const empty = await mkdtemp(path.join(tmpdir(), "tailr-nocwd-"))
+    dirs.push(empty)
+    process.chdir(empty)
+    try {
+      const err = await renderCvPdf({
+        cv,
+        profile,
+        outPath: path.join(empty, "x.pdf"),
+      }).catch((e: unknown) => e)
+      expect((err as { code?: string }).code).toBe("REACT_DOM_NOT_FOUND")
+      expect((err as Error).message).toMatch(/repository root/)
+    } finally {
+      process.chdir(cwd)
+    }
+  })
+})

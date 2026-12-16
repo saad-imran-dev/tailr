@@ -67,6 +67,24 @@ const { db, prismaMock } = vi.hoisted(() => {
           return row
         },
       ),
+      deleteMany: vi.fn(
+        async ({
+          where,
+        }: {
+          where: { id: string; warnings?: { has: string } }
+        }) => {
+          if (db.deleteFails) throw new Error("delete failed")
+          const row = db.rows.get(where.id)
+          const marked =
+            !where.warnings ||
+            (row?.warnings as string[] | undefined)?.includes(
+              where.warnings.has,
+            )
+          if (!row || !marked) return { count: 0 }
+          db.rows.delete(where.id)
+          return { count: 1 }
+        },
+      ),
       delete: vi.fn(async ({ where }: { where: { id: string } }) => {
         if (db.deleteFails) throw new Error("delete failed")
         if (!db.rows.delete(where.id)) {
@@ -251,7 +269,7 @@ describe("a row that is being prepared", () => {
     expect(isPreparing(app)).toBe(true)
     expect(app.id).toBe("oldmarker0000001")
     expect(d.write).not.toHaveBeenCalled()
-    expect(prismaMock.application.delete).not.toHaveBeenCalled()
+    expect(prismaMock.application.deleteMany).not.toHaveBeenCalled()
     expect(prismaMock.application.create).not.toHaveBeenCalled()
   })
 
@@ -274,8 +292,8 @@ describe("a row that is being prepared", () => {
     await writeFile(path.join(stale, "cv.pdf"), "half a pdf")
     const d = deps()
     const app = await prepareApplication("job1", {}, d)
-    expect(prismaMock.application.delete).toHaveBeenCalledWith({
-      where: { id: "oldmarker0000001" },
+    expect(prismaMock.application.deleteMany).toHaveBeenCalledWith({
+      where: { id: "oldmarker0000001", warnings: { has: PREPARING_MARKER } },
     })
     expect(await exists(stale)).toBe(false)
     expect(app.id).not.toBe("oldmarker0000001")
@@ -301,7 +319,7 @@ describe("a row that is being prepared", () => {
     const app = await prepareApplication("job1", {}, d)
     expect(app.id).toBe("finished00000001")
     expect(d.write).not.toHaveBeenCalled()
-    expect(prismaMock.application.delete).not.toHaveBeenCalled()
+    expect(prismaMock.application.deleteMany).not.toHaveBeenCalled()
   })
 
   it("does not touch a folder when the stale row's id is not a plain id", async () => {
@@ -478,5 +496,168 @@ describe("the fallback warning", () => {
         w.startsWith("Summary used the variant fallback ("),
       ),
     ).toBe(false)
+  })
+})
+
+describe("a slow call and the redo of its stale row", () => {
+  const stuckRow = (id: string) => ({
+    id,
+    jobId: "job1",
+    alias: `sara+${id}@x.com`,
+    status: "prepared",
+    summaryText: "",
+    coverLetterText: "",
+    answers: [],
+    pdfPath: null,
+    warnings: [PREPARING_MARKER],
+    createdAt: new Date(db.clock.getTime() - minutes(6)),
+  })
+
+  it("a slow call that finishes after the redo started fails safely and cleans only its own folder", async () => {
+    // The slow call (A) is still running and its row is six minutes old.
+    let releaseA: () => void = () => {}
+    const gateA = new Promise<void>((r) => {
+      releaseA = r
+    })
+    const slow = deps({
+      newId: () => "slowrunid0000001",
+      now: at(0),
+      write: vi.fn(async () => {
+        await gateA
+        return { text: "SLOW SUMMARY", usedFallback: false }
+      }),
+      pdf: vi.fn(async ({ outPath }: { outPath: string }) => {
+        await mkdir(path.dirname(outPath), { recursive: true })
+        await writeFile(outPath, "slow pdf")
+      }),
+    })
+    const a = prepareApplication("job1", {}, slow)
+    a.catch(() => {})
+    await vi.waitFor(() => expect(db.rows.size).toBe(1))
+
+    // Six minutes later a second call finds the stale marker and redoes it.
+    const redo = deps({
+      newId: () => "redorunid0000002",
+      now: at(minutes(6)),
+      write: vi.fn(async () => ({ text: "REDO SUMMARY", usedFallback: false })),
+      pdf: vi.fn(async ({ outPath }: { outPath: string }) => {
+        await mkdir(path.dirname(outPath), { recursive: true })
+        await writeFile(outPath, "redo pdf")
+      }),
+    })
+    const b = await prepareApplication("job1", {}, redo)
+    expect(b.id).toBe("redorunid0000002")
+    expect(b.summaryText).toBe("REDO SUMMARY")
+
+    // Now the slow call finishes: its row is gone, so its final update fails.
+    releaseA()
+    await expect(a).rejects.toBeTruthy()
+
+    expect(db.rows.size).toBe(1)
+    const survivor = db.rows.get("redorunid0000002") as Row
+    expect(survivor.summaryText).toBe("REDO SUMMARY")
+    expect(survivor.warnings).toEqual([])
+    expect(await exists(path.join(root, "slowrunid0000001"))).toBe(false)
+    expect(await exists(path.join(root, "redorunid0000002", "cv.pdf"))).toBe(
+      true,
+    )
+  })
+
+  it("a slow call that finishes between the stale read and the discard keeps its packet, and that packet is returned", async () => {
+    db.rows.set("slowrunid0000001", stuckRow("slowrunid0000001"))
+    const folder = path.join(root, "slowrunid0000001")
+    await mkdir(folder, { recursive: true })
+    await writeFile(path.join(folder, "cv.pdf"), "finished pdf")
+
+    // The moment the redo asks to delete the row, the slow call has just
+    // finished: its final update replaced the marker.
+    const real = prismaMock.application.deleteMany.getMockImplementation()
+    prismaMock.application.deleteMany.mockImplementationOnce(async (args) => {
+      const row = db.rows.get("slowrunid0000001") as Row
+      Object.assign(row, { summaryText: "FINISHED", warnings: [] })
+      return (real as (a: unknown) => Promise<{ count: number }>)(args)
+    })
+    const d = deps()
+    const app = await prepareApplication("job1", {}, d)
+
+    expect(app.id).toBe("slowrunid0000001")
+    expect(app.summaryText).toBe("FINISHED")
+    expect(isPreparing(app)).toBe(false)
+    expect(db.rows.size).toBe(1)
+    expect(await exists(path.join(folder, "cv.pdf"))).toBe(true)
+    expect(d.write).not.toHaveBeenCalled()
+    expect(prismaMock.application.create).not.toHaveBeenCalled()
+  })
+
+  it("only a row that still has the marker is deleted", async () => {
+    db.rows.set("slowrunid0000001", stuckRow("slowrunid0000001"))
+    await prepareApplication("job1", {}, deps())
+    expect(prismaMock.application.deleteMany).toHaveBeenCalledWith({
+      where: { id: "slowrunid0000001", warnings: { has: PREPARING_MARKER } },
+    })
+  })
+})
+
+describe("when the PDF cannot be rendered because of the environment", () => {
+  const realGetBuiltinModule = process.getBuiltinModule
+
+  afterEach(() => {
+    process.getBuiltinModule = realGetBuiltinModule
+    vi.restoreAllMocks()
+  })
+
+  it("an old Node: the packet is still made, the warning is recorded, and the log has the error's name and code only", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {})
+    // Node older than 22.3 has no process.getBuiltinModule.
+    ;(process as unknown as { getBuiltinModule: unknown }).getBuiltinModule =
+      undefined
+
+    // The real renderer (no pdf injected): its failure is the thing under test.
+    const app = await prepareApplication("job1", {}, deps({ pdf: undefined }))
+
+    expect(app.pdfPath).toBeNull()
+    expect(app.warnings).toContain("The CV PDF could not be rendered")
+    expect(app.summaryText).toBe("A summary.")
+    expect(app.coverLetterText).toBe("A letter.")
+    expect(isPreparing(app)).toBe(false)
+
+    expect(log).toHaveBeenCalledTimes(1)
+    const logged = log.mock.calls[0]
+    expect(logged[0]).toBe("[packet] PDF render failed:")
+    expect(logged[1]).toBe("RenderEnvironmentError")
+    expect(logged[2]).toBe("NODE_TOO_OLD")
+    // Never the message, which can carry paths or posting text.
+    expect(JSON.stringify(logged)).not.toContain("22.3")
+    expect(logged).toHaveLength(3)
+  })
+
+  it("any other failure of the renderer is logged the same way, without its message", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {})
+    const pdf = vi.fn(async () => {
+      throw Object.assign(new TypeError("/Users/secret/posting text failed"), {
+        code: "ERR_X",
+      })
+    })
+    const app = await prepareApplication("job1", {}, deps({ pdf }))
+    expect(app.warnings).toContain("The CV PDF could not be rendered")
+    expect(log.mock.calls[0]).toEqual([
+      "[packet] PDF render failed:",
+      "TypeError",
+      "ERR_X",
+    ])
+    expect(JSON.stringify(log.mock.calls)).not.toContain("secret")
+  })
+
+  it("an error with no code or name is logged as none and unknown", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {})
+    const pdf = vi.fn(async () => {
+      throw "a string"
+    })
+    await prepareApplication("job1", {}, deps({ pdf }))
+    expect(log.mock.calls[0]).toEqual([
+      "[packet] PDF render failed:",
+      "unknown",
+      "none",
+    ])
   })
 })

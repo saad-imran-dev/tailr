@@ -290,17 +290,22 @@ const isUniqueViolation = (err: unknown) =>
   (err as { code?: string } | null)?.code === "P2002"
 
 // Removes a dead run: the row first (if that fails, stop and report: carrying
-// on would meet the same row again), then its folder.
-async function discard(id: string, packetsRoot: string): Promise<void> {
-  try {
-    await prisma.application.delete({ where: { id } })
-  } catch (err) {
-    // Someone else removed it already.
-    if ((err as { code?: string } | null)?.code !== "P2025") throw err
-  }
+// on would meet the same row again), then its folder. The row goes only while
+// it still has the marker: a slow call that finished in the meantime has
+// replaced the marker, and its packet is kept and returned (never deleted and
+// made again under a new alias).
+async function discard(
+  id: string,
+  packetsRoot: string,
+): Promise<Application | null> {
+  const { count } = await prisma.application.deleteMany({
+    where: { id, warnings: { has: PREPARING_MARKER } },
+  })
+  if (count === 0) return prisma.application.findUnique({ where: { id } })
   if (ID_SHAPE.test(id)) {
     await rm(path.join(packetsRoot, id), { recursive: true, force: true })
   }
+  return null
 }
 
 export async function prepareApplication(
@@ -318,7 +323,8 @@ export async function prepareApplication(
   if (existing) {
     const age = clock().getTime() - existing.createdAt.getTime()
     if (!isPreparing(existing) || !(age > STALE_AFTER_MS)) return existing
-    await discard(existing.id, packetsRoot)
+    const finished = await discard(existing.id, packetsRoot)
+    if (finished) return finished
   }
 
   const job = await prisma.jobPosting.findUnique({
@@ -462,8 +468,15 @@ export async function prepareApplication(
         profile: { ...profile, email: alias },
         outPath: pdfOut,
       })
-    } catch {
-      // The texts are still worth keeping; the reason can be in the server log.
+    } catch (err) {
+      // The texts are still worth keeping. The log gets the kind of failure
+      // and its code, never the message: it can carry paths or posting text.
+      const e = err as { name?: unknown; code?: unknown } | null
+      console.error(
+        "[packet] PDF render failed:",
+        typeof e?.name === "string" ? e.name : "unknown",
+        typeof e?.code === "string" ? e.code : "none",
+      )
       pdfPath = null
       warnings.push("The CV PDF could not be rendered")
     }

@@ -281,3 +281,19 @@ describe("README: what /jobs shows of the scoring summary", () => {
     expect(readme).toMatch(/script prints all of them/)
   })
 })
+
+describe("README: Node and the PDF renderer", () => {
+  it("names the Node version, and package.json and .nvmrc agree", () => {
+    expect(readme).toContain("Node 22.3 or newer")
+    const pkg = JSON.parse(readFileSync("package.json", "utf8"))
+    expect(pkg.engines.node).toBe(">=22.3")
+    expect(readFileSync(".nvmrc", "utf8").trim()).toBe("22")
+    expect(readme).toContain(".nvmrc")
+  })
+
+  it("says to start from the repository root and what a standalone build needs", () => {
+    expect(readme).toMatch(/Start Tailr from the repository root/)
+    expect(readme).toContain("node_modules/react-dom")
+    expect(readme).toContain("The CV PDF could not be rendered")
+  })
+})

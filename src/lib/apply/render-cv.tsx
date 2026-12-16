@@ -16,11 +16,44 @@ import type { TailoredCV } from "../types"
 type Renderer = {
   renderToStaticMarkup: (element: React.ReactElement) => string
 }
-const nodeRequire = process
-  .getBuiltinModule("node:module")
-  .createRequire(path.join(process.cwd(), "package.json"))
+
+// What is missing in the environment, with a text that says what to do. The
+// code is what the server log shows (the text is for the person who reads the
+// error; a log line must not carry messages, which can hold paths).
+export class RenderEnvironmentError extends Error {
+  code: "NODE_TOO_OLD" | "REACT_DOM_NOT_FOUND"
+
+  constructor(code: RenderEnvironmentError["code"], message: string) {
+    super(message)
+    this.name = "RenderEnvironmentError"
+    this.code = code
+  }
+}
+
+// The renderer is resolved from the process working directory (the folder with
+// package.json and node_modules): start Tailr from the repository root.
+function loadRenderer(): Renderer {
+  if (typeof process.getBuiltinModule !== "function") {
+    throw new RenderEnvironmentError(
+      "NODE_TOO_OLD",
+      `Tailr needs Node 22.3 or newer to render PDFs; you are running ${process.version}`,
+    )
+  }
+  const nodeRequire = process
+    .getBuiltinModule("node:module")
+    .createRequire(path.join(process.cwd(), "package.json"))
+  try {
+    return nodeRequire("react-dom/server") as Renderer
+  } catch {
+    throw new RenderEnvironmentError(
+      "REACT_DOM_NOT_FOUND",
+      "Tailr could not load react-dom/server: start it from the repository root, the folder that has node_modules (a standalone or Docker build must include node_modules/react-dom)",
+    )
+  }
+}
+
 const renderToStaticMarkup = (element: React.ReactElement) =>
-  (nodeRequire("react-dom/server") as Renderer).renderToStaticMarkup(element)
+  loadRenderer().renderToStaticMarkup(element)
 
 export async function renderCvPdf(opts: {
   cv: TailoredCV

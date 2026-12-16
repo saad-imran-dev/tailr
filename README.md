@@ -22,7 +22,7 @@ Not built yet: the apply engine and email tracking (`npm run mail:sync` and the 
 
 Do these in order. Nothing here is hard-coded to one person: your names, clients and answers live in `.env`, `ingest.config.json` and the app.
 
-1. **Install and configure.** `npm install`, then `cp .env.example .env` and set at least `ANTHROPIC_API_KEY` (candidate drafting). `GEMINI_API_KEY` is only needed for `/generate`. `SHORTCUT_API_TOKEN` and `GITHUB_TOKEN` (and `GITHUB_TOKEN_PERSONAL` for a second account) feed the candidate generator: without `SHORTCUT_API_TOKEN` Shortcut is skipped, and a GitHub account without its token reads only public data (both are reported as warnings). `DATABASE_URL` already points at the docker-compose database. Keys are read on the server only.
+1. **Install and configure.** You need **Node 22.3 or newer** (`package.json` says `engines.node >=22.3`; `.nvmrc` says 22, so `nvm use` picks it up). `npm install`, then `cp .env.example .env` and set at least `ANTHROPIC_API_KEY` (candidate drafting). `GEMINI_API_KEY` is only needed for `/generate`. `SHORTCUT_API_TOKEN` and `GITHUB_TOKEN` (and `GITHUB_TOKEN_PERSONAL` for a second account) feed the candidate generator: without `SHORTCUT_API_TOKEN` Shortcut is skipped, and a GitHub account without its token reads only public data (both are reported as warnings). `DATABASE_URL` already points at the docker-compose database. Keys are read on the server only.
 2. **Get your LinkedIn data export.** LinkedIn, Settings, Data privacy, "Get a copy of your data": ask for the full archive (or at least Positions, Education, Skills, Certifications and Languages) and download the ZIP. There is no folder to put it in: you upload the ZIP in the app at `/import` (step 7). Check the language levels on your LinkedIn profile first: the scorer compares them with what a posting asks for ("fluent" is C1, which needs "Full professional proficiency" or "Native"), so an understated level makes strong jobs look weaker.
 3. **Write `ingest.config.json`.** `cp ingest.config.example.json ingest.config.json` (the copy is git-ignored) and list your client names, your current company and your GitHub accounts. See "Client names" below: hyphen, underscore and camelCase forms are matched for you, and a name of 4 letters or fewer needs a trailing `*` (`"Acme*"`). The generator refuses to run without this file.
 4. **Start the database.** `docker compose up -d` starts Postgres on `127.0.0.1:55432` only (the password is `tailr`, so it is never exposed to the network). The job-board scraper is a separate opt-in service and is not started here.
@@ -195,6 +195,11 @@ services/jobspy/          the optional job-board sidecar (python-jobspy)
 ## Developer checks
 
 Before a commit, all of these pass: `npx tsc --noEmit`, `npx vitest run`, `npm run check`, and `npm run check:build` (a production build). The build matters because Vitest does not run Next's compiler: for example, `react-dom/server` may not be imported statically anywhere a page or a route can reach it (the CV renderer loads it with Node's own `require`, see `src/lib/apply/render-cv.tsx`, and `src/lib/apply/__tests__/server-graph.test.ts` guards it).
+
+The CV PDF renderer has two environment requirements (a packet is still made without them, with the warning "The CV PDF could not be rendered" and a line in the server log that names the kind of failure):
+
+- **Node 22.3 or newer.** The renderer loads `react-dom/server` with `process.getBuiltinModule`, which older Node does not have.
+- **Start Tailr from the repository root.** The renderer is resolved from the process working directory (the folder with `node_modules`), like the `saved/` folder. A standalone or Docker build must include `node_modules/react-dom` (or run `next start` from a full checkout), because the file tracer of a standalone build does not see it.
 
 ## Scripts
 
