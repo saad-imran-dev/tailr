@@ -99,6 +99,8 @@ To swap providers or change the strategy, replace this one module — nothing el
 | `npm run db:seed` | Reset + seed sample data |
 | `npm run db:reset` | Drop, re-migrate, re-seed |
 
+Seeding wipes profile data, so on a non-empty database run `npx prisma db seed -- --force`.
+
 ## Notes / constraints
 
 - Single local user — no auth in this iteration.
