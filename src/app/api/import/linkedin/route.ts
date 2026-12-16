@@ -1,3 +1,4 @@
+import { guardRequest } from "@/lib/guard-request"
 import { importLinkedIn } from "@/lib/linkedin/import"
 import { parseLinkedInZip } from "@/lib/linkedin/parse"
 import { NextResponse } from "next/server"
@@ -7,6 +8,8 @@ const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 const bad = (error: string) => NextResponse.json({ error }, { status: 400 })
 
 export async function POST(req: Request) {
+  const refused = guardRequest(req)
+  if (refused) return refused
   let form: FormData
   try {
     form = await req.formData()

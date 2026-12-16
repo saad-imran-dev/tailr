@@ -190,7 +190,7 @@ async function partA(ctx: { work: string }) {
 
   await step("create the profile (as /profile does)", async () => {
     const res = await putProfile(
-      new Request("http://x/api/profile", {
+      new Request("http://localhost/api/profile", {
         method: "PUT",
         body: JSON.stringify({
           name: "Test Candidate",
@@ -209,7 +209,7 @@ async function partA(ctx: { work: string }) {
       new File([new Uint8Array(await linkedInZip())], "export.zip"),
     )
     return importRoute(
-      new Request("http://x/api/import/linkedin", {
+      new Request("http://localhost/api/import/linkedin", {
         method: "POST",
         body: form,
       }),
@@ -266,7 +266,7 @@ async function partA(ctx: { work: string }) {
     const form = new FormData()
     form.set("file", new File([new TextEncoder().encode("not a zip")], "x.zip"))
     const res = await importRoute(
-      new Request("http://x/api/import/linkedin", {
+      new Request("http://localhost/api/import/linkedin", {
         method: "POST",
         body: form,
       }),
@@ -374,7 +374,9 @@ async function partA(ctx: { work: string }) {
   await writeCandidates(file!)
 
   await step("/candidates lists them", async () => {
-    const body = await (await listCandidates()).json()
+    const body = await (
+      await listCandidates(new Request("http://localhost/"))
+    ).json()
     check(
       body.file?.candidates.length === 2,
       "the page API did not list the candidates",
@@ -387,7 +389,7 @@ async function partA(ctx: { work: string }) {
   })
   const accept = (id: string) =>
     decide(
-      postJson("http://x/api/candidates/decide", {
+      postJson("http://localhost/api/candidates/decide", {
         id,
         action: "accept",
         text: "Built payment retries, cutting errors",
@@ -432,7 +434,7 @@ async function partA(ctx: { work: string }) {
   await step("reject another candidate: decided, no bullet", async () => {
     const before = await prisma.experienceBullet.count()
     const res = await decide(
-      postJson("http://x/api/candidates/decide", {
+      postJson("http://localhost/api/candidates/decide", {
         id: second.id,
         action: "reject",
       }),
@@ -442,7 +444,9 @@ async function partA(ctx: { work: string }) {
       (await prisma.experienceBullet.count()) === before,
       "a bullet was created by a reject",
     )
-    const body = await (await listCandidates()).json()
+    const body = await (
+      await listCandidates(new Request("http://localhost/"))
+    ).json()
     check(
       body.file.candidates.length === 0,
       "decided candidates are still listed",
@@ -452,18 +456,20 @@ async function partA(ctx: { work: string }) {
   await step("create three CV variants", async () => {
     for (const name of ["Backend", "Full-stack", "Student"]) {
       const res = await createVariant(
-        postJson("http://x/api/cv-variants", { name }),
+        postJson("http://localhost/api/cv-variants", { name }),
       )
       check(res.status === 200, `${name}: status ${res.status}`)
     }
-    const variants = await (await listVariants()).json()
+    const variants = await (
+      await listVariants(new Request("http://localhost/"))
+    ).json()
     check(variants.length === 3, `variants ${variants.length}`)
     // Prisma logs the unique-constraint failure it is about to be refused with.
     console.log(
       "      (a prisma:error block below is the expected duplicate-name rejection)",
     )
     const dup = await createVariant(
-      postJson("http://x/api/cv-variants", { name: "Backend" }),
+      postJson("http://localhost/api/cv-variants", { name: "Backend" }),
     )
     check(dup.status === 409, `a duplicate name gave ${dup.status}`)
   })
@@ -576,7 +582,7 @@ async function partB() {
     "not ready before a search profile has work-rights answers",
     async () => {
       const res = await (
-        await listJobs(new NextRequest("http://x/api/jobs"))
+        await listJobs(new NextRequest("http://localhost/api/jobs"))
       ).json()
       check(res.ready === false, "/jobs said ready")
       check(
@@ -597,13 +603,15 @@ async function partB() {
   await step(
     "add the starter profiles, set work-rights answers, put Italy in the remote profile",
     async () => {
-      const res = await createStarters()
+      const res = await createStarters(new Request("http://localhost/"))
       const { created } = await res.json()
       check(created.length === 4, `starters ${JSON.stringify(created)}`)
-      const profiles = await (await listProfiles()).json()
+      const profiles = await (
+        await listProfiles(new Request("http://localhost/"))
+      ).json()
       const put = (id: string, body: unknown) =>
         updateProfile(
-          new Request(`http://x/api/search-profiles/${id}`, {
+          new Request(`http://localhost/api/search-profiles/${id}`, {
             method: "PUT",
             body: JSON.stringify(body),
           }),
@@ -618,13 +626,15 @@ async function partB() {
         const r = await put(p.id, body)
         check(r.status === 200, `${p.name}: status ${r.status}`)
       }
-      const again = await (await createStarters()).json()
+      const again = await (
+        await createStarters(new Request("http://localhost/"))
+      ).json()
       check(again.created.length === 0, "the starters were added twice")
       await prisma.companyPortal.create({
         data: { company: "Fixture Co", ats: "greenhouse", slug: "fixtureco" },
       })
       const res2 = await (
-        await listJobs(new NextRequest("http://x/api/jobs"))
+        await listJobs(new NextRequest("http://localhost/api/jobs"))
       ).json()
       check(
         res2.ready === true,
@@ -815,7 +825,7 @@ async function partB() {
     "/jobs shows the shortlist with evidence; the run state is served",
     async () => {
       const res = await (
-        await listJobs(new NextRequest("http://x/api/jobs"))
+        await listJobs(new NextRequest("http://localhost/api/jobs"))
       ).json()
       check(res.ready === true, "not ready")
       const ids = res.jobs.map((j: { title: string }) => j.title)
@@ -832,13 +842,17 @@ async function partB() {
         "no coverage evidence on the top job",
       )
       const filtered = await (
-        await listJobs(new NextRequest("http://x/api/jobs?status=filtered_out"))
+        await listJobs(
+          new NextRequest("http://localhost/api/jobs?status=filtered_out"),
+        )
       ).json()
       check(
         filtered.jobs.length === 2,
         `filtered_out ${filtered.jobs.length} (the closed job and Remote - US)`,
       )
-      const runs = await (await listRuns()).json()
+      const runs = await (
+        await listRuns(new Request("http://localhost/"))
+      ).json()
       check(
         runs.discover && runs.score && runs.score.running === false,
         "run state shape",
@@ -1320,7 +1334,7 @@ async function partMail() {
       )
       const a = await packet("applied", day(5))
       const res = await bulk(
-        new Request("http://x/api/applications/bulk-status", {
+        new Request("http://localhost/api/applications/bulk-status", {
           method: "POST",
           body: JSON.stringify({ ids: [a.id], status: "rejected" }),
         }),
@@ -1376,7 +1390,7 @@ async function partMail() {
         `warnings ${JSON.stringify(row.warnings)}`,
       )
       const res = await bulk(
-        new Request("http://x/api/applications/bulk-status", {
+        new Request("http://localhost/api/applications/bulk-status", {
           method: "POST",
           body: JSON.stringify({ ids: [a.id], status: "offer" }),
         }),
@@ -1455,7 +1469,7 @@ async function partMail() {
         mail(other, "<sugg-inbox@mail.example>", "We are not moving forward"),
         deps,
       )
-      let body = await (await inbox()).json()
+      let body = await (await inbox(new Request("http://localhost/"))).json()
       check(
         Array.isArray(body.unmatched) &&
           body.unmatched.some((r: { subject: string }) =>
@@ -1519,7 +1533,7 @@ async function partMail() {
           .status === 404,
         "unknown event",
       )
-      body = await (await inbox()).json()
+      body = await (await inbox(new Request("http://localhost/"))).json()
       const sug = body.suggestions.find(
         (r: { applicationId: string }) => r.applicationId === other.id,
       )
@@ -1572,7 +1586,7 @@ async function partMail() {
         nf.status === 409 && (await nf.json()).error === "not_forward",
         `not_forward ${nf.status}`,
       )
-      body = await (await inbox()).json()
+      body = await (await inbox(new Request("http://localhost/"))).json()
       check(
         !body.suggestions.some((r: { id: string }) => r.id === ev4.id),
         "a suggestion that is not forward is still offered",
@@ -1690,7 +1704,7 @@ async function partMail() {
       }
       const put = async (id: string, status: string) => {
         const res = await putStatus(
-          new Request(`http://x/api/applications/${id}`, {
+          new Request(`http://localhost/api/applications/${id}`, {
             method: "PUT",
             body: JSON.stringify({ status }),
           }),
@@ -1816,7 +1830,7 @@ async function partMail() {
       }
       const put = async (id: string, status: string) => {
         const res = await putStatus(
-          new Request(`http://x/api/applications/${id}`, {
+          new Request(`http://localhost/api/applications/${id}`, {
             method: "PUT",
             body: JSON.stringify({ status }),
           }),
@@ -1826,7 +1840,7 @@ async function partMail() {
       }
       const bulkSet = async (ids: string[], status: string) => {
         const res = await bulk(
-          new Request("http://x/api/applications/bulk-status", {
+          new Request("http://localhost/api/applications/bulk-status", {
             method: "POST",
             body: JSON.stringify({ ids, status }),
           }),
@@ -2745,6 +2759,44 @@ async function partServer() {
           "{}",
         )
         check(viaPage.status === 400, `same origin: ${viaPage.status}`)
+        // CVE-2025-29927: a header that made old Next versions skip the middleware.
+        // The routes check for themselves, so it changes nothing either way.
+        const skipValues = [
+          "src/middleware:src/middleware:src/middleware:src/middleware:src/middleware",
+          "middleware",
+          "pages/_middleware",
+          "middleware:middleware:middleware:middleware:middleware",
+        ]
+        const skillsBefore = await prisma.skill.count()
+        for (const value of skipValues) {
+          const read = await raw("/api/applications", "GET", {
+            host: "evil.example",
+            "x-middleware-subrequest": value,
+          })
+          check(
+            read.status === 403 && !read.text.includes("["),
+            `x-middleware-subrequest ${value} on a GET: ${read.status}`,
+          )
+          const write = await raw(
+            "/api/skills",
+            "POST",
+            {
+              host: own,
+              origin: "https://evil.example",
+              "content-type": "text/plain",
+              "x-middleware-subrequest": value,
+            },
+            JSON.stringify({ name: "COBOL (10 years)" }),
+          )
+          check(
+            write.status === 403,
+            `x-middleware-subrequest ${value} on a write: ${write.status}`,
+          )
+        }
+        check(
+          (await prisma.skill.count()) === skillsBefore,
+          "a write with the skip header created a skill",
+        )
         // The server listens on loopback only: another interface of this machine
         // does not answer.
         const others = Object.values(networkInterfaces())
@@ -2811,7 +2863,7 @@ async function partServer() {
           await new Promise((r) => setTimeout(r, 500))
           if (second.exitCode === null) second.kill("SIGKILL")
         }
-        return `403, 403, 400 mailbox_env_missing; TAILR_ALLOWED_HOSTS honoured; foreign Host and foreign-Origin writes 403, no-Origin writes reach the route; not reachable on ${others.length} other interface(s)`
+        return `403, 403, 400 mailbox_env_missing; TAILR_ALLOWED_HOSTS honoured; the x-middleware-subrequest skip header (4 forms) changes nothing; foreign Host and foreign-Origin writes 403, no-Origin writes reach the route; not reachable on ${others.length} other interface(s)`
       } finally {
         child.kill("SIGTERM")
         await new Promise((r) => setTimeout(r, 500))

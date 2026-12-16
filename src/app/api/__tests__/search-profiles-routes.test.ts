@@ -39,7 +39,7 @@ beforeEach(() => {
 describe("search-profiles collection route", () => {
   it("GET lists profiles ordered by name", async () => {
     prisma.searchProfile.findMany.mockResolvedValue([{ id: "s1" }])
-    const res = await profilesGET()
+    const res = await profilesGET(new Request("http://localhost/"))
     expect(prisma.searchProfile.findMany).toHaveBeenCalledWith({
       orderBy: { name: "asc" },
     })
@@ -112,8 +112,12 @@ describe("starters route", () => {
       return data
     })
 
-    const first = await (await startersPOST()).json()
-    const second = await (await startersPOST()).json()
+    const first = await (
+      await startersPOST(new Request("http://localhost/"))
+    ).json()
+    const second = await (
+      await startersPOST(new Request("http://localhost/"))
+    ).json()
 
     expect(first.created).toEqual(STARTER_PROFILES.map((p) => p.name))
     expect(second.created).toEqual([])

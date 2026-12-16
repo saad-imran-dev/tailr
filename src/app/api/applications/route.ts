@@ -1,4 +1,5 @@
 import { isApplicationStatus, isPreparing } from "@/lib/apply/status"
+import { guardRequest } from "@/lib/guard-request"
 import { prisma } from "@/lib/prisma"
 import { type NextRequest, NextResponse } from "next/server"
 
@@ -9,6 +10,8 @@ const MAX_ROWS = 500
 // The list needs the shape of each packet, not its texts: those are read one
 // packet at a time.
 export async function GET(req: NextRequest) {
+  const refused = guardRequest(req)
+  if (refused) return refused
   const status = req.nextUrl.searchParams.get("status")
   if (status && !isApplicationStatus(status)) {
     return NextResponse.json({ error: "Unknown status" }, { status: 400 })

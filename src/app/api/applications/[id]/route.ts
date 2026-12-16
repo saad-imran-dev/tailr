@@ -1,6 +1,7 @@
 import { markApplied } from "@/lib/apply/applied"
 import { isApplicationStatus, isPreparing } from "@/lib/apply/status"
 import { lockApplications, setOwnerStatus } from "@/lib/apply/status-change"
+import { guardRequest } from "@/lib/guard-request"
 import { prisma } from "@/lib/prisma"
 import { NextResponse } from "next/server"
 
@@ -9,6 +10,8 @@ export const dynamic = "force-dynamic"
 type Ctx = { params: Promise<{ id: string }> }
 
 export async function GET(_req: Request, { params }: Ctx) {
+  const refused = guardRequest(_req)
+  if (refused) return refused
   const { id } = await params
   const application = await prisma.application.findUnique({
     where: { id },
@@ -47,6 +50,8 @@ export async function GET(_req: Request, { params }: Ctx) {
 }
 
 export async function PUT(req: Request, { params }: Ctx) {
+  const refused = guardRequest(req)
+  if (refused) return refused
   const { id } = await params
   let body: unknown
   try {

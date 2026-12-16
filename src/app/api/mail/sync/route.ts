@@ -1,4 +1,5 @@
 import { SYNC_ACTION, hasAction } from "@/lib/action-header"
+import { guardRequest } from "@/lib/guard-request"
 import { isLocalRequest } from "@/lib/local-request"
 import { MailError } from "@/lib/mail/imap"
 import { syncMailbox } from "@/lib/mail/sync"
@@ -11,6 +12,8 @@ export const dynamic = "force-dynamic"
 // password. A failure is a code and a fixed message; nothing the server or a
 // mail said is passed on.
 export async function POST(req: Request) {
+  const refused = guardRequest(req)
+  if (refused) return refused
   // First of all: only a request that carries the action header (the page, or a
   // command of the owner's) goes any further.
   if (!hasAction(req, SYNC_ACTION)) {

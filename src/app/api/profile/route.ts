@@ -1,12 +1,17 @@
+import { guardRequest } from "@/lib/guard-request"
 import { prisma } from "@/lib/prisma"
 import { NextResponse } from "next/server"
 
-export async function GET() {
+export async function GET(req: Request) {
+  const refused = guardRequest(req)
+  if (refused) return refused
   const profile = await prisma.profile.findFirst()
   return NextResponse.json(profile)
 }
 
 export async function PUT(req: Request) {
+  const refused = guardRequest(req)
+  if (refused) return refused
   const data = await req.json()
   const existing = await prisma.profile.findFirst()
   const fields = {

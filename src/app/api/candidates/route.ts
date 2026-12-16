@@ -1,10 +1,13 @@
 import { readCandidates, readState } from "@/lib/candidates/store"
+import { guardRequest } from "@/lib/guard-request"
 import { prisma } from "@/lib/prisma"
 import { NextResponse } from "next/server"
 
 export const dynamic = "force-dynamic"
 
-export async function GET() {
+export async function GET(req: Request) {
+  const refused = guardRequest(req)
+  if (refused) return refused
   let file: Awaited<ReturnType<typeof readCandidates>>
   let decided: string[]
   try {

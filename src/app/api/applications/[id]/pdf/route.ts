@@ -3,6 +3,7 @@ import {
   type RerenderErrorCode,
   rerenderPdf,
 } from "@/lib/apply/rerender"
+import { guardRequest } from "@/lib/guard-request"
 import { NextResponse } from "next/server"
 
 export const dynamic = "force-dynamic"
@@ -28,6 +29,8 @@ export async function POST(
   req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const refused = guardRequest(req)
+  if (refused) return refused
   const { id } = await params
   // The body is optional; only { force: true } forces.
   const body = await req.json().catch(() => null)

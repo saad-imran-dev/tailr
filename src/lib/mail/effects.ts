@@ -303,6 +303,11 @@ async function record(mail: IncomingMail, deps: Deps): Promise<RecordResult> {
         firstReplyAt: Date | null
         manualStatusAt: Date | null
       } | null = null
+      // The packet's row is locked first (a lock that does not conflict with the
+      // event rows' foreign key), so "Mark applied" at the same moment either
+      // sees this event when it looks for replies, or this mail sees the packet
+      // as applied: no reply is left doing nothing.
+      await tx.$queryRaw`SELECT id FROM "Application" WHERE id = ${applicationId} FOR NO KEY UPDATE`
       for (let attempt = 0; attempt < MAX_REPLANS; attempt++) {
         const row = await tx.application.findUnique({
           where: { id: applicationId },

@@ -1,3 +1,4 @@
+import { guardRequest } from "@/lib/guard-request"
 import { prisma } from "@/lib/prisma"
 import { NextResponse } from "next/server"
 
@@ -7,6 +8,8 @@ export async function POST(
   _req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const refused = guardRequest(_req)
+  if (refused) return refused
   const { id } = await params
   // A job that was applied to is a record of what was sent: never dismissed.
   const { count } = await prisma.jobPosting.updateMany({

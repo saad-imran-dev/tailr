@@ -151,6 +151,7 @@ const { db, prismaMock } = vi.hoisted(() => {
     },
     // Writes go straight through. recordMail creates the event first, so a
     // duplicate fails before any other write and there is nothing to undo.
+    $queryRaw: vi.fn(async () => []),
     $transaction: vi.fn(async (fn: (tx: unknown) => unknown) => fn(prismaMock)),
   }
   return { db, prismaMock }

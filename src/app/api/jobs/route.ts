@@ -1,3 +1,4 @@
+import { guardRequest } from "@/lib/guard-request"
 import { prisma } from "@/lib/prisma"
 import { profileReadiness } from "@/lib/readiness"
 import { type NextRequest, NextResponse } from "next/server"
@@ -30,6 +31,8 @@ const clip = <T extends { description?: string }>(job: T) => {
 const escapeLike = (text: string) => text.replace(/[\\%_]/g, "\\$&")
 
 export async function GET(req: NextRequest) {
+  const refused = guardRequest(req)
+  if (refused) return refused
   const params = req.nextUrl.searchParams
   const status = params.get("status") || "shortlisted"
   if (!STATUSES.includes(status)) {

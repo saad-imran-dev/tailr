@@ -67,7 +67,7 @@ describe("GET /api/inbox", () => {
       ev({ id: "unm", applicationId: null, application: null }),
       ev({ id: "off", class: "offer", receivedAt: ago(2) }),
     ])
-    const body = await (await GET()).json()
+    const body = await (await GET(new Request("http://localhost/"))).json()
     expect(body.priority.map((r: { id: string }) => r.id)).toEqual(["inv"])
     expect(body.unmatched.map((r: { id: string }) => r.id)).toEqual(["unm"])
     expect(body.top.map((r: { id: string }) => r.id)).toEqual(["off"])
@@ -75,7 +75,7 @@ describe("GET /api/inbox", () => {
   })
 
   it("asks for the newest first, then by id, a bounded number, and no mail body or address list", async () => {
-    await GET()
+    await GET(new Request("http://localhost/"))
     const arg = prismaMock.emailEvent.findMany.mock.calls[0][0]
     expect(arg.orderBy).toEqual([{ receivedAt: "desc" }, { id: "desc" }])
     expect(arg.take).toBeLessThanOrEqual(500)
@@ -85,7 +85,9 @@ describe("GET /api/inbox", () => {
     prismaMock.emailEvent.findMany.mockResolvedValue([
       ev({ class: "interview_invite" }),
     ])
-    const text = JSON.stringify(await (await GET()).json())
+    const text = JSON.stringify(
+      await (await GET(new Request("http://localhost/"))).json(),
+    )
     expect(text).not.toContain("secret-id")
     expect(text).not.toContain("messageId")
   })
@@ -99,17 +101,21 @@ describe("GET /api/inbox", () => {
         job: { company: "Hooli", title: "Dev" },
       },
     ])
-    const body = await (await GET()).json()
+    const body = await (await GET(new Request("http://localhost/"))).json()
     expect(body.applications).toEqual([
       { id: "a1", company: "Acme", title: "Engineer" },
     ])
   })
 
   it("says when the latest mail was stored (there is no last-synced time), or null", async () => {
-    expect((await (await GET()).json()).lastStoredAt).toBeNull()
+    expect(
+      (await (await GET(new Request("http://localhost/"))).json()).lastStoredAt,
+    ).toBeNull()
     const at = ago(1)
     prismaMock.emailEvent.findFirst.mockResolvedValue({ createdAt: at })
-    expect((await (await GET()).json()).lastStoredAt).toBe(at.toISOString())
+    expect(
+      (await (await GET(new Request("http://localhost/"))).json()).lastStoredAt,
+    ).toBe(at.toISOString())
   })
 
   it("says when only the newest events are shown: it asks for one more than it shows", async () => {
@@ -120,20 +126,24 @@ describe("GET /api/inbox", () => {
       }),
     )
     prismaMock.emailEvent.findMany.mockResolvedValue(many)
-    const body = await (await GET()).json()
+    const body = await (await GET(new Request("http://localhost/"))).json()
     expect(prismaMock.emailEvent.findMany.mock.calls[0][0].take).toBe(301)
     expect(body.limited).toBe(true)
     expect(body.limit).toBe(300)
     expect(body.recent.length).toBeLessThanOrEqual(50)
     // Exactly 300 is not cut.
     prismaMock.emailEvent.findMany.mockResolvedValue(many.slice(0, 300))
-    expect((await (await GET()).json()).limited).toBe(false)
+    expect(
+      (await (await GET(new Request("http://localhost/"))).json()).limited,
+    ).toBe(false)
     prismaMock.emailEvent.findMany.mockResolvedValue([])
-    expect((await (await GET()).json()).limited).toBe(false)
+    expect(
+      (await (await GET(new Request("http://localhost/"))).json()).limited,
+    ).toBe(false)
   })
 
   it("an empty mailbox is empty groups, not an error", async () => {
-    const res = await GET()
+    const res = await GET(new Request("http://localhost/"))
     expect(res.status).toBe(200)
     const body = await res.json()
     for (const k of [
@@ -324,7 +334,7 @@ describe("the state-changing inbox routes take the sync route's guard", () => {
         ctx("e1"),
       )
       expect(res.status).toBe(403)
-      expect((await res.json()).error).toBe("local_only")
+      expect((await res.json()).error).toBe("forbidden_origin")
       expect(acceptSuggestion).not.toHaveBeenCalled()
       expect(dismissSuggestion).not.toHaveBeenCalled()
       expect(assignEvent).not.toHaveBeenCalled()

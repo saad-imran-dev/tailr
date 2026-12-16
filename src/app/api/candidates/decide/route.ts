@@ -1,4 +1,5 @@
 import { markDecided, readCandidates, readState } from "@/lib/candidates/store"
+import { guardRequest } from "@/lib/guard-request"
 import { prisma } from "@/lib/prisma"
 import { NextResponse } from "next/server"
 import { z } from "zod"
@@ -35,6 +36,8 @@ const isDuplicateKey = (err: unknown) =>
 const inFlight = new Set<string>()
 
 export async function POST(req: Request) {
+  const refused = guardRequest(req)
+  if (refused) return refused
   let json: unknown
   try {
     json = await req.json()

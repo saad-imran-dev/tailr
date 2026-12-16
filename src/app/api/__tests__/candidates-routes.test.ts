@@ -106,7 +106,7 @@ describe("GET /api/candidates", () => {
       { id: "e1", company: "Acme", role: "Engineer" },
     ])
     prisma.project.findMany.mockResolvedValue([{ id: "p1", name: "Tailr" }])
-    const res = await candidatesGET()
+    const res = await candidatesGET(new Request("http://localhost/"))
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({
       file: null,
@@ -120,7 +120,7 @@ describe("GET /api/candidates", () => {
   it("returns the file and ordered targets", async () => {
     prisma.experience.findMany.mockResolvedValue([])
     prisma.project.findMany.mockResolvedValue([])
-    const res = await candidatesGET()
+    const res = await candidatesGET(new Request("http://localhost/"))
     const body = await res.json()
     expect(body.file.candidates.map((c: Candidate) => c.id)).toEqual([
       "c1",
@@ -140,7 +140,9 @@ describe("GET /api/candidates", () => {
     store.decided.push("c2")
     prisma.experience.findMany.mockResolvedValue([])
     prisma.project.findMany.mockResolvedValue([])
-    const body = await (await candidatesGET()).json()
+    const body = await (
+      await candidatesGET(new Request("http://localhost/"))
+    ).json()
     expect(body.file.candidates.map((c: Candidate) => c.id)).toEqual(["c1"])
   })
 
@@ -148,7 +150,7 @@ describe("GET /api/candidates", () => {
     store.readCandidates.mockRejectedValue(
       new Error("/secret/path/candidates.json is not valid JSON"),
     )
-    const res = await candidatesGET()
+    const res = await candidatesGET(new Request("http://localhost/"))
     expect(res.status).toBe(500)
     const text = await res.text()
     expect(text).not.toContain("/secret/path")

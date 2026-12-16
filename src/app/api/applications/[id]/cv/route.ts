@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises"
 import { resolvePacketPdf } from "@/lib/apply/files"
 import { isPreparing } from "@/lib/apply/status"
+import { guardRequest } from "@/lib/guard-request"
 import { prisma } from "@/lib/prisma"
 import { NextResponse } from "next/server"
 
@@ -17,6 +18,8 @@ export async function GET(
   _req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const refused = guardRequest(_req)
+  if (refused) return refused
   const { id } = await params
   const application = await prisma.application.findUnique({ where: { id } })
   if (!application || isPreparing(application) || !application.pdfPath) {

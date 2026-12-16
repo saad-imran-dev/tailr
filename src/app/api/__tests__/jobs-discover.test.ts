@@ -52,7 +52,7 @@ describe("POST /api/jobs/discover", () => {
   it("answers 202 { started: true } at once and keeps the summary for the runs endpoint", async () => {
     const d = deferred()
     run.mockReturnValue(d.promise)
-    const res = await POST()
+    const res = await POST(new Request("http://localhost/"))
     expect(res.status).toBe(202)
     expect(await res.json()).toEqual({ started: true })
     expect(runsSnapshot().discover.running).toBe(true)
@@ -74,7 +74,7 @@ describe("POST /api/jobs/discover", () => {
         },
       ],
     })
-    await POST()
+    await POST(new Request("http://localhost/"))
     await settled()
     const stored = JSON.stringify(runsSnapshot().discover.lastSummary)
     for (const leak of [
@@ -97,8 +97,8 @@ describe("POST /api/jobs/discover", () => {
   it("answers 409 { running: true } while a run is in progress", async () => {
     const d = deferred()
     run.mockReturnValue(d.promise)
-    await POST()
-    const res = await POST()
+    await POST(new Request("http://localhost/"))
+    const res = await POST(new Request("http://localhost/"))
     expect(res.status).toBe(409)
     expect(await res.json()).toEqual({ running: true })
     expect(run).toHaveBeenCalledTimes(1)
@@ -110,7 +110,7 @@ describe("POST /api/jobs/discover", () => {
     assertReady.mockRejectedValue(
       new ReadinessError(["Profile", "A CV variant"]),
     )
-    const res = await POST()
+    const res = await POST(new Request("http://localhost/"))
     expect(res.status).toBe(409)
     expect(await res.json()).toEqual({ missing: ["Profile", "A CV variant"] })
     expect(run).not.toHaveBeenCalled()
@@ -120,11 +120,11 @@ describe("POST /api/jobs/discover", () => {
     run.mockRejectedValueOnce(
       new Error("connect ECONNREFUSED 127.0.0.1:55432 password=tailr"),
     )
-    expect((await POST()).status).toBe(202)
+    expect((await POST(new Request("http://localhost/"))).status).toBe(202)
     await settled()
     expect(JSON.stringify(runsSnapshot())).not.toMatch(/ECONNREFUSED|tailr/)
     run.mockResolvedValueOnce(summary)
-    expect((await POST()).status).toBe(202)
+    expect((await POST(new Request("http://localhost/"))).status).toBe(202)
     await settled()
   })
 
@@ -132,7 +132,7 @@ describe("POST /api/jobs/discover", () => {
     assertReady.mockRejectedValue(
       new Error("connect ECONNREFUSED 127.0.0.1:55432 password=tailr"),
     )
-    const res = await POST()
+    const res = await POST(new Request("http://localhost/"))
     expect(res.status).toBe(500)
     expect(JSON.stringify(await res.json())).not.toMatch(
       /ECONNREFUSED|55432|tailr/,

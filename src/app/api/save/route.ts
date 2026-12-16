@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
+import { guardRequest } from "@/lib/guard-request"
 import { cvHtml, renderPdf } from "@/lib/pdf"
 import { NextResponse } from "next/server"
 
@@ -14,6 +15,8 @@ function slugify(s: string) {
 }
 
 export async function POST(req: Request) {
+  const refused = guardRequest(req)
+  if (refused) return refused
   try {
     const body = await req.json()
     const company = (body?.company ?? "").toString().trim()

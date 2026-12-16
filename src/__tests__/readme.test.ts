@@ -656,7 +656,7 @@ describe("README: the localhost protection", () => {
     expect(envKeys).toContain("TAILR_ALLOWED_HOSTS")
     expect(readme).toContain("DNS rebinding")
     expect(readme).toContain("does not protect against software running as you")
-    expect(readFileSync("src/middleware.ts", "utf8")).toContain(
+    expect(readFileSync("src/lib/guard-request.ts", "utf8")).toContain(
       "TAILR_ALLOWED_HOSTS",
     )
   })
@@ -667,5 +667,23 @@ describe("README: the localhost protection", () => {
       "went no_response without a reply still counts as not replied",
     )
     expect(readme).toContain("the second stop skips that message")
+  })
+})
+
+describe("README: the routes guard themselves and Next is patched", () => {
+  it("says so, and the pinned Next version is the one the README names and is past CVE-2025-29927", () => {
+    const next = JSON.parse(readFileSync("package.json", "utf8")).dependencies
+      .next as string
+    expect(next).toMatch(/^\d+\.\d+\.\d+$/)
+    expect(readme).toContain(`\`${next}\``) // the pinned version, in backticks
+    const [major, minor, patch] = next.split(".").map(Number)
+    expect(
+      major > 15 ||
+        (major === 15 && (minor > 2 || (minor === 2 && patch >= 3))),
+    ).toBe(true)
+    expect(readme).toContain("CVE-2025-29927")
+    expect(readme).toContain("guardRequest")
+    expect(readme).toContain("hot-reload websocket")
+    expect(readme).toContain("npm run start")
   })
 })

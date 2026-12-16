@@ -1,9 +1,12 @@
 import { generateCoverLetter } from "@/lib/cover-letter"
+import { guardRequest } from "@/lib/guard-request"
 import { loadProfileSnapshot } from "@/lib/profile-snapshot"
 import { tailorCV } from "@/lib/tailoring"
 import { NextResponse } from "next/server"
 
 export async function POST(req: Request) {
+  const refused = guardRequest(req)
+  if (refused) return refused
   try {
     const body = await req.json()
     const jobDescription = (body?.jobDescription ?? "").toString().trim()

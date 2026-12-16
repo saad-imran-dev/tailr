@@ -1,8 +1,11 @@
 import { fetchTopRepos } from "@/lib/github"
+import { guardRequest } from "@/lib/guard-request"
 import { prisma } from "@/lib/prisma"
 import { NextResponse } from "next/server"
 
 export async function POST(req: Request) {
+  const refused = guardRequest(req)
+  if (refused) return refused
   try {
     const body = await req.json().catch(() => ({}))
     const limit = Number(body?.limit ?? 5)

@@ -198,7 +198,7 @@ describe("POST /api/jobs/score", () => {
   it("answers 202 { started: true } at once and runs in the background", async () => {
     const d = deferred()
     run.mockReturnValue(d.promise)
-    const res = await score()
+    const res = await score(new Request("http://localhost/"))
     expect(res.status).toBe(202)
     expect(await res.json()).toEqual({ started: true })
     expect(run).toHaveBeenCalledTimes(1)
@@ -216,9 +216,9 @@ describe("POST /api/jobs/score", () => {
       shortlistedAbove4: 1,
     }
     run.mockResolvedValueOnce(withCounters)
-    await score()
+    await score(new Request("http://localhost/"))
     await settled()
-    const body = await (await runs()).json()
+    const body = await (await runs(new Request("http://localhost/"))).json()
     expect(body.score.lastSummary).toEqual(withCounters)
     expect(Object.keys(body.score).sort()).toEqual(
       ["lastFailed", "lastFinishedAt", "lastSummary", "running"].sort(),
@@ -228,8 +228,8 @@ describe("POST /api/jobs/score", () => {
   it("answers 409 { running: true } while a run is in progress, without starting another", async () => {
     const d = deferred()
     run.mockReturnValue(d.promise)
-    await score()
-    const res = await score()
+    await score(new Request("http://localhost/"))
+    const res = await score(new Request("http://localhost/"))
     expect(res.status).toBe(409)
     expect(await res.json()).toEqual({ running: true })
     expect(run).toHaveBeenCalledTimes(1)
@@ -241,7 +241,7 @@ describe("POST /api/jobs/score", () => {
     assertReady.mockRejectedValue(
       new ReadinessError(["Profile", "A CV variant"]),
     )
-    const res = await score()
+    const res = await score(new Request("http://localhost/"))
     expect(res.status).toBe(409)
     expect(await res.json()).toEqual({ missing: ["Profile", "A CV variant"] })
     expect(run).not.toHaveBeenCalled()
@@ -250,11 +250,11 @@ describe("POST /api/jobs/score", () => {
 
   it("releases the guard when the run throws, so the next start works", async () => {
     run.mockRejectedValueOnce(new Error("connect ECONNREFUSED password=tailr"))
-    expect((await score()).status).toBe(202)
+    expect((await score(new Request("http://localhost/"))).status).toBe(202)
     await settled()
     expect(JSON.stringify(runsSnapshot())).not.toMatch(/ECONNREFUSED|tailr/)
     run.mockResolvedValueOnce(summary)
-    expect((await score()).status).toBe(202)
+    expect((await score(new Request("http://localhost/"))).status).toBe(202)
     await settled()
     expect(runsSnapshot().score.lastSummary).toEqual(summary)
   })
@@ -263,7 +263,7 @@ describe("POST /api/jobs/score", () => {
     assertReady.mockRejectedValue(
       new Error("connect ECONNREFUSED password=tailr"),
     )
-    const res = await score()
+    const res = await score(new Request("http://localhost/"))
     expect(res.status).toBe(500)
     expect(JSON.stringify(await res.json())).not.toMatch(/ECONNREFUSED|tailr/)
     expect(run).not.toHaveBeenCalled()
@@ -278,11 +278,13 @@ describe("GET /api/jobs/runs", () => {
       lastFinishedAt: null,
       lastFailed: false,
     }
-    expect(await (await runs()).json()).toEqual({ discover: idle, score: idle })
+    expect(await (await runs(new Request("http://localhost/"))).json()).toEqual(
+      { discover: idle, score: idle },
+    )
     const d = deferred()
     run.mockReturnValue(d.promise)
-    await score()
-    const during = await (await runs()).json()
+    await score(new Request("http://localhost/"))
+    const during = await (await runs(new Request("http://localhost/"))).json()
     expect(during.score).toEqual({
       running: true,
       lastSummary: null,
@@ -291,7 +293,7 @@ describe("GET /api/jobs/runs", () => {
     })
     d.resolve({ scored: 5 })
     await settled()
-    const after = await (await runs()).json()
+    const after = await (await runs(new Request("http://localhost/"))).json()
     expect(after.score).toMatchObject({
       running: false,
       lastSummary: { scored: 5 },
@@ -302,9 +304,9 @@ describe("GET /api/jobs/runs", () => {
 
   it("shows a failed run as lastFailed, with no summary and no error text", async () => {
     run.mockRejectedValueOnce(new Error("connect ECONNREFUSED password=tailr"))
-    await score()
+    await score(new Request("http://localhost/"))
     await settled()
-    const body = await (await runs()).json()
+    const body = await (await runs(new Request("http://localhost/"))).json()
     expect(body.score).toMatchObject({
       running: false,
       lastSummary: null,
@@ -316,12 +318,12 @@ describe("GET /api/jobs/runs", () => {
 
   it("never serves old counts under a failed run", async () => {
     run.mockResolvedValueOnce({ scored: 9 })
-    await score()
+    await score(new Request("http://localhost/"))
     await settled()
     run.mockRejectedValueOnce(new Error("boom"))
-    await score()
+    await score(new Request("http://localhost/"))
     await settled()
-    const body = await (await runs()).json()
+    const body = await (await runs(new Request("http://localhost/"))).json()
     expect(body.score.lastFailed).toBe(true)
     expect(body.score.lastSummary).toBeNull()
   })

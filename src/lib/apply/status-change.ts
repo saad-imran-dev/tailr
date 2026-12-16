@@ -113,7 +113,7 @@ export async function lockApplications(
       warnings: string[] | null
       appliedAt: Date | null
     }[]
-  >`SELECT id, status, warnings, "appliedAt" FROM "Application" WHERE id = ANY(${ids}) ORDER BY id FOR UPDATE`
+  >`SELECT id, status, warnings, "appliedAt" FROM "Application" WHERE id = ANY(${ids}) ORDER BY id FOR NO KEY UPDATE`
   return rows.map((r) => ({ ...r, warnings: r.warnings ?? [] }))
 }
 

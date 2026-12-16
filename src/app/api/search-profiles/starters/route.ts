@@ -1,8 +1,11 @@
+import { guardRequest } from "@/lib/guard-request"
 import { prisma } from "@/lib/prisma"
 import { STARTER_PROFILES } from "@/lib/search-profiles"
 import { NextResponse } from "next/server"
 
-export async function POST() {
+export async function POST(req: Request) {
+  const refused = guardRequest(req)
+  if (refused) return refused
   const existing = await prisma.searchProfile.findMany({
     select: { name: true },
   })

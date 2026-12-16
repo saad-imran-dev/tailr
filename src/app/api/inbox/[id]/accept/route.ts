@@ -1,3 +1,4 @@
+import { guardRequest } from "@/lib/guard-request"
 import { inboxGuard } from "@/lib/inbox/guard"
 import { isPlainId } from "@/lib/inbox/ids"
 import { acceptSuggestion } from "@/lib/mail/effects"
@@ -11,6 +12,8 @@ type Ctx = { params: Promise<{ id: string }> }
 // status now (forward only, never "applied"): a suggestion that is no longer
 // forward is a 409 and nothing changes.
 export async function POST(req: Request, { params }: Ctx) {
+  const blocked = guardRequest(req)
+  if (blocked) return blocked
   const refused = inboxGuard(req)
   if (refused) return refused
   const { id } = await params

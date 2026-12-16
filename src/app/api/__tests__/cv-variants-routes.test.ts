@@ -45,7 +45,7 @@ beforeEach(() => {
 describe("cv-variants collection route", () => {
   it("GET lists variants ordered by name", async () => {
     prisma.cvVariant.findMany.mockResolvedValue([{ id: "v1" }])
-    const res = await variantsGET()
+    const res = await variantsGET(new Request("http://localhost/"))
     expect(prisma.cvVariant.findMany).toHaveBeenCalledWith({
       orderBy: { name: "asc" },
     })

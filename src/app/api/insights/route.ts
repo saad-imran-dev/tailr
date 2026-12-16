@@ -1,3 +1,4 @@
+import { guardRequest } from "@/lib/guard-request"
 import {
   INSIGHT_DIMENSIONS,
   type InsightDimension,
@@ -16,6 +17,8 @@ const MAX_APPLICATIONS = 5000
 // What the applications say, counted: only the shapes the counting needs (no mail
 // text, no address, no packet text). With ?dimension= one dimension, otherwise all.
 export async function GET(req: Request) {
+  const refused = guardRequest(req)
+  if (refused) return refused
   const wanted = new URL(req.url).searchParams.get("dimension")
   if (
     wanted !== null &&

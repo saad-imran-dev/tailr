@@ -69,7 +69,8 @@ describe("POST /api/mail/sync: only from this machine", () => {
   ])("refuses %s", async (url) => {
     const res = await call({}, url)
     expect(res.status).toBe(403)
-    expect(await res.json()).toEqual({ error: "local_only" })
+    // The shared guard answers before the route's own check.
+    expect(await res.json()).toEqual({ error: "forbidden_host" })
     expect(syncMailbox).not.toHaveBeenCalled()
   })
 
@@ -230,10 +231,10 @@ describe("POST /api/mail/sync: the action header", () => {
     expect(syncMailbox).not.toHaveBeenCalled()
   })
 
-  it("it is checked first: a request from elsewhere without it is told about the header, not about where it came from", async () => {
+  it("the shared guard is checked first: a request from elsewhere is told about where it came from", async () => {
     const res = await bare({}, "http://example.com/api/mail/sync")
     expect(res.status).toBe(403)
-    expect(await res.json()).toEqual({ error: "action_header_required" })
+    expect(await res.json()).toEqual({ error: "forbidden_host" })
   })
 
   it("with the header, a foreign Origin is still refused (a cross-site page cannot send the header without a preflight, and the Origin says it is not this page)", async () => {
@@ -242,7 +243,7 @@ describe("POST /api/mail/sync: the action header", () => {
       origin: "https://evil.example",
     })
     expect(res.status).toBe(403)
-    expect(await res.json()).toEqual({ error: "local_only" })
+    expect(await res.json()).toEqual({ error: "forbidden_origin" })
     expect(syncMailbox).not.toHaveBeenCalled()
   })
 

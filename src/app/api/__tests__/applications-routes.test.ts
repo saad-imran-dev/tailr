@@ -101,7 +101,7 @@ beforeEach(() => {
 describe("GET /api/applications", () => {
   it("lists the packets with the job's fields and the variant's name, newest first, without the long texts", async () => {
     prismaMock.application.findMany.mockResolvedValue([row()])
-    const res = await list(new NextRequest("http://x/api/applications"))
+    const res = await list(new NextRequest("http://localhost/api/applications"))
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body).toHaveLength(1)
@@ -131,12 +131,14 @@ describe("GET /api/applications", () => {
 
   it("filters by status and refuses an unknown one", async () => {
     prismaMock.application.findMany.mockResolvedValue([])
-    await list(new NextRequest("http://x/api/applications?status=interview"))
+    await list(
+      new NextRequest("http://localhost/api/applications?status=interview"),
+    )
     expect(prismaMock.application.findMany.mock.calls[0][0].where).toEqual({
       status: "interview",
     })
     const bad = await list(
-      new NextRequest("http://x/api/applications?status=bogus"),
+      new NextRequest("http://localhost/api/applications?status=bogus"),
     )
     expect(bad.status).toBe(400)
     expect(prismaMock.application.findMany).toHaveBeenCalledTimes(1)
@@ -147,7 +149,7 @@ describe("GET /api/applications", () => {
       row({ warnings: [PREPARING_MARKER], pdfPath: null }),
     ])
     const body = await (
-      await list(new NextRequest("http://x/api/applications"))
+      await list(new NextRequest("http://localhost/api/applications"))
     ).json()
     expect(body[0].preparing).toBe(true)
     expect(body[0].hasPdf).toBe(false)
@@ -157,7 +159,7 @@ describe("GET /api/applications", () => {
 describe("GET /api/applications/[id]", () => {
   it("returns the packet with its texts, answers, job and variant name", async () => {
     prismaMock.application.findUnique.mockResolvedValue(row())
-    const res = await getOne(new Request("http://x"), ctx())
+    const res = await getOne(new Request("http://localhost"), ctx())
     const body = await res.json()
     expect(res.status).toBe(200)
     expect(body).toMatchObject({
@@ -173,9 +175,9 @@ describe("GET /api/applications/[id]", () => {
 
   it("answers 404 for a packet that does not exist", async () => {
     prismaMock.application.findUnique.mockResolvedValue(null)
-    expect((await getOne(new Request("http://x"), ctx("nope"))).status).toBe(
-      404,
-    )
+    expect(
+      (await getOne(new Request("http://localhost"), ctx("nope"))).status,
+    ).toBe(404)
   })
 })
 
@@ -190,14 +192,16 @@ const locked = (
 describe("PUT /api/applications/[id]", () => {
   it("answers 400 for a status outside the list, and changes nothing", async () => {
     const res = await putOne(
-      json("http://x", "PUT", { status: "bogus" }),
+      json("http://localhost", "PUT", { status: "bogus" }),
       ctx(),
     )
     expect(res.status).toBe(400)
     expect(prismaMock.application.update).not.toHaveBeenCalled()
-    expect((await putOne(json("http://x", "PUT", {}), ctx())).status).toBe(400)
     expect(
-      (await putOne(json("http://x", "PUT", "not json"), ctx())).status,
+      (await putOne(json("http://localhost", "PUT", {}), ctx())).status,
+    ).toBe(400)
+    expect(
+      (await putOne(json("http://localhost", "PUT", "not json"), ctx())).status,
     ).toBe(400)
   })
 
@@ -208,7 +212,7 @@ describe("PUT /api/applications/[id]", () => {
       row({ status: "interview" }),
     )
     const res = await putOne(
-      json("http://x", "PUT", { status: "interview" }),
+      json("http://localhost", "PUT", { status: "interview" }),
       ctx(),
     )
     expect(res.status).toBe(200)
@@ -236,7 +240,10 @@ describe("PUT /api/applications/[id]", () => {
     prismaMock.application.update.mockResolvedValue(
       row({ status: "interview" }),
     )
-    await putOne(json("http://x", "PUT", { status: "interview" }), ctx())
+    await putOne(
+      json("http://localhost", "PUT", { status: "interview" }),
+      ctx(),
+    )
     expect(prismaMock.statusChange.create).not.toHaveBeenCalled()
   })
 
@@ -255,7 +262,10 @@ describe("PUT /api/applications/[id]", () => {
       { id: "e1", class: "interview_invite" },
     ])
     prismaMock.emailEvent.findFirst.mockResolvedValue(null)
-    await putOne(json("http://x", "PUT", { status: "acknowledged" }), ctx())
+    await putOne(
+      json("http://localhost", "PUT", { status: "acknowledged" }),
+      ctx(),
+    )
     expect(prismaMock.statusChange.updateMany).toHaveBeenCalledWith({
       where: { id: { in: ["c1"] } },
       data: { reverted: true },
@@ -274,14 +284,18 @@ describe("PUT /api/applications/[id]", () => {
   it("answers 404, and 409 for a packet that is being prepared", async () => {
     prismaMock.application.findUnique.mockResolvedValueOnce(null)
     expect(
-      (await putOne(json("http://x", "PUT", { status: "offer" }), ctx()))
-        .status,
+      (
+        await putOne(
+          json("http://localhost", "PUT", { status: "offer" }),
+          ctx(),
+        )
+      ).status,
     ).toBe(404)
     prismaMock.application.findUnique.mockResolvedValueOnce(
       row({ warnings: [PREPARING_MARKER] }),
     )
     const res = await putOne(
-      json("http://x", "PUT", { status: "offer" }),
+      json("http://localhost", "PUT", { status: "offer" }),
       ctx(),
     )
     expect(res.status).toBe(409)
@@ -294,7 +308,7 @@ describe("PUT /api/applications/[id]", () => {
       application: row({ status: "applied" }),
     })
     const res = await putOne(
-      json("http://x", "PUT", { status: "applied" }),
+      json("http://localhost", "PUT", { status: "applied" }),
       ctx(),
     )
     expect(res.status).toBe(200)
@@ -316,7 +330,7 @@ describe("PUT /api/applications/[id]", () => {
       row({ status: "applied", appliedAt: new Date("2026-12-01") }),
     )
     const res = await putOne(
-      json("http://x", "PUT", { status: "applied" }),
+      json("http://localhost", "PUT", { status: "applied" }),
       ctx(),
     )
     expect(res.status).toBe(200)
@@ -347,7 +361,7 @@ describe("PUT /api/applications/[id]", () => {
       }),
     })
     const res = await putOne(
-      json("http://x", "PUT", { status: "applied" }),
+      json("http://localhost", "PUT", { status: "applied" }),
       ctx(),
     )
     expect(res.status).toBe(200)
@@ -365,7 +379,7 @@ describe("POST /api/applications/[id]/applied", () => {
       application: row({ status: "applied", appliedAt: new Date() }),
     })
     const res = await applied(
-      new Request("http://x", { method: "POST" }),
+      new Request("http://localhost", { method: "POST" }),
       ctx(),
     )
     expect(res.status).toBe(200)
@@ -381,7 +395,7 @@ describe("POST /api/applications/[id]/applied", () => {
       }),
     })
     const res = await applied(
-      new Request("http://x", { method: "POST" }),
+      new Request("http://localhost", { method: "POST" }),
       ctx(),
     )
     expect(res.status).toBe(200)
@@ -390,12 +404,16 @@ describe("POST /api/applications/[id]/applied", () => {
   it("answers 404 and 409 (being prepared)", async () => {
     markApplied.mockResolvedValueOnce({ kind: "not_found" })
     expect(
-      (await applied(new Request("http://x", { method: "POST" }), ctx()))
-        .status,
+      (
+        await applied(
+          new Request("http://localhost", { method: "POST" }),
+          ctx(),
+        )
+      ).status,
     ).toBe(404)
     markApplied.mockResolvedValueOnce({ kind: "preparing" })
     const res = await applied(
-      new Request("http://x", { method: "POST" }),
+      new Request("http://localhost", { method: "POST" }),
       ctx(),
     )
     expect(res.status).toBe(409)
@@ -404,7 +422,7 @@ describe("POST /api/applications/[id]/applied", () => {
 })
 
 describe("POST /api/applications/bulk-status", () => {
-  const post = (body: unknown) => bulk(json("http://x", "POST", body))
+  const post = (body: unknown) => bulk(json("http://localhost", "POST", body))
 
   it("updates only the given ids, never a packet that is being prepared, and writes one history row per packet that changed", async () => {
     locked(
@@ -477,7 +495,7 @@ describe("GET /api/applications/[id]/cv", () => {
 
   it("answers 404 when pdfPath is null, without looking for a file", async () => {
     prismaMock.application.findUnique.mockResolvedValue(row({ pdfPath: null }))
-    const res = await cv(new Request("http://x"), ctx())
+    const res = await cv(new Request("http://localhost"), ctx())
     expect(res.status).toBe(404)
     expect(resolvePacketPdf).not.toHaveBeenCalled()
   })
@@ -485,16 +503,16 @@ describe("GET /api/applications/[id]/cv", () => {
   it("answers 404 when the path is refused or the file is gone", async () => {
     prismaMock.application.findUnique.mockResolvedValue(row())
     resolvePacketPdf.mockResolvedValue(null)
-    expect((await cv(new Request("http://x"), ctx())).status).toBe(404)
+    expect((await cv(new Request("http://localhost"), ctx())).status).toBe(404)
   })
 
   it("answers 404 for a packet that does not exist or is being prepared", async () => {
     prismaMock.application.findUnique.mockResolvedValueOnce(null)
-    expect((await cv(new Request("http://x"), ctx())).status).toBe(404)
+    expect((await cv(new Request("http://localhost"), ctx())).status).toBe(404)
     prismaMock.application.findUnique.mockResolvedValueOnce(
       row({ warnings: [PREPARING_MARKER] }),
     )
-    expect((await cv(new Request("http://x"), ctx())).status).toBe(404)
+    expect((await cv(new Request("http://localhost"), ctx())).status).toBe(404)
     expect(resolvePacketPdf).not.toHaveBeenCalled()
   })
 
@@ -503,7 +521,7 @@ describe("GET /api/applications/[id]/cv", () => {
     await writeFile(file, "%PDF-1.4 hello")
     prismaMock.application.findUnique.mockResolvedValue(row())
     resolvePacketPdf.mockResolvedValue(file)
-    const res = await cv(new Request("http://x"), ctx())
+    const res = await cv(new Request("http://localhost"), ctx())
     expect(res.status).toBe(200)
     expect(res.headers.get("content-type")).toBe("application/pdf")
     expect(res.headers.get("content-disposition")).toMatch(
@@ -522,7 +540,7 @@ describe("POST /api/applications/[id]/pdf (render again)", () => {
   it("answers with the packet after a new PDF", async () => {
     rerenderPdf.mockResolvedValue(row())
     const res = await rerender(
-      new Request("http://x", { method: "POST" }),
+      new Request("http://localhost", { method: "POST" }),
       ctx(),
     )
     expect(res.status).toBe(200)
@@ -540,7 +558,7 @@ describe("POST /api/applications/[id]/pdf (render again)", () => {
       new RerenderError(code, `message for ${code}`),
     )
     const res = await rerender(
-      new Request("http://x", { method: "POST" }),
+      new Request("http://localhost", { method: "POST" }),
       ctx(),
     )
     expect(res.status).toBe(status)
@@ -558,7 +576,7 @@ describe("POST /api/applications/[id]/pdf (render again)", () => {
         new RerenderError(code, `message for ${code}`),
       )
       const res = await rerender(
-        new Request("http://x", { method: "POST" }),
+        new Request("http://localhost", { method: "POST" }),
         ctx(),
       )
       expect(res.status).toBe(409)
@@ -572,7 +590,7 @@ describe("POST /api/applications/[id]/pdf (render again)", () => {
     rerenderPdf.mockResolvedValue(row())
     const send = (body: unknown) =>
       rerender(
-        new Request("http://x", {
+        new Request("http://localhost", {
           method: "POST",
           body: typeof body === "string" ? body : JSON.stringify(body),
         }),
@@ -590,7 +608,7 @@ describe("POST /api/applications/[id]/pdf (render again)", () => {
       await send(body)
       expect(rerenderPdf).toHaveBeenLastCalledWith("a1", { force: false })
     }
-    await rerender(new Request("http://x", { method: "POST" }), ctx())
+    await rerender(new Request("http://localhost", { method: "POST" }), ctx())
     expect(rerenderPdf).toHaveBeenLastCalledWith("a1", { force: false })
   })
 
@@ -598,7 +616,7 @@ describe("POST /api/applications/[id]/pdf (render again)", () => {
     vi.spyOn(console, "error").mockImplementation(() => {})
     rerenderPdf.mockRejectedValueOnce(new Error("secret postgres://u:p@h/db"))
     const res = await rerender(
-      new Request("http://x", { method: "POST" }),
+      new Request("http://localhost", { method: "POST" }),
       ctx(),
     )
     expect(res.status).toBe(500)

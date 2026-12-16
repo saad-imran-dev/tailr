@@ -1,5 +1,6 @@
 import { APPLICATION_STATUSES, isPreparing } from "@/lib/apply/status"
 import { lockApplications, setOwnerStatus } from "@/lib/apply/status-change"
+import { guardRequest } from "@/lib/guard-request"
 import { prisma } from "@/lib/prisma"
 import { NextResponse } from "next/server"
 import { z } from "zod"
@@ -17,6 +18,8 @@ const bodySchema = z.object({
 // the date and the job's status, which is done one packet at a time. A packet
 // that is still being prepared is skipped.
 export async function POST(req: Request) {
+  const refused = guardRequest(req)
+  if (refused) return refused
   let json: unknown
   try {
     json = await req.json()

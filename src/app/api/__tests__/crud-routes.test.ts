@@ -70,7 +70,7 @@ beforeEach(() => {
 describe("profile route", () => {
   it("GET returns the first profile", async () => {
     prisma.profile.findFirst.mockResolvedValue({ id: "p", name: "Ada" })
-    const res = await profileGET()
+    const res = await profileGET(new Request("http://localhost/"))
     expect(await res.json()).toEqual({ id: "p", name: "Ada" })
   })
 
@@ -122,7 +122,7 @@ describe("profile route", () => {
 describe("skills routes", () => {
   it("GET lists skills ordered by category then name", async () => {
     prisma.skill.findMany.mockResolvedValue([{ id: "s1" }])
-    await skillsGET()
+    await skillsGET(new Request("http://localhost/"))
     expect(prisma.skill.findMany).toHaveBeenCalledWith({
       orderBy: [{ category: "asc" }, { name: "asc" }],
     })
@@ -172,7 +172,7 @@ describe("skills routes", () => {
 describe("education routes", () => {
   it("GET lists education ordered by order", async () => {
     prisma.education.findMany.mockResolvedValue([])
-    await eduGET()
+    await eduGET(new Request("http://localhost/"))
     expect(prisma.education.findMany).toHaveBeenCalledWith({
       orderBy: { order: "asc" },
     })
@@ -242,7 +242,7 @@ describe("education routes", () => {
 describe("experiences routes", () => {
   it("GET includes ordered bullets with skills", async () => {
     prisma.experience.findMany.mockResolvedValue([])
-    await expGET()
+    await expGET(new Request("http://localhost/"))
     expect(prisma.experience.findMany).toHaveBeenCalledWith({
       orderBy: { order: "asc" },
       include: {
@@ -292,7 +292,7 @@ describe("experiences routes", () => {
 describe("projects routes", () => {
   it("GET includes ordered bullets with skills", async () => {
     prisma.project.findMany.mockResolvedValue([])
-    await projGET()
+    await projGET(new Request("http://localhost/"))
     expect(prisma.project.findMany).toHaveBeenCalledWith({
       orderBy: { order: "asc" },
       include: {

@@ -18,7 +18,7 @@ import { POST } from "../applications/prepare/route"
 
 const post = (body: unknown) =>
   POST(
-    new Request("http://x/api/applications/prepare", {
+    new Request("http://localhost/api/applications/prepare", {
       method: "POST",
       body: typeof body === "string" ? body : JSON.stringify(body),
     }),

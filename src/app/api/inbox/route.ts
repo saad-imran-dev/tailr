@@ -1,4 +1,5 @@
 import { isPreparing } from "@/lib/apply/status"
+import { guardRequest } from "@/lib/guard-request"
 import { groupEvents, toEventRow } from "@/lib/inbox/view"
 import { prisma } from "@/lib/prisma"
 import { NextResponse } from "next/server"
@@ -12,7 +13,9 @@ const MAX_PACKETS = 500
 // The inbox: what mail said, in groups, with the packet each belongs to. Only
 // the fields the page shows are returned (no Message-ID, no addresses to, no
 // body: none of those is stored beyond the 300-character snippet).
-export async function GET() {
+export async function GET(req: Request) {
+  const refused = guardRequest(req)
+  if (refused) return refused
   const [events, applications, latest] = await Promise.all([
     prisma.emailEvent.findMany({
       orderBy: [{ receivedAt: "desc" }, { id: "desc" }],

@@ -1,4 +1,5 @@
 import { markApplied } from "@/lib/apply/applied"
+import { guardRequest } from "@/lib/guard-request"
 import { NextResponse } from "next/server"
 
 export const dynamic = "force-dynamic"
@@ -7,6 +8,8 @@ export async function POST(
   _req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const refused = guardRequest(_req)
+  if (refused) return refused
   const { id } = await params
   const result = await markApplied(id)
   if (result.kind === "not_found") {

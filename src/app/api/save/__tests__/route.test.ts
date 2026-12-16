@@ -15,7 +15,7 @@ import { POST } from "../route"
 
 const post = (body: unknown) =>
   POST(
-    new Request("http://x/api/save", {
+    new Request("http://localhost/api/save", {
       method: "POST",
       body: typeof body === "string" ? body : JSON.stringify(body),
     }),

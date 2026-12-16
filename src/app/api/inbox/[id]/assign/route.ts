@@ -1,3 +1,4 @@
+import { guardRequest } from "@/lib/guard-request"
 import { assignEvent } from "@/lib/inbox/assign"
 import { inboxGuard } from "@/lib/inbox/guard"
 import { isPlainId } from "@/lib/inbox/ids"
@@ -10,6 +11,8 @@ type Ctx = { params: Promise<{ id: string }> }
 // The owner says a mail with no packet belongs to one. The status moves only
 // forward and never to "applied"; a rejection or an offer stays a suggestion.
 export async function POST(req: Request, { params }: Ctx) {
+  const blocked = guardRequest(req)
+  if (blocked) return blocked
   const refused = inboxGuard(req)
   if (refused) return refused
   const { id } = await params

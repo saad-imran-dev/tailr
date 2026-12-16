@@ -4,6 +4,7 @@ import {
   isPreparing,
   prepareApplication,
 } from "@/lib/apply/packet"
+import { guardRequest } from "@/lib/guard-request"
 import { profileReadiness } from "@/lib/readiness"
 import { NextResponse } from "next/server"
 import { z } from "zod"
@@ -27,6 +28,8 @@ const STATUS: Record<PacketErrorCode, number> = {
 }
 
 export async function POST(req: Request) {
+  const refused = guardRequest(req)
+  if (refused) return refused
   let json: unknown
   try {
     json = await req.json()
