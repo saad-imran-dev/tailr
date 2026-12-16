@@ -302,3 +302,129 @@ describe("addresses and paths the first version missed", () => {
     expect(safeErrorText("and/or the rest")).toBe("and/or the rest")
   })
 })
+
+describe("a secret key name ends at the keyword (F10)", () => {
+  it.each([
+    "max_tokens: 4096 > 4000, which is the maximum",
+    "prompt tokens: 5000",
+    "Unknown keyword: foo",
+    "invalid primary key: id",
+    "keyboard: us layout",
+    "tokens=5 keys=3",
+    "monkey=1 turkey: 2",
+    "completion_tokens: 120 total_tokens: 4096",
+    "the secrets: none",
+    "passwords: 3 failed",
+  ])("keeps the counts and words readable: %s", (text) => {
+    expect(safeErrorText(text)).toBe(text)
+  })
+
+  it.each([
+    ["api_key=abc123", "api_key=[secret]"],
+    ["access_token: tok-9", "access_token: [secret]"],
+    ["client_secret=s3cr3t", "client_secret=[secret]"],
+    ["password=hunter2", "password=[secret]"],
+    ["token=abc", "token=[secret]"],
+    ["secret: x1", "secret: [secret]"],
+    ["x-api-key: k-123", "x-api-key: [secret]"],
+    ["apiKey=zzz", "apiKey=[secret]"],
+    ["API_KEY=zzz", "API_KEY=[secret]"],
+    ["access_key=AKIAXYZ", "access_key=[secret]"],
+    ["secret_key: abc", "secret_key: [secret]"],
+    ["stripeKey=sk_abc", "stripeKey=[secret]"],
+    ["openaiKey: sk-1", "openaiKey: [secret]"],
+    ["monkey=sk_abc", "monkey=sk_abc"],
+    ["Authorization: Bearer abc123def", "Authorization: [secret]"],
+    ["refresh_token='a b c'", "refresh_token=[secret]"],
+    ['{"password":"hunter2","user":"x"}', '{"password":[secret],"user":"x"}'],
+  ])("still redacts %s", (input, output) => {
+    expect(safeErrorText(input)).toBe(output)
+  })
+
+  it("a word that merely ends in key is not a key name unless it is joined as one", () => {
+    expect(safeErrorText("primary key: id")).toBe("primary key: id")
+    expect(safeErrorText("foreign_key: users_id")).toBe("foreign_key: [secret]")
+  })
+
+  it("keeps other words around a redacted pair", () => {
+    expect(
+      safeErrorText("max_tokens: 4096 failed, api_key=abc123 rejected"),
+    ).toBe("max_tokens: 4096 failed, api_key=[secret] rejected")
+  })
+})
+
+describe("an unterminated quote redacts to the end", () => {
+  it.each([
+    ['password="my secret pass', "password=[secret]"],
+    ['api_key="unterminated secret words here', "api_key=[secret]"],
+    ["token='abc def ghi", "token=[secret]"],
+    ['{"password":"my secret pass', '{"password":[secret]'],
+  ])("%s", (input, output) => {
+    expect(safeErrorText(input)).toBe(output)
+  })
+
+  it("takes the rest of the text, not only the next word", () => {
+    expect(
+      safeErrorText('login failed password="my secret pass and more words'),
+    ).toBe("login failed password=[secret]")
+  })
+
+  it("a terminated quote still ends at its own closing quote", () => {
+    expect(safeErrorText('password="my pass" then more words')).toBe(
+      "password=[secret] then more words",
+    )
+  })
+
+  it("is cut by the cap and leaks nothing when the text is very long", () => {
+    const out = safeErrorText(`password="${"secret ".repeat(2000)}`)
+    // the input was cut at the cap, so the output says so
+    expect(out).toBe("password=[secret] [truncated]")
+    expect(out).not.toContain("secret secret")
+  })
+})
+
+describe("cookie headers are redacted", () => {
+  it.each([
+    ["Cookie: session=abc123; theme=dark", "Cookie: [secret]"],
+    ["Set-Cookie: id=a3fWa; Path=/; HttpOnly", "Set-Cookie: [secret]"],
+    ["cookie: a=b", "cookie: [secret]"],
+    [
+      "request failed with Cookie: sid=9",
+      "request failed with Cookie: [secret]",
+    ],
+  ])("%s", (input, output) => {
+    expect(safeErrorText(input)).toBe(output)
+  })
+
+  it("ends at the line, so the next line stays", () => {
+    expect(safeErrorText("Cookie: a=b; c=d\nconnect refused")).toBe(
+      "Cookie: [secret] connect refused",
+    )
+  })
+
+  it("leaves a word that only contains cookie alone", () => {
+    expect(safeErrorText("cookiejar: empty")).toBe("cookiejar: empty")
+  })
+})
+
+describe("the redaction rules stay fast on hostile 1 MB inputs (loose limit, as in the flake fix)", () => {
+  const SHAPES: [string, string][] = [
+    ["dots", "a.".repeat(500_000)],
+    ["host:port tokens", "db-host:5432 ".repeat(80_000)],
+    ["dotted host:port", "a.b.c.d:".repeat(130_000)],
+    ["repeated key words", "key.".repeat(250_000)],
+    ["token words", "token ".repeat(170_000)],
+    ["unterminated quotes", 'password="x '.repeat(90_000)],
+    ["cookie headers", "Cookie: a=b; ".repeat(80_000)],
+    ["key pairs", "api_key=a ".repeat(100_000)],
+    ["backslashes", "C:\\a b\\".repeat(130_000)],
+  ]
+
+  it.each(SHAPES)("%s", (_name, text) => {
+    const started = performance.now()
+    const out = safeErrorText(text)
+    // 5 s: the unbounded versions took minutes on some of these, so it still fails on a real regression
+    expect(performance.now() - started).toBeLessThan(5000)
+    expect(out.length).toBeLessThanOrEqual(160)
+  })
+})
