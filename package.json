@@ -23,7 +23,8 @@
     "jobs:discover": "tsx --env-file=.env scripts/jobs-discover.ts",
     "jobs:score": "tsx --env-file=.env scripts/jobs-score.ts",
     "portals:seed": "tsx --env-file=.env scripts/seed-portals.ts",
-    "mail:sync": "tsx --env-file=.env scripts/mail-sync.ts"
+    "mail:sync": "tsx --env-file=.env scripts/mail-sync.ts",
+    "test:sidecar": "docker build --target test -t tailr-jobspy-test services/jobspy && docker run --rm tailr-jobspy-test"
   },
   "prisma": {
     "seed": "tsx prisma/seed.ts"

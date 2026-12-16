@@ -34,8 +34,12 @@ export async function POST(req: Request) {
       coverLetter,
     })
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Unknown error"
+    // A fixed message and a code: the error text can carry the model's answer
+    // or your profile.
     console.error("[/api/tailor]", errorLabel(err))
-    return NextResponse.json({ error: message }, { status: 500 })
+    return NextResponse.json(
+      { error: "The tailoring failed. Try again.", code: "tailor_failed" },
+      { status: 500 },
+    )
   }
 }

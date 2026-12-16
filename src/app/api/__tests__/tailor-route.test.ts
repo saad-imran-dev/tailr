@@ -74,13 +74,16 @@ describe("POST /api/tailor", () => {
     expect(tailorCV).toHaveBeenCalledWith(sampleSnapshot, "spaced job")
   })
 
-  it("returns 500 with the error message when generation fails", async () => {
+  it("returns 500 with a fixed message and a code, never the Gemini error text, when generation fails", async () => {
     loadProfileSnapshot.mockResolvedValue(sampleSnapshot)
     tailorCV.mockRejectedValue(new Error("Gemini API error: boom"))
     generateCoverLetter.mockResolvedValue("letter")
 
     const res = await POST(postRequest({ jobDescription: "job" }))
     expect(res.status).toBe(500)
-    expect(await res.json()).toEqual({ error: "Gemini API error: boom" })
+    expect(await res.json()).toEqual({
+      error: "The tailoring failed. Try again.",
+      code: "tailor_failed",
+    })
   })
 })

@@ -1,6 +1,7 @@
 import { fetchTopRepos } from "@/lib/github"
 import { guardRequest } from "@/lib/guard-request"
 import { prisma } from "@/lib/prisma"
+import { errorLabel } from "@/lib/safe-error"
 import { NextResponse } from "next/server"
 
 export async function POST(req: Request) {
@@ -36,7 +37,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ imported: toImport.length })
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown error"
-    console.error("[/api/projects/import-github]", err)
+    console.error("[/api/projects/import-github]", errorLabel(err))
     return NextResponse.json({ error: message }, { status: 500 })
   }
 }
