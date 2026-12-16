@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
+import { formatSummary } from "../lib/jobs/score-runner"
+
+vi.mock("@/lib/prisma", () => ({ prisma: {} }))
 
 // The README is the first-run guide, so it is checked against the files it
 // describes: every variable in .env.example, every npm script and every page
@@ -7,7 +10,7 @@ import { describe, expect, it } from "vitest"
 const readme = readFileSync("README.md", "utf8")
 const envKeys = readFileSync(".env.example", "utf8")
   .split("\n")
-  .map((line) => line.match(/^([A-Z0-9_]+)=/)?.[1])
+  .map((line) => line.match(/^(?:# )?([A-Z0-9_]+)=/)?.[1])
   .filter((k): k is string => !!k)
 const scripts = Object.keys(
   JSON.parse(readFileSync("package.json", "utf8")).scripts as Record<
@@ -168,19 +171,52 @@ describe("README: search and shortlist", () => {
     expect(readme).toMatch(/model never sees the profile/)
   })
 
-  it("explains every calibration counter of the scoring summary", () => {
-    for (const counter of [
-      "partialRequirements",
-      "unjudgedRequirements",
-      "noCoreItems",
-      "languagesMissing",
-      "shortlistedAbove4",
-    ]) {
-      expect(readme).toContain(counter)
+  // The counter names and the printed labels come from the code, not from this
+  // test, so a renamed or added counter fails here until the README follows.
+  const summaryKeys = [
+    ...(readFileSync("src/lib/jobs/score-runner.ts", "utf8")
+      .match(/export type ScoreRunSummary = \{([\s\S]*?)\n\}/)?.[1]
+      .matchAll(/^ {2}(\w+):/gm) ?? []),
+  ].map((m) => m[1])
+  const section = (() => {
+    const start = readme.indexOf("## Reading the scoring summary")
+    const next = readme.indexOf("\n## ", start + 1)
+    return readme.slice(start, next === -1 ? undefined : next)
+  })()
+
+  it("reads the counter names from ScoreRunSummary", () => {
+    expect(summaryKeys).toContain("partialRequirements")
+    expect(summaryKeys.length).toBeGreaterThanOrEqual(10)
+  })
+
+  it("describes every ScoreRunSummary field in the counter table", () => {
+    for (const key of summaryKeys) expect(section).toContain(`\`${key}\``)
+  })
+
+  it("lists every line the script prints, as printed", () => {
+    const zero = Object.fromEntries(summaryKeys.map((k) => [k, 0]))
+    const lines = formatSummary({ ...zero, errors: [] } as never)
+    expect(lines.length).toBeGreaterThanOrEqual(9)
+    for (const line of lines) {
+      const label = line.match(/^(.*?): \d+/)?.[1]
+      expect(label, line).toBeTruthy()
+      expect(section).toContain(label as string)
     }
+  })
+
+  it("keeps the calibration procedure", () => {
     expect(readme).toMatch(/at least 20 real scored postings/)
     expect(readme).toContain("kind")
     expect(readme).toContain("core")
+  })
+
+  it("says the scoring key is needed and the sidecar step is in the first run", () => {
+    expect(readme).toMatch(
+      /`ANTHROPIC_API_KEY` \| candidate drafting[^|]*\*\*and\*\* job scoring/,
+    )
+    expect(firstRun).toContain("--profile jobspy up")
+    expect(readme).toMatch(/error line starting `jobspy:`/)
+    expect(readme).not.toMatch(/below 2\.9/)
   })
 
   it("documents the job scripts and the sidecar command", () => {

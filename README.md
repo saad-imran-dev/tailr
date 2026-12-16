@@ -15,7 +15,7 @@ Not built yet: the apply engine and email tracking (`npm run mail:sync` and the 
 - Next.js 15 (App Router) + TypeScript + Tailwind CSS
 - PostgreSQL via Prisma
 - Google Gemini SDK (`gemini-2.5-flash`): CV tailoring and cover letters (`/generate`)
-- Anthropic SDK: candidate drafting (Sonnet) and, later, job scoring (Haiku)
+- Anthropic SDK: candidate drafting (Sonnet) and job scoring (Haiku)
 - vitest, biome
 
 ## First run
@@ -36,9 +36,10 @@ Do these in order. Nothing here is hard-coded to one person: your names, clients
 11. **Create Search Profiles** at `/search-profiles` (button "Add starter profiles", then edit). Nothing is hard-coded: queries, locations, countries, job types, exclusions and the minimum score are all yours. Set the work-rights answers on at least one profile. **Put your own country (for example Italy) in the countries of the remote profile**: a remote job that names another country ("Remote - US") is rejected only when the profile lists countries and none of them matches; with an empty list it is accepted.
 12. **Check the readiness checklist.** `/jobs` shows what is missing, and discovery and scoring refuse to run until it is empty: a profile, one role with at least 3 bullets, one CV variant, and one enabled search profile with both work-rights answers.
 13. **Seed the company boards** (once): `npm run portals:seed`.
-14. **Discover**: `npm run jobs:discover` (or "Discover now" on `/jobs`). Read the per-profile summary and its `errors`.
-15. **Score**: `npm run jobs:score` (or "Score new" on `/jobs`), then read the scoring summary (see "Reading the scoring summary").
-16. **Open `/jobs`**, check the shortlist on a handful of real jobs, then run discovery again and confirm no new duplicates.
+14. **Start the sidecar** (optional): `docker compose --profile jobspy up -d --build jobspy`. Indeed, the default site, comes only through the sidecar. Without it, step 15 still reads the company boards and the remote sources, and prints one error line starting `jobspy:` for each search it could not run; that is expected, not a failure.
+15. **Discover**: `npm run jobs:discover` (or "Discover now" on `/jobs`). Read the per-profile summary and its `errors`.
+16. **Score**: `npm run jobs:score` (or "Score new" on `/jobs`), then read the scoring summary (see "Reading the scoring summary").
+17. **Open `/jobs`**, check the shortlist on a handful of real jobs, then run discovery again and confirm no new duplicates.
 
 Before the first real run, read "Caveats" and "Calibrating the first real run".
 
@@ -59,12 +60,12 @@ Before the first real run, read "Caveats" and "Calibrating the first real run".
 | Variable | Used by |
 |---|---|
 | `DATABASE_URL` | Prisma (defaults to the docker-compose database) |
-| `ANTHROPIC_API_KEY` | candidate drafting (`gen:candidates`) |
+| `ANTHROPIC_API_KEY` | candidate drafting (`gen:candidates`) **and** job scoring (`jobs:score`, "Score new") |
 | `GEMINI_API_KEY` | `/generate` (tailoring, cover letters) |
 | `SHORTCUT_API_TOKEN` | Shortcut collector (`gen:candidates`) |
 | `GITHUB_TOKEN`, `GITHUB_TOKEN_PERSONAL` | GitHub collector; each account in `ingest.config.json` names its token variable in `tokenEnv` |
 | `JOBSPY_URL` | the job-board sidecar (default `http://127.0.0.1:8099`) |
-| `JOBSPY_SITES` | which boards the sidecar is asked for, comma-separated from `indeed,linkedin,glassdoor`; **default `indeed`** (not listed in `.env.example`; add it only when you opt in) |
+| `JOBSPY_SITES` | which boards the sidecar is asked for, comma-separated from `indeed,linkedin,glassdoor`; **default `indeed`** (commented out in `.env.example`; uncomment it only when you opt in) |
 
 ## Client names (`ingest.config.json`)
 
@@ -97,7 +98,7 @@ Before work data is sent to a model, `sanitizeText` replaces secrets and your cl
 What it checks:
 
 - **Profile slice:** creating the profile; importing a fixture LinkedIn ZIP and importing it again (nothing created the second time); a non-ZIP upload is refused; candidate generation with a fake model (a client name never reaches the model prompt; an invented number is dropped and counted); the candidates API; accepting a candidate with a typed metric puts the bullet on the profile with its skills; accepting it again creates nothing; rejecting creates no bullet; creating three CV variants and refusing a duplicate name.
-- **Search and shortlist:** `/jobs` says not ready until a search profile has work-rights answers, and discovery refuses to run; the starter profiles are added (once), work-rights answers are set, Italy is put in the remote profile; discovery against fixture sources stores the right jobs and rejects "Remote - US"; a second discovery creates no rows and does not inflate `seenCount`; scoring with a fake model and fake liveness shortlists the strong job, caps the wrong-stack job below 2.9 and drops the closed job; the model's prompts never contain the profile; a second scoring run scores nothing; `/jobs` serves the shortlist with coverage evidence, and the run state is served.
+- **Search and shortlist:** `/jobs` says not ready until a search profile has work-rights answers, and discovery refuses to run; the starter profiles are added (once), work-rights answers are set, Italy is put in the remote profile; discovery against fixture sources stores the right jobs and rejects "Remote - US"; a second discovery creates no rows and does not inflate `seenCount`; scoring with a fake model and fake liveness shortlists the strong job, caps the wrong-stack job at 2.9 or less and drops the closed job; the model's prompts never contain the profile; a second scoring run scores nothing; `/jobs` serves the shortlist with coverage evidence, and the run state is served.
 
 What it cannot check, so do these yourself on the first real run:
 
@@ -128,17 +129,19 @@ What it cannot check, so do these yourself on the first real run:
 
 ## Reading the scoring summary
 
-`npm run jobs:score` prints one line per counter, and `/jobs` shows the same after a run. They do not change a score; they tell you whether the scoring is behaving. Counts cover the jobs scored in that run.
+`npm run jobs:score` prints one line per counter, and `/jobs` shows the same after a run. The first column is the line the script prints, the second the name in the code. They do not change a score; they tell you whether the scoring is behaving. Counts cover the jobs scored in that run. "Per job" counters count jobs, "per requirement" counters count the lines the model listed for those jobs.
 
-| Counter | Meaning | What a bad value means |
-|---|---|---|
-| `Scored`, `Closed` | jobs scored, and jobs dropped because the posting was closed | `Closed` far above a few percent: check the closed-notice patterns against a real closed page |
-| `Short descriptions` | scored jobs with under 300 characters | a source that returns only snippets: those jobs are penalised and hidden together |
-| `partialRequirements` | requirements that earned partial credit (strictly between 0 and 1) | 0 across many postings: "and" lines are not being split; a large share: the model groups too many technologies in one line |
-| `unjudgedRequirements` | requirements left out because they could not be judged | high with `languagesMissing` low: the model labels many lines `other` that should be skills |
-| `noCoreItems` | scored jobs where the model flagged no core skill | a high share: the extraction prompt has regressed and wrong-stack jobs are no longer capped at 2.9 |
-| `languagesMissing` | jobs with a language requirement left unjudged because your profile lists no languages | above 0: your profile lists no languages; import your LinkedIn export, whose Languages file carries them |
-| `shortlistedAbove4` | shortlisted jobs scoring 4.0 or more | 0 across a real batch: the full tier is unreachable; nearly all shortlisted jobs: the scale is too generous |
+| Printed line | Code name | Counts | What a value means |
+|---|---|---|---|
+| `Scored: N (shortlisted: M)` | `scored`, `shortlisted` | jobs scored, and of those the ones that reached their profile's minimum score with no blocker | `shortlisted` equal to `scored` means the minimum score is too low for the batch |
+| `Closed` | `closed` | jobs dropped because the posting was closed (not scored) | far above a few percent: check the closed-notice patterns against a real closed page |
+| `Short descriptions (under 300 characters)` | `shortDescriptions` | per job: scored jobs with a description under 300 characters | a source that returns only snippets: those jobs are penalised and hidden together |
+| `Scored with no core item` | `noCoreItems` | per job: scored jobs where the model flagged no core skill | a high share: the extraction prompt has regressed, and wrong-stack jobs are no longer capped at 2.9 |
+| `Language requirements not judged (add your languages)` | `languagesMissing` | per job: scored jobs with a language requirement left unjudged because your profile lists no languages | above 0: import your LinkedIn export, whose Languages file carries them |
+| `Partly covered requirements` | `partialRequirements` | per requirement: lines that earned credit strictly between 0 and 1 (a line joining several technologies where you cover some) | 0 is normal and good when the model splits one technology per line, as the prompt asks; a large share means the model groups many technologies in one line |
+| `Requirements not judged` | `unjudgedRequirements` | per requirement: lines left out of the score because they could not be judged. In practice this is a language line when your profile lists no languages (a years line with no readable number would also count, but such a line is read as a skill first) | it rises together with `languagesMissing` (one counts lines, the other jobs); on its own it is not a sign of mislabelled lines |
+| `Shortlisted at 4.0 or more` | `shortlistedAbove4` | per job: shortlisted jobs with a score of 4.0 or more | 0 across a real batch: the full tier is unreachable; nearly every shortlisted job: the scale is too generous |
+| `Errors` | `errors` | jobs that failed to score (they stay `new` for the next run) | any: read the lines under it |
 
 ## Calibrating the first real run
 
