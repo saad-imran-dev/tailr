@@ -643,3 +643,29 @@ describe("README: the numbers are the code's numbers", () => {
     expect(readme).toContain("a status you correct stops counting")
   })
 })
+
+describe("README: the localhost protection", () => {
+  it("names the hosts the middleware allows, the setting that adds one, and what it does not protect against", () => {
+    const guard = readFileSync("src/lib/request-guard.ts", "utf8")
+    const hosts = guard.match(/LOCAL_HOSTS = (.*)/)?.[1] ?? ""
+    for (const name of ["localhost", "127.0.0.1", "[::1]"]) {
+      expect(hosts).toContain(name)
+      expect(readme).toContain(`\`${name}\``)
+    }
+    expect(readme).toContain("TAILR_ALLOWED_HOSTS")
+    expect(envKeys).toContain("TAILR_ALLOWED_HOSTS")
+    expect(readme).toContain("DNS rebinding")
+    expect(readme).toContain("does not protect against software running as you")
+    expect(readFileSync("src/middleware.ts", "utf8")).toContain(
+      "TAILR_ALLOWED_HOSTS",
+    )
+  })
+
+  it("the corrections are described as the code does them", () => {
+    expect(readme).toContain("cannot be reverted automatically")
+    expect(readme).toContain(
+      "went no_response without a reply still counts as not replied",
+    )
+    expect(readme).toContain("the second stop skips that message")
+  })
+})
