@@ -35,7 +35,10 @@ describe("the server component graph", () => {
       readFileSync("node_modules/react-dom/package.json", "utf8"),
     ).version
     expect(bundled).toBeTruthy()
-    expect(installed).toBe(bundled)
+    // Next bundles a canary of the React release that the stable package is cut
+    // from (19.2.0-canary-... next to 19.2.x), so the release line must match.
+    const line = (v: string) => v.split(".").slice(0, 2).join(".")
+    expect(line(installed)).toBe(line(bundled as string))
   })
 
   it("lets a plain tsx script import packet.ts (no JSX, no Chromium at import time)", () => {
