@@ -17,8 +17,18 @@ beforeEach(() => resetRuns())
 describe("background runs", () => {
   it("starts idle", () => {
     expect(runsSnapshot()).toEqual({
-      discover: { running: false, lastSummary: null, lastFinishedAt: null },
-      score: { running: false, lastSummary: null, lastFinishedAt: null },
+      discover: {
+        running: false,
+        lastSummary: null,
+        lastFinishedAt: null,
+        lastFailed: false,
+      },
+      score: {
+        running: false,
+        lastSummary: null,
+        lastFinishedAt: null,
+        lastFailed: false,
+      },
     })
   })
 
@@ -35,6 +45,7 @@ describe("background runs", () => {
       running: true,
       lastSummary: null,
       lastFinishedAt: null,
+      lastFailed: false,
     })
     d.resolve({ scored: 3 })
     await vi.waitFor(() => expect(runsSnapshot().score.running).toBe(false))
@@ -42,6 +53,7 @@ describe("background runs", () => {
       running: false,
       lastSummary: { scored: 3 },
       lastFinishedAt: NOW.toISOString(),
+      lastFailed: false,
     })
   })
 
@@ -56,21 +68,65 @@ describe("background runs", () => {
     await vi.waitFor(() => expect(runsSnapshot().score.running).toBe(false))
   })
 
-  it("releases the guard after a thrown error and keeps the old summary", async () => {
+  it("a thrown error releases the guard, marks the run failed and clears the old summary", async () => {
     startRun("score", async () => ({ scored: 1 }))
     await vi.waitFor(() => expect(runsSnapshot().score.running).toBe(false))
-    startRun("score", async () => {
-      throw new Error("boom /Users/x/secret.ts")
-    })
+    startRun(
+      "score",
+      async () => {
+        throw new Error("boom /Users/x/secret.ts")
+      },
+      () => NOW,
+    )
     await vi.waitFor(() => expect(runsSnapshot().score.running).toBe(false))
-    const after = runsSnapshot().score
-    expect(after.lastSummary).toEqual({ scored: 1 })
+    // never old counts under a failed run, and no error text
+    expect(runsSnapshot().score).toEqual({
+      running: false,
+      lastSummary: null,
+      lastFinishedAt: NOW.toISOString(),
+      lastFailed: true,
+    })
     expect(JSON.stringify(runsSnapshot())).not.toContain("secret")
-    // and a new run can start
+  })
+
+  it("a success after a failure clears the failed flag and holds the new summary", async () => {
+    startRun("score", async () => {
+      throw new Error("x")
+    })
+    await vi.waitFor(() => expect(runsSnapshot().score.lastFailed).toBe(true))
     expect(startRun("score", async () => ({ scored: 2 }))).toBe(true)
     await vi.waitFor(() =>
-      expect(runsSnapshot().score.lastSummary).toEqual({ scored: 2 }),
+      expect(runsSnapshot().score).toMatchObject({
+        running: false,
+        lastFailed: false,
+        lastSummary: { scored: 2 },
+      }),
     )
+  })
+
+  it("a failure in one kind does not touch the other", async () => {
+    startRun("discover", async () => ({ profiles: [] }))
+    await vi.waitFor(() => expect(runsSnapshot().discover.running).toBe(false))
+    startRun("score", async () => {
+      throw new Error("x")
+    })
+    await vi.waitFor(() => expect(runsSnapshot().score.running).toBe(false))
+    expect(runsSnapshot().discover).toMatchObject({
+      lastFailed: false,
+      lastSummary: { profiles: [] },
+    })
+  })
+
+  it("is not marked failed while a new run is going after a failed one", async () => {
+    startRun("score", async () => {
+      throw new Error("x")
+    })
+    await vi.waitFor(() => expect(runsSnapshot().score.lastFailed).toBe(true))
+    const d = deferred<unknown>()
+    startRun("score", () => d.promise)
+    expect(runsSnapshot().score.running).toBe(true)
+    d.resolve({ scored: 1 })
+    await vi.waitFor(() => expect(runsSnapshot().score.running).toBe(false))
   })
 
   it("releases the guard when the work throws before returning a promise", async () => {

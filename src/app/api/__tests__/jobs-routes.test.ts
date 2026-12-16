@@ -131,6 +131,7 @@ describe("GET /api/jobs", () => {
     expect(args().orderBy).toEqual([
       { score: { score: "desc" } },
       { fetchedAt: "desc" },
+      { id: "asc" },
     ])
   })
 
@@ -138,7 +139,7 @@ describe("GET /api/jobs", () => {
     "orders %s jobs newest first (a score order would put the unscored first)",
     async (status) => {
       await get(`?status=${status}`)
-      expect(args().orderBy).toEqual([{ fetchedAt: "desc" }])
+      expect(args().orderBy).toEqual([{ fetchedAt: "desc" }, { id: "asc" }])
     },
   )
 
@@ -254,10 +255,13 @@ describe("POST /api/jobs/score", () => {
 
 describe("GET /api/jobs/runs", () => {
   it("shows idle, then running, then the summary", async () => {
-    expect(await (await runs()).json()).toEqual({
-      discover: { running: false, lastSummary: null, lastFinishedAt: null },
-      score: { running: false, lastSummary: null, lastFinishedAt: null },
-    })
+    const idle = {
+      running: false,
+      lastSummary: null,
+      lastFinishedAt: null,
+      lastFailed: false,
+    }
+    expect(await (await runs()).json()).toEqual({ discover: idle, score: idle })
     const d = deferred()
     run.mockReturnValue(d.promise)
     await score()
@@ -266,6 +270,7 @@ describe("GET /api/jobs/runs", () => {
       running: true,
       lastSummary: null,
       lastFinishedAt: null,
+      lastFailed: false,
     })
     d.resolve({ scored: 5 })
     await settled()
@@ -276,6 +281,32 @@ describe("GET /api/jobs/runs", () => {
     })
     expect(typeof after.score.lastFinishedAt).toBe("string")
     expect(after.discover.running).toBe(false)
+  })
+
+  it("shows a failed run as lastFailed, with no summary and no error text", async () => {
+    run.mockRejectedValueOnce(new Error("connect ECONNREFUSED password=tailr"))
+    await score()
+    await settled()
+    const body = await (await runs()).json()
+    expect(body.score).toMatchObject({
+      running: false,
+      lastSummary: null,
+      lastFailed: true,
+    })
+    expect(typeof body.score.lastFinishedAt).toBe("string")
+    expect(JSON.stringify(body)).not.toMatch(/ECONNREFUSED|tailr/)
+  })
+
+  it("never serves old counts under a failed run", async () => {
+    run.mockResolvedValueOnce({ scored: 9 })
+    await score()
+    await settled()
+    run.mockRejectedValueOnce(new Error("boom"))
+    await score()
+    await settled()
+    const body = await (await runs()).json()
+    expect(body.score.lastFailed).toBe(true)
+    expect(body.score.lastSummary).toBeNull()
   })
 })
 

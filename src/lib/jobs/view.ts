@@ -133,3 +133,48 @@ export function formatRunSummary(
   )
   return lines
 }
+
+export type RunStatus =
+  | { kind: "running" }
+  | { kind: "failed"; finishedAt: string | null }
+  | { kind: "summary"; finishedAt: string | null; lines: string[] }
+  | { kind: "none" }
+
+// What the page says about one kind of run. A failed run says so and never shows
+// counts (they would be an older run's); no error text is ever part of it.
+export function runStatus(
+  kind: "discover" | "score",
+  state: {
+    running: boolean
+    lastSummary: unknown
+    lastFinishedAt: string | null
+    lastFailed?: boolean
+  },
+): RunStatus {
+  if (state.running) return { kind: "running" }
+  if (state.lastFailed) {
+    return { kind: "failed", finishedAt: state.lastFinishedAt }
+  }
+  const lines = formatRunSummary(kind, state.lastSummary)
+  if (lines.length === 0) return { kind: "none" }
+  return { kind: "summary", finishedAt: state.lastFinishedAt, lines }
+}
+
+const DISMISS_FAILED = "Could not dismiss the job. It was kept."
+
+// The plain message for a dismiss that did not work (null: it worked). `status`
+// is null when no answer came at all. The server's own short message is used
+// when it sent one.
+export function dismissMessage(
+  status: number | null,
+  body: unknown,
+): string | null {
+  if (status === null) {
+    return "Could not dismiss: no answer from the server. The job was kept."
+  }
+  if (status >= 200 && status < 300) return null
+  const error = isRecord(body) ? body.error : undefined
+  return typeof error === "string" && error.length > 0 && error.length <= 200
+    ? error
+    : DISMISS_FAILED
+}

@@ -1,9 +1,11 @@
 "use client"
 
+import { LOST_CONTACT_TEXT, initialPoll, nextPollState } from "@/lib/jobs/poll"
 import {
-  formatRunSummary,
+  dismissMessage,
   readinessChecklist,
   requirementViews,
+  runStatus,
   safePostingUrl,
   scoreTone,
 } from "@/lib/jobs/view"
@@ -41,6 +43,7 @@ type RunState = {
   running: boolean
   lastSummary: unknown
   lastFinishedAt: string | null
+  lastFailed: boolean
 }
 type Runs = { discover: RunState; score: RunState }
 type RunKind = keyof Runs
@@ -66,6 +69,7 @@ const idle: RunState = {
   running: false,
   lastSummary: null,
   lastFinishedAt: null,
+  lastFailed: false,
 }
 const POLL_MS = 3000
 
@@ -82,7 +86,10 @@ export default function JobsPage() {
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
   const [loading, setLoading] = useState(true)
+  const [poll, setPoll] = useState(initialPoll)
   const requestId = useRef(0)
+  const runsRequest = useRef(0)
+  const pollInFlight = useRef(false)
 
   const load = useCallback(async () => {
     const id = ++requestId.current
@@ -120,29 +127,61 @@ export default function JobsPage() {
       .catch(() => {})
   }, [])
 
-  const fetchRuns = useCallback(async () => {
+  // The state of the runs, or null when the server could not be reached. An
+  // answer that arrives after a newer one is dropped.
+  const fetchRuns = useCallback(async (): Promise<Runs | null> => {
+    const id = ++runsRequest.current
     try {
       const res = await fetch("/api/jobs/runs")
-      if (res.ok) setRuns(await res.json())
+      if (!res.ok) return null
+      const body = (await res.json()) as Runs
+      if (id !== runsRequest.current) return null
+      setRuns(body)
+      return body
     } catch {
-      // the next poll tries again
+      return null
     }
   }, [])
 
-  useEffect(() => {
-    fetchRuns()
+  const anyRunning = (r: Runs) => r.discover.running || r.score.running
+
+  // One look at the runs: feeds the poll state machine, which decides whether to
+  // go on (a run is going), or to stop (it ended, or the server stopped answering).
+  const look = useCallback(async () => {
+    if (pollInFlight.current) return
+    pollInFlight.current = true
+    try {
+      const body = await fetchRuns()
+      setPoll((p) =>
+        nextPollState(
+          p,
+          body
+            ? { type: "pollOk", running: anyRunning(body) }
+            : { type: "pollFailed" },
+        ),
+      )
+    } finally {
+      pollInFlight.current = false
+    }
   }, [fetchRuns])
 
-  // Poll while a run is going; when it ends, show what it found.
-  const anyRunning = runs.discover.running || runs.score.running
-  const wasRunning = useRef(false)
+  // Once on opening the page: a run already going is picked up.
   useEffect(() => {
-    if (wasRunning.current && !anyRunning) load()
-    wasRunning.current = anyRunning
-    if (!anyRunning) return
-    const timer = setInterval(fetchRuns, POLL_MS)
-    return () => clearInterval(timer)
-  }, [anyRunning, fetchRuns, load])
+    look()
+  }, [look])
+
+  // Poll while the machine says so; the interval is cleared whenever it stops and
+  // when the page goes away. When polling ends normally, show what the run found.
+  const wasActive = useRef(false)
+  useEffect(() => {
+    if (wasActive.current && !poll.active && !poll.lost) load()
+    wasActive.current = poll.active
+    if (!poll.active) return
+    const timer = setInterval(look, POLL_MS)
+    return () => {
+      clearInterval(timer)
+    }
+  }, [poll.active, poll.lost, look, load])
 
   async function start(kind: RunKind) {
     setNotice("")
@@ -167,7 +206,8 @@ export default function JobsPage() {
         return
       }
       setRuns((r) => ({ ...r, [kind]: { ...r[kind], running: true } }))
-      fetchRuns()
+      setPoll((p) => nextPollState(p, { type: "startClicked" }))
+      look()
     } catch {
       setError("Could not start the run")
     }
@@ -175,13 +215,20 @@ export default function JobsPage() {
 
   async function dismiss(id: string) {
     setError("")
-    const res = await fetch(`/api/jobs/${encodeURIComponent(id)}/dismiss`, {
-      method: "POST",
-    })
-    if (!res.ok) {
-      setError(
-        (await res.json().catch(() => ({}))).error ?? "Could not dismiss",
-      )
+    let status: number | null = null
+    let body: unknown = null
+    try {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(id)}/dismiss`, {
+        method: "POST",
+      })
+      status = res.status
+      body = await res.json().catch(() => null)
+    } catch {
+      // no answer: status stays null
+    }
+    const message = dismissMessage(status, body)
+    if (message) {
+      setError(message) // the card stays
       return
     }
     setData((d) => d && { ...d, jobs: d.jobs.filter((j) => j.id !== id) })
@@ -195,7 +242,10 @@ export default function JobsPage() {
     })
   }
 
-  if (loading) return <p>Loading…</p>
+  const notReady = data !== null && !data.ready
+  // The buttons are back when contact was lost: the run may be over or dead.
+  const busy = (kind: RunKind) => runs[kind].running && !poll.lost
+  const cannotStart = (kind: RunKind) => busy(kind) || notReady || data === null
 
   return (
     <div className="space-y-6">
@@ -205,28 +255,46 @@ export default function JobsPage() {
           <button
             type="button"
             className={btn}
-            disabled={runs.discover.running}
+            disabled={cannotStart("discover")}
             onClick={() => start("discover")}
           >
-            {runs.discover.running ? "Discovering…" : "Discover now"}
+            {busy("discover") ? "Discovering…" : "Discover now"}
           </button>
           <button
             type="button"
             className={btn}
-            disabled={runs.score.running}
+            disabled={cannotStart("score")}
             onClick={() => start("score")}
           >
-            {runs.score.running ? "Scoring…" : "Score new"}
+            {busy("score") ? "Scoring…" : "Score new"}
           </button>
         </div>
       </div>
 
-      {error && <p className="text-sm text-red-600">{error}</p>}
-      {notice && <p className="text-sm text-gray-600">{notice}</p>}
+      {error && (
+        <p role="alert" className="text-sm text-red-600">
+          {error}
+        </p>
+      )}
+      {notice && (
+        <output className="block text-sm text-gray-600">{notice}</output>
+      )}
+      {poll.lost && (
+        <p role="alert" className="text-sm text-red-600">
+          {LOST_CONTACT_TEXT}
+        </p>
+      )}
+      {notReady && (
+        <p className="text-sm text-gray-600">
+          Discover now and Score new are off until the checklist below is done.
+        </p>
+      )}
 
-      <RunSummaries runs={runs} />
+      <RunSummaries runs={runs} lost={poll.lost} />
 
-      {data && !data.ready ? (
+      {loading ? (
+        <output className="block">Loading…</output>
+      ) : data && !data.ready ? (
         <Checklist missing={data.missing} />
       ) : (
         <>
@@ -335,28 +403,36 @@ function Checklist({ missing }: { missing: string[] }) {
   )
 }
 
-function RunSummaries({ runs }: { runs: Runs }) {
+function RunSummaries({ runs, lost }: { runs: Runs; lost: boolean }) {
   const kinds: [RunKind, string][] = [
     ["discover", "Discovery"],
     ["score", "Scoring"],
   ]
   return (
-    <div className="space-y-1 text-sm text-gray-700">
+    <div aria-live="polite" className="space-y-1 text-sm text-gray-700">
       {kinds.map(([kind, label]) => {
         const state = runs[kind]
-        if (state.running) return <p key={kind}>{label}: running…</p>
-        const lines = formatRunSummary(kind, state.lastSummary)
-        if (lines.length === 0) return null
+        // Contact lost: what the last answer said about a run going is stale.
+        const status = runStatus(kind, {
+          ...state,
+          running: state.running && !lost,
+        })
+        if (status.kind === "running")
+          return <p key={kind}>{label}: running…</p>
+        if (status.kind === "failed") {
+          return <p key={kind}>{label}: last run failed</p>
+        }
+        if (status.kind === "none") return null
         return (
           <div key={kind}>
             <p className="font-medium">
               {label}, last run
-              {state.lastFinishedAt
-                ? ` (${new Date(state.lastFinishedAt).toLocaleString()})`
+              {status.finishedAt
+                ? ` (${new Date(status.finishedAt).toLocaleString()})`
                 : ""}
             </p>
             <ul className="text-gray-600">
-              {lines.map((line) => (
+              {status.lines.map((line) => (
                 <li key={line}>{line}</li>
               ))}
             </ul>
@@ -452,14 +528,23 @@ function JobRow({
           </button>
         )}
         {score && (
-          <button type="button" className={btnGhost} onClick={onToggle}>
+          <button
+            type="button"
+            className={btnGhost}
+            onClick={onToggle}
+            aria-expanded={open}
+            aria-controls={`requirements-${job.id}`}
+          >
             {open ? "Hide" : "Show"} requirements ({requirements.length})
           </button>
         )}
       </div>
 
       {score && open && (
-        <div className="border-t pt-2 space-y-2 text-sm">
+        <div
+          id={`requirements-${job.id}`}
+          className="border-t pt-2 space-y-2 text-sm"
+        >
           {score.summary && (
             <p className="text-gray-700 break-words">{score.summary}</p>
           )}
@@ -476,11 +561,20 @@ function JobRow({
                         : "text-gray-500"
                   }
                 >
-                  {r.state === "covered"
-                    ? "✓"
-                    : r.state === "missing"
-                      ? "✗"
-                      : "–"}
+                  <span aria-hidden="true">
+                    {r.state === "covered"
+                      ? "✓"
+                      : r.state === "missing"
+                        ? "✗"
+                        : "–"}
+                  </span>
+                  <span className="sr-only">
+                    {r.state === "covered"
+                      ? "Covered:"
+                      : r.state === "missing"
+                        ? "Missing:"
+                        : "Not judged:"}
+                  </span>
                 </span>{" "}
                 {r.text}
                 {r.core && <span className={`${chip} ml-1`}>core</span>}

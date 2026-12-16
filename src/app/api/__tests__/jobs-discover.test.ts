@@ -62,6 +62,38 @@ describe("POST /api/jobs/discover", () => {
     expect(run).toHaveBeenCalledTimes(1)
   })
 
+  it("redacts the error lines before they are stored and served", async () => {
+    run.mockResolvedValue({
+      profiles: [
+        {
+          ...summary.profiles[0],
+          errors: [
+            "jobspy: connect ECONNREFUSED 127.0.0.1:55432 postgresql://u:p@db.internal:5432/x",
+            "board: fetch failed https://boards.greenhouse.io/acme?token=SECRET at /Users/saad/tailr/src/x.ts:1:1",
+          ],
+        },
+      ],
+    })
+    await POST()
+    await settled()
+    const stored = JSON.stringify(runsSnapshot().discover.lastSummary)
+    for (const leak of [
+      "127.0.0.1",
+      "55432",
+      "postgresql",
+      "SECRET",
+      "greenhouse",
+      "/Users",
+      "x.ts",
+    ]) {
+      expect(stored).not.toContain(leak)
+    }
+    // the counts and the shape are untouched
+    const { profiles } = runsSnapshot().discover.lastSummary as typeof summary
+    expect(profiles[0]).toMatchObject({ name: "italy", fetched: 3, created: 2 })
+    expect((profiles[0].errors as string[]).length).toBe(2)
+  })
+
   it("answers 409 { running: true } while a run is in progress", async () => {
     const d = deferred()
     run.mockReturnValue(d.promise)

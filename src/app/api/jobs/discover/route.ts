@@ -1,5 +1,6 @@
 import { runDiscovery } from "@/lib/jobs/discover"
 import { startRun } from "@/lib/jobs/runs"
+import { redactErrorLines } from "@/lib/jobs/safe-error"
 import { ReadinessError, assertReady } from "@/lib/readiness"
 import { NextResponse } from "next/server"
 
@@ -21,7 +22,11 @@ export async function POST() {
       { status: 500 },
     )
   }
-  if (!startRun("discover", () => runDiscovery())) {
+  // Its error lines carry whatever the sources said (hosts, urls): redacted
+  // before they are stored and served.
+  if (
+    !startRun("discover", async () => redactErrorLines(await runDiscovery()))
+  ) {
     return NextResponse.json({ running: true }, { status: 409 })
   }
   return NextResponse.json({ started: true }, { status: 202 })

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest"
 import {
+  dismissMessage,
   formatRunSummary,
   readinessChecklist,
   requirementViews,
+  runStatus,
   safePostingUrl,
   scoreTone,
 } from "../view"
@@ -272,5 +274,102 @@ describe("formatRunSummary", () => {
       expect(formatRunSummary("score", bad)).toEqual([])
       expect(formatRunSummary("discover", bad)).toEqual([])
     }
+  })
+})
+
+describe("runStatus", () => {
+  const base = {
+    running: false,
+    lastSummary: null,
+    lastFinishedAt: "2026-12-16T12:00:00.000Z",
+    lastFailed: false,
+  }
+  const done = { scored: 4, shortlisted: 1, closed: 0, errors: [] }
+
+  it("is running while the run is going, whatever else the state holds", () => {
+    expect(
+      runStatus("score", {
+        ...base,
+        running: true,
+        lastSummary: done,
+        lastFailed: true,
+      }),
+    ).toEqual({ kind: "running" })
+  })
+
+  it("shows a failed run as failed, and never old counts under it", () => {
+    expect(runStatus("score", { ...base, lastFailed: true })).toEqual({
+      kind: "failed",
+      finishedAt: base.lastFinishedAt,
+    })
+    // even if a summary were still there
+    expect(
+      runStatus("score", { ...base, lastFailed: true, lastSummary: done }).kind,
+    ).toBe("failed")
+  })
+
+  it("shows the counts of a finished run", () => {
+    expect(runStatus("score", { ...base, lastSummary: done })).toEqual({
+      kind: "summary",
+      finishedAt: base.lastFinishedAt,
+      lines: ["Scored 4 (shortlisted 1)", "Closed 0", "Errors 0"],
+    })
+  })
+
+  it("shows nothing before any run, and for a summary with nothing to print", () => {
+    expect(runStatus("score", base)).toEqual({ kind: "none" })
+    expect(
+      runStatus("discover", { ...base, lastSummary: { profiles: [] } }),
+    ).toEqual({
+      kind: "none",
+    })
+  })
+
+  it("treats a missing lastFailed (an older server) as not failed", () => {
+    const { lastFailed: _omit, ...old } = base
+    expect(runStatus("score", { ...old, lastSummary: done }).kind).toBe(
+      "summary",
+    )
+  })
+})
+
+describe("dismissMessage", () => {
+  it("is null on success", () => {
+    expect(dismissMessage(200, { id: "j", status: "dismissed" })).toBeNull()
+  })
+
+  it("keeps the card with a plain message when the network failed", () => {
+    expect(dismissMessage(null, null)).toBe(
+      "Could not dismiss: no answer from the server. The job was kept.",
+    )
+  })
+
+  it("uses the server's plain message when there is one", () => {
+    expect(
+      dismissMessage(409, {
+        error: "A job that was applied to cannot be dismissed",
+      }),
+    ).toBe("A job that was applied to cannot be dismissed")
+  })
+
+  it.each([404, 500, 502])(
+    "falls back to a fixed message for a %s without one",
+    (status) => {
+      expect(dismissMessage(status, {})).toBe(
+        "Could not dismiss the job. It was kept.",
+      )
+      expect(dismissMessage(status, null)).toBe(
+        "Could not dismiss the job. It was kept.",
+      )
+    },
+  )
+
+  it("ignores a message that is not plain short text", () => {
+    expect(dismissMessage(500, { error: 42 })).toBe(
+      "Could not dismiss the job. It was kept.",
+    )
+    expect(dismissMessage(500, { error: "x".repeat(500) })).toBe(
+      "Could not dismiss the job. It was kept.",
+    )
   })
 })

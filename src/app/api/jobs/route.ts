@@ -73,11 +73,12 @@ export async function GET(req: NextRequest) {
     },
     include: { score: true },
     // Best score first for the shortlist. Other lists hold jobs with no score
-    // (new, filtered out), which a score order would put first: newest first.
+    // (new, filtered out), which a score order would put first: newest first. The
+    // id is the last key, so equal rows keep a stable order and a stable cut.
     orderBy:
       status === "shortlisted"
-        ? [{ score: { score: "desc" } }, { fetchedAt: "desc" }]
-        : [{ fetchedAt: "desc" }],
+        ? [{ score: { score: "desc" } }, { fetchedAt: "desc" }, { id: "asc" }]
+        : [{ fetchedAt: "desc" }, { id: "asc" }],
     take: MAX_JOBS,
   })
   return NextResponse.json({ ready, missing, jobs: jobs.map(clip) })
