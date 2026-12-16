@@ -5,7 +5,9 @@ import type { RequirementKind } from "../fit"
 // as a whole. The requirement lists are what the extraction prompt would
 // plausibly return for each posting, with kind and core set the way that prompt
 // defines them (a line that names one specific technology is a "skill" even when
-// it states years; core marks the main language or framework). They are not
+// it states years; core marks the main language or framework; the prompt asks for
+// one requirement for each technology, so a list such as "Node.js and TypeScript"
+// is two requirements, while a category with examples stays one). They are not
 // tuned to a score.
 
 export const NOW = new Date("2026-12-16T12:00:00Z")
@@ -185,7 +187,8 @@ export const postings: FitPosting[] = [
       "Build APIs for a payments platform in Milan. Requirements: 3+ years of experience in backend development; strong knowledge of Node.js and TypeScript; experience with relational databases (PostgreSQL); experience with AWS; Bachelor's degree in Computer Science or related field; good communication skills in English. Nice to have: Kubernetes, Italian.",
     requirements: [
       must("3+ years of experience in backend development", "years"),
-      must("Strong knowledge of Node.js and TypeScript", "skill", true),
+      must("Strong knowledge of Node.js", "skill", true),
+      must("Strong knowledge of TypeScript", "skill", true),
       must("Experience with relational databases (PostgreSQL)"),
       must("Experience with AWS"),
       must(
@@ -205,7 +208,8 @@ export const postings: FitPosting[] = [
       "Requisiti: almeno 5 anni di esperienza con Java; Spring Boot e Spring Cloud; architettura a microservizi; database SQL (Oracle, PostgreSQL); laurea in Informatica.",
     requirements: [
       must("At least 5 years of experience with Java", "skill", true),
-      must("Spring Boot and Spring Cloud", "skill", true),
+      must("Spring Boot", "skill", true),
+      must("Spring Cloud"),
       must("Microservices architecture"),
       must("SQL databases (Oracle, PostgreSQL)"),
       must("Degree in Computer Science", "education"),
@@ -219,7 +223,8 @@ export const postings: FitPosting[] = [
       "Go backend for a logistics platform. You know Go well, have designed RESTful APIs and gRPC services, and understand distributed systems. PostgreSQL is our database. Kafka is a plus.",
     requirements: [
       must("Proficiency in Go", "skill", true),
-      must("Experience designing RESTful APIs and gRPC services"),
+      must("Experience designing RESTful APIs"),
+      must("Experience with gRPC services"),
       must("Experience with distributed systems"),
       must("PostgreSQL"),
       nice("Kafka"),
@@ -295,7 +300,8 @@ export const postings: FitPosting[] = [
     description:
       "C and C++ programming, embedded Linux, RTOS (FreeRTOS, Zephyr); degree in Electronics or Computer Engineering.",
     requirements: [
-      must("C and C++ programming", "skill", true),
+      must("C programming", "skill", true),
+      must("C++ programming", "skill", true),
       must("Embedded Linux"),
       must("RTOS (FreeRTOS, Zephyr)"),
       must("Degree in Electronics or Computer Engineering", "education"),
@@ -308,7 +314,8 @@ export const postings: FitPosting[] = [
     description:
       "C# and .NET Core, Entity Framework, SQL Server, Azure, building REST APIs.",
     requirements: [
-      must("C# and .NET Core", "skill", true),
+      must("C#", "skill", true),
+      must(".NET Core", "skill", true),
       must("Entity Framework", "skill", true),
       must("SQL Server"),
       must("Azure"),
@@ -335,14 +342,12 @@ export const postings: FitPosting[] = [
     description:
       "Strong experience with Java and Spring Boot backend services; designing scalable microservices; writing unit and integration tests; relational databases and SQL queries.",
     requirements: [
-      must(
-        "Strong experience with Java and Spring Boot backend services",
-        "skill",
-        true,
-      ),
+      must("Strong experience with Java backend services", "skill", true),
+      must("Spring Boot", "skill", true),
       must("Designing scalable microservices"),
       must("Writing unit and integration tests"),
-      must("Relational databases and SQL queries"),
+      must("Relational databases"),
+      must("SQL queries"),
     ],
   },
   {
@@ -353,7 +358,8 @@ export const postings: FitPosting[] = [
       "Requisiti: almeno 5 anni di esperienza come sviluppatore backend; ottima conoscenza di Node.js e TypeScript; PostgreSQL; inglese fluente.",
     requirements: [
       must("At least 5 years of experience as a backend developer", "years"),
-      must("Excellent knowledge of Node.js and TypeScript", "skill", true),
+      must("Excellent knowledge of Node.js", "skill", true),
+      must("Excellent knowledge of TypeScript", "skill", true),
       must("PostgreSQL"),
       must("Fluent English", "language"),
     ],
@@ -367,7 +373,8 @@ export const postings: FitPosting[] = [
     description:
       "Python and Django backend for client sites. Requirements: Python and Django; PostgreSQL; REST APIs; Docker. Celery is a plus.",
     requirements: [
-      must("Python and Django", "skill", true),
+      must("Python", "skill", true),
+      must("Django", "skill", true),
       must("PostgreSQL"),
       must("REST APIs"),
       must("Docker"),
@@ -381,7 +388,8 @@ export const postings: FitPosting[] = [
     description:
       "Rust services with a TypeScript admin tool. Requirements: Rust and TypeScript; PostgreSQL; Docker; AWS.",
     requirements: [
-      must("Rust and TypeScript", "skill", true),
+      must("Rust", "skill", true),
+      must("TypeScript"),
       must("PostgreSQL"),
       must("Docker"),
       must("AWS"),
@@ -394,7 +402,8 @@ export const postings: FitPosting[] = [
     description:
       "Angular single-page apps. Requirements: Angular and TypeScript; REST APIs; Git.",
     requirements: [
-      must("Angular and TypeScript", "skill", true),
+      must("Angular", "skill", true),
+      must("TypeScript", "skill", true),
       must("REST APIs"),
       must("Git"),
     ],
@@ -406,7 +415,8 @@ export const postings: FitPosting[] = [
     description:
       "Node.js and TypeScript backend for Italian customers. Requirements: Node.js and TypeScript; PostgreSQL; AWS; Italian, mother tongue.",
     requirements: [
-      must("Node.js and TypeScript", "skill", true),
+      must("Node.js", "skill", true),
+      must("TypeScript", "skill", true),
       must("PostgreSQL"),
       must("AWS"),
       must("Italian mother tongue", "language"),
@@ -419,7 +429,8 @@ export const postings: FitPosting[] = [
     description:
       "Node.js and TypeScript backend. Requirements: Node.js and TypeScript; PostgreSQL; AWS; fluent Italian and English.",
     requirements: [
-      must("Node.js and TypeScript", "skill", true),
+      must("Node.js", "skill", true),
+      must("TypeScript", "skill", true),
       must("PostgreSQL"),
       must("AWS"),
       must("Fluent Italian and English", "language"),
@@ -445,10 +456,109 @@ export const postings: FitPosting[] = [
     description:
       "Node.js and TypeScript backend. Requirements: Node.js and TypeScript; PostgreSQL; REST APIs; Bachelor's degree in CS or related field.",
     requirements: [
-      must("Node.js and TypeScript", "skill", true),
+      must("Node.js", "skill", true),
+      must("TypeScript", "skill", true),
       must("PostgreSQL"),
       must("REST APIs"),
       must("Bachelor's degree in CS or related field", "education"),
+    ],
+  },
+  // Hawk's strong-fit postings (round 7): ordinary lines that the all-parts rule
+  // of round 6 made miss, which hid three jobs a recruiter would rate 4 to 4.5.
+  {
+    id: "J20",
+    title: "Node.js Backend Engineer",
+    company: "Platform Scale-up",
+    description:
+      "Node.js and Express APIs in TypeScript. Requirements: Node.js and Express; TypeScript; relational databases (PostgreSQL, MySQL); Docker and Kubernetes; CI/CD pipelines (GitHub Actions, Jenkins); fluent English.",
+    requirements: [
+      must("Node.js", "skill", true),
+      must("Express", "skill", true),
+      must("TypeScript", "skill", true),
+      must("Relational databases (PostgreSQL, MySQL)"),
+      must("Docker"),
+      must("Kubernetes"),
+      must("CI/CD pipelines (GitHub Actions, Jenkins)"),
+      must("Fluent English", "language"),
+    ],
+  },
+  {
+    id: "J21",
+    title: "Backend Developer (TypeScript / Node.js)",
+    company: "Product Studio",
+    description:
+      "Strong TypeScript and Node.js. SQL and NoSQL databases; testing frameworks (Jest, Mocha); experience with cloud services (AWS preferred); fluent English, German is a plus.",
+    requirements: [
+      must("Strong TypeScript", "skill", true),
+      must("Strong Node.js", "skill", true),
+      must("SQL"),
+      must("NoSQL databases"),
+      must("Testing frameworks (Jest, Mocha)"),
+      must("Experience with cloud services (AWS preferred)"),
+      must("Fluent English", "language"),
+      nice("German", "language"),
+    ],
+  },
+  {
+    id: "J22",
+    title: "NestJS Engineer",
+    company: "Streaming Co",
+    description:
+      "NestJS services on Node.js and TypeScript with PostgreSQL and Kafka. Docker. English (C1).",
+    requirements: [
+      must("NestJS", "skill", true),
+      must("Node.js", "skill", true),
+      must("TypeScript", "skill", true),
+      must("PostgreSQL"),
+      must("Kafka"),
+      must("Docker"),
+      must("English (C1)", "language"),
+    ],
+  },
+]
+
+// Hawk's three strong-fit postings with the lines exactly as a posting writes them,
+// for a model that does NOT split a list into one requirement per technology.
+export const unsplitPostings: FitPosting[] = [
+  {
+    id: "U1",
+    title: "Node backend",
+    company: "C",
+    description: "Node.js and Express backend.",
+    requirements: [
+      must("Node.js and Express", "skill", true),
+      must("TypeScript", "skill", true),
+      must("Relational databases (PostgreSQL, MySQL)"),
+      must("Docker and Kubernetes"),
+      must("CI/CD pipelines (GitHub Actions, Jenkins)"),
+      must("Fluent English", "language"),
+    ],
+  },
+  {
+    id: "U2",
+    title: "Node/TS backend, typical lines",
+    company: "C",
+    description: "Typical lines.",
+    requirements: [
+      must("Strong TypeScript and Node.js", "skill", true),
+      must("SQL and NoSQL databases"),
+      must("Testing frameworks (Jest, Mocha)"),
+      must("Experience with cloud services (AWS preferred)"),
+      must("Fluent English, German is a plus", "language"),
+    ],
+  },
+  {
+    // A whole list flagged core: one library the profile lacks (Kafka) gates the
+    // job. This is what the prompt's one-requirement-per-technology rule prevents.
+    id: "U3",
+    title: "NestJS role, stack list flagged core",
+    company: "C",
+    description: "Stack list.",
+    requirements: [
+      must("Node.js, TypeScript, PostgreSQL and Kafka", "skill", true),
+      must("NestJS"),
+      must("Docker"),
+      must("English (C1)", "language"),
     ],
   },
 ]

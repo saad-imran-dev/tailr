@@ -23,6 +23,11 @@ export type MatchedRequirement = Requirement & {
   covered: boolean
   bulletId: string | null
   evidence: string | null
+  // A requirement joined by "and" earns the share of its technical parts the
+  // profile covers (3 of 4 is 0.75); it shows as covered from 0.5. Core lines
+  // are strict and never partial.
+  partial?: boolean
+  credit?: number
   // false for a years requirement with no number to read: shown as not judged,
   // not as a tick or a cross.
   judged?: boolean
@@ -202,6 +207,87 @@ function tokens(text: string): Set<string> {
   return out
 }
 
+// Technologies that need no profile to be recognised as one. Also the lexicon
+// for a capitalised first word: anything else that opens a requirement is prose.
+const KNOWN_TECH = new Set(
+  `java kotlin swift rust golang python ruby php scala elixir haskell clojure erlang zig dart flutter
+  docker kubernetes terraform ansible aws azure gcp react angular vue svelte nextjs nuxt nodejs express
+  django flask spring rails laravel sql mysql postgresql mongodb redis kafka rabbitmq elasticsearch
+  cassandra oracle sqlite linux git graphql jenkins typescript javascript prisma sequelize typeorm
+  hibernate spark airflow nosql`
+    .split(/\s+/)
+    .filter(Boolean),
+)
+const SHORT_TECH = new Set(["go", "r", "c"])
+
+// Short English words that are capitalised only at the start of a sentence.
+const SHORT_WORDS = new Set(
+  "a an as at be by do i if in is it of on or so to we no my us up".split(" "),
+)
+const VERSION_RE = /^v?\d[\d.x+]*$/i
+
+// Words that name a kind of thing, never a technology: "SQL and NoSQL databases"
+// has two technical parts, not three.
+const CATEGORY_RE =
+  /^(?:databases?|frameworks?|pipelines?|tools?|tooling|languages?|librar(?:y|ies)|platforms?|services?|clouds?|providers?|technolog(?:y|ies)|stacks?|systems?|practices|practice|orms?|engines?)$/i
+
+// "is a plus", "nice to have", "preferred": the requirement is optional.
+const PLUS_TAIL =
+  /\b(?:(?:is|are)\s+(?:a\s+|an\s+)?(?:plus|bonus|advantage|preferred|nice(?:[\s-]to[\s-]have)?)|nice[\s-]to[\s-]have|(?:a|the)\s+plus|a\s+bonus|an\s+advantage|preferred)\b/gi
+const hasPlusTail = (text: string) => {
+  PLUS_TAIL.lastIndex = 0
+  return PLUS_TAIL.test(text)
+}
+const stripTails = (text: string) => text.replace(PLUS_TAIL, " ")
+
+// What a skill of the profile implies, never the other way round: NestJS runs on
+// Express and Node.js, Redis is a NoSQL store, and so on. The values are tokens
+// as tokens() writes them.
+export const IMPLIED_SKILLS: Record<string, string[]> = {
+  nestjs: ["express", "nodejs"],
+  express: ["nodejs"],
+  redis: ["nosql"],
+  mongodb: ["nosql"],
+  postgresql: ["sql", "relational"],
+  mysql: ["sql", "relational"],
+  "github actions": ["cicd"],
+  jenkins: ["cicd"],
+  jest: ["test"],
+  mocha: ["test"],
+  docker: ["container"],
+  typescript: ["javascript"],
+  aws: ["cloud"],
+}
+
+// The implied skills a profile has, with the skill that implies each: a skill
+// name, or a bullet that says it ("GitHub Actions").
+function impliedFor(snapshot: ProfileSnapshot): Map<string, string> {
+  const found = new Map<string, string>() // implied token -> the skill behind it
+  const bulletTexts = [
+    ...snapshot.experiences.flatMap((e) =>
+      e.bullets.map((b) => `${b.text} ${b.skills.join(" ")}`),
+    ),
+    ...snapshot.projects.flatMap((p) =>
+      p.bullets.map((b) => `${b.text} ${b.skills.join(" ")}`),
+    ),
+  ].map(fold)
+  for (const [key, implied] of Object.entries(IMPLIED_SKILLS)) {
+    const skill = snapshot.skills.find((sk) => {
+      const name = sk.name.trim().toLowerCase()
+      const group = GROUP_OF.get(name)
+      return name === key || (group ? squeeze(group[0]) === key : false)
+    })
+    const inBullet = bulletTexts.some((t) =>
+      new RegExp(`\\b${escapeRegex(key)}\\b`).test(t),
+    )
+    if (!skill && !inBullet) continue
+    for (const token of implied) {
+      if (!found.has(token)) found.set(token, skill?.name ?? key)
+    }
+  }
+  return found
+}
+
 // Everything the profile mentions, for judging whether a requirement that names
 // one of its skills is really about that skill.
 function profileVocabulary(snapshot: ProfileSnapshot): Set<string> {
@@ -223,6 +309,7 @@ function profileVocabulary(snapshot: ProfileSnapshot): Set<string> {
     const group = GROUP_OF.get(skill.name.trim().toLowerCase())
     if (group) vocabulary.add(squeeze(group[0]))
   }
+  for (const token of impliedFor(snapshot).keys()) vocabulary.add(token)
   // Names of one or two letters ("Go", "R", "CI") are not tokens; they are kept
   // apart so a requirement naming one can be checked against the profile.
   for (const raw of text.match(WORD_RE) ?? []) {
@@ -231,77 +318,104 @@ function profileVocabulary(snapshot: ProfileSnapshot): Set<string> {
   return vocabulary
 }
 
-// Words that open a sentence and are not technologies ("Experience with ...").
-const SENTENCE_STARTERS = new Set(
-  `experience strong solid knowledge proficiency familiarity hands building designing writing
-  production advanced basic good excellent deep working ability understanding expert extensive
-  proven practical relevant prior previous minimum required preferred commercial professional
-  backend frontend fullstack software cloud mobile web junior senior lead`
-    .split(/\s+/)
-    .filter(Boolean),
-)
-// Short English words that are capitalised only at the start of a sentence.
-const SHORT_WORDS = new Set(
-  "a an as at be by do i if in is it of on or so to we no my us up".split(" "),
-)
-const ORDINARY_ENDING = /(?:ing|ed|tion|sion|ment|ics|ity|ness)$/
-const VERSION_RE = /^v?\d[\d.x+]*$/i
+// The words a capitalised FIRST word may be and still count as a technology:
+// the known technologies, every spelling of the alias table and the profile's
+// own skills. "Familiar", "Expertise", "Exposure" are prose.
+function techLexicon(snapshot: ProfileSnapshot): Set<string> {
+  const lexicon = new Set([...KNOWN_TECH, ...SHORT_TECH])
+  for (const spelling of GROUP_OF.keys()) lexicon.add(spelling)
+  for (const group of ALIAS_GROUPS) lexicon.add(squeeze(group[0]))
+  for (const skill of snapshot.skills) {
+    lexicon.add(skill.name.trim().toLowerCase())
+    for (const t of tokens(skill.name)) lexicon.add(t)
+  }
+  return lexicon
+}
 
 // A technology name is written with a capital inside the sentence ("Airflow",
-// "Go", "R"), with capitals or digits inside the word ("gRPC", "SSIS"), never as
-// plain lower case. A capitalised first word counts too, unless it is one of
-// the words that start a sentence.
-const looksTechnical = (raw: string, first: boolean) => {
+// "Go", "R") or with capitals or digits inside the word ("gRPC", "SSIS"), never
+// as plain lower case. A capitalised first word is a technology only if it is in
+// the lexicon: it may just be the word that opens the sentence.
+const looksTechnical = (raw: string, first: boolean, lexicon: Set<string>) => {
   if (/\p{Lu}/u.test(raw.slice(1)) || /\d/.test(raw)) return true
   if (!/^\p{Lu}/u.test(raw)) return false
   const word = raw.toLowerCase()
   if (SHORT_WORDS.has(word)) return false
-  // An ordinary word opening the sentence: a listed starter, or one shaped like
-  // a gerund, participle or abstract noun ("Scripting", "Deployed", "Statistics").
-  return !(first && (SENTENCE_STARTERS.has(word) || ORDINARY_ENDING.test(word)))
+  if (!first) return true
+  return lexicon.has(word) || lexicon.has(canonToken(raw) ?? "")
 }
 
-// An unknown word in brackets right after a known skill qualifies it ("Postgres
-// (RDS)", "AWS (Lambda, SQS)"); after anything else it is another requirement.
+const orList = (list: string) => list.replace(/\s*(?:,|;|\band\b)\s*/gi, " or ")
+
+// A bracket right after a known skill qualifies it ("Postgres (RDS)", "AWS
+// (Lambda, SQS)"). After a category word it lists examples, any one of which will
+// do ("Relational databases (PostgreSQL, MySQL)"). After anything else it is
+// another requirement.
 const dropQualifiers = (text: string, vocabulary: Set<string>) =>
   text.replace(
     /([\p{L}\p{N}.+#]+)\s*\(([^)]*)\)/gu,
     (_m, word: string, inner: string) => {
       const t = canonToken(word)
-      return t && vocabulary.has(t) ? word : `${word}, ${inner}`
+      if (t && vocabulary.has(t)) return word
+      if (CATEGORY_RE.test(word)) return `${word} ${orList(inner)}`
+      return `${word}, ${inner}`
     },
   )
 
+// "such as", "e.g.", "like", "including", "for example": the list after it is a
+// list of alternatives, joined to the category in front of it.
+const EXAMPLE_LEAD =
+  /(?:\s*,)?\s*\b(?:such as|e\.g\.?|for example|for instance|including|like)\s+([^;()]*)/gi
+const exampleLists = (text: string) =>
+  text.replace(EXAMPLE_LEAD, (_m, list: string) => ` ${orList(list)}`)
+
+// The alternatives of a requirement: "A or B", "A/B", the commas of "A, B or C"
+// and the examples of a category.
+function alternativesOf(text: string, vocabulary: Set<string>): string[] {
+  const cleaned = exampleLists(
+    dropQualifiers(canonText(stripTails(text)), vocabulary),
+  )
+  const series = /,[\s\S]*\bor\b/i.test(cleaned)
+  return cleaned.split(series ? /\s+or\s+|\s*[/,;]\s*/i : /\s+or\s+|\s*\/\s*/i)
+}
+
+type Analysis = {
+  // some alternative has every technical part covered
+  all: boolean
+  // the best alternative's share of technical parts covered (1 when none)
+  credit: number
+  // a named skill sits in a covered part
+  named: boolean
+}
+
 // "SQL Server" is not SQL, "React Native mobile apps" is not React, "Python for
 // data engineering with Airflow" is not Python, and "Rust and TypeScript" is not
-// TypeScript. A requirement is split into alternatives ("A or B", "A/B", and the
-// commas of "A, B or C"), and each alternative into parts that must ALL hold
-// ("A and B", "A with B", "A & B", "A, B"). A part holds when the technologies
-// it names that the profile does not show are fewer than the ones it does (a
-// part that names none holds). One alternative that holds is enough.
-// Returns whether the requirement can be covered at all, and whether a named
-// skill sits in an alternative that holds.
-function technicalCheck(
+// TypeScript. A requirement is split into alternatives ("A or B", "A/B", the
+// commas of "A, B or C", the examples of a category) and each alternative into
+// parts ("A and B", "A with B", "A & B", "A, B"). A part holds when the
+// technologies it names that the profile does not show are fewer than the ones it
+// does; a part that names none is not technical and is not counted. The result
+// is whether every technical part of some alternative holds, and the share that
+// does: a core requirement needs all of them, any other earns the share.
+function analyse(
   text: string,
   named: { skill: { name: string }; mentions: (text: string) => boolean }[],
   vocabulary: Set<string>,
-): { ok: boolean; named: boolean } {
-  const cleaned = dropQualifiers(canonText(text), vocabulary)
-  const series = /,[\s\S]*\bor\b/i.test(cleaned)
-  const alternatives = cleaned.split(
-    series ? /\s+or\s+|\s*[/,;]\s*/i : /\s+or\s+|\s*\/\s*/i,
-  )
+  lexicon: Set<string>,
+): Analysis {
+  const alternatives = alternativesOf(text, vocabulary)
   const skillWords = new Set(
     named.flatMap(({ skill }) => [...tokens(skill.name)]),
   )
-  let ok = false
+  let all = false
+  let credit = 0
   let namedHolds = false
   alternatives.forEach((alternative, a) => {
     const parts = alternative.split(/\s+(?:and|with)\s+|\s*&\s*|\s*[,;]\s*/i)
-    let holds = true
+    let technical = 0
+    let holding = 0
     let mentioned = false
     parts.forEach((part, p) => {
-      if (named.some(({ mentions }) => mentions(part))) mentioned = true
       let known = 0
       let unknown = 0
       let first = a === 0 && p === 0
@@ -309,24 +423,30 @@ function technicalCheck(
         const isFirst = first
         first = false
         if (VERSION_RE.test(raw.replace(/\.+$/, ""))) continue
+        if (CATEGORY_RE.test(raw)) continue
         let t = canonToken(raw)
         const short = !t && raw.length <= 2
         if (short) t = `short:${raw.toLowerCase()}`
         if (!t || GENERIC_WORDS.has(t)) continue
-        const technical = looksTechnical(raw, isFirst)
-        if (short && !technical) continue
-        if (vocabulary.has(t) && (technical || skillWords.has(t) || short))
-          known++
-        else if (technical && !vocabulary.has(t)) unknown++
+        const isTech = looksTechnical(raw, isFirst, lexicon)
+        if (short && !isTech) continue
+        if (vocabulary.has(t) && (isTech || skillWords.has(t) || short)) known++
+        else if (isTech && !vocabulary.has(t)) unknown++
       }
-      if (unknown > 0 && unknown >= known) holds = false
+      const holds = !(unknown > 0 && unknown >= known)
+      if (known + unknown > 0) {
+        technical++
+        if (holds) holding++
+      }
+      if (holds && named.some(({ mentions }) => mentions(part)))
+        mentioned = true
     })
-    if (holds) {
-      ok = true
-      if (mentioned) namedHolds = true
-    }
+    const share = technical === 0 ? 1 : holding / technical
+    if (holding === technical) all = true
+    if (share > credit) credit = share
+    if (share > 0 && mentioned) namedHolds = true
   })
-  return { ok, named: namedHolds }
+  return { all, credit, named: namedHolds }
 }
 
 const fold = (s: string) =>
@@ -543,15 +663,6 @@ function matchLanguage(
 
 const DEGREE_WORD =
   /degree|bachelor|master|msc|bsc|phd|ph\.d|doctorate|diploma|laurea|undergraduate|graduate|student|enrolled|universit|studente|dottorato/
-// Technologies that need no profile to be recognised as one.
-const KNOWN_TECH = new Set(
-  `java kotlin swift rust golang python ruby php scala elixir haskell docker kubernetes terraform
-  ansible aws azure gcp react angular vue svelte nodejs django flask spring rails laravel sql mysql
-  postgresql mongodb redis kafka linux git graphql jenkins typescript javascript`
-    .split(/\s+/)
-    .filter(Boolean),
-)
-
 function mentionsTechnology(text: string, snapshot: ProfileSnapshot): boolean {
   // A skill named like an ordinary word ("Make") would turn a soft line technical.
   const ordinary = (name: string) => isStrictName(name.trim())
@@ -600,10 +711,15 @@ export function effectiveKind(
 const MAX_CORE = 3
 
 export function matchRequirement(
-  req: Requirement,
+  requirement: Requirement,
   snapshot: ProfileSnapshot,
   now: Date = new Date(),
 ): MatchedRequirement {
+  // "... is a plus", "nice to have", "preferred": optional, so never core and
+  // never a blocker.
+  const req: Requirement = hasPlusTail(requirement.text)
+    ? { ...requirement, must: false, core: false }
+    : requirement
   if (req.kind === "years") return matchYears(req, snapshot, now)
   if (req.kind === "education") return matchEducation(req, snapshot, now)
   if (req.kind === "language") return matchLanguage(req, snapshot)
@@ -611,23 +727,47 @@ export function matchRequirement(
 
   // Only the words that name something count, unless there are none ("unit
   // testing"). One keyword (e.g. "Kubernetes") can only ever share one token.
-  const reqTokens = [...tokens(req.text)]
+  const text = stripTails(req.text)
+  const textTokens = tokens(text)
+  const reqTokens = [...textTokens]
   const specific = reqTokens.filter((t) => !GENERIC_WORDS.has(t))
   const pool = specific.length > 0 ? specific : reqTokens
-  const needed = Math.min(2, pool.length)
-
-  const skillsNamed = snapshot.skills.flatMap((skill) => {
-    const mentions = skillMatcher(skill.name)
-    return mentions?.(req.text) ? [{ skill, mentions }] : []
+  const vocabulary = profileVocabulary(snapshot)
+  // With several alternatives ("ORMs such as A, B or C") one of them has to be
+  // met on its own words, not the whole line.
+  const alternativePools = alternativesOf(text, vocabulary).flatMap((alt) => {
+    const words = [...tokens(alt)].filter(
+      (t) => !GENERIC_WORDS.has(t) && !CATEGORY_RE.test(t),
+    )
+    return words.length > 0 ? [words] : []
   })
-  // A technology the profile does not show, in a part that must hold, leaves
-  // the requirement uncovered by any route.
-  const check = technicalCheck(
-    req.text,
-    skillsNamed,
-    profileVocabulary(snapshot),
-  )
-  if (!check.ok) return uncovered(req)
+  const pools = alternativePools.length > 1 ? alternativePools : [pool]
+
+  const skillsNamed: {
+    skill: { name: string; id?: string }
+    mentions: (text: string) => boolean
+  }[] = snapshot.skills.flatMap((skill) => {
+    const mentions = skillMatcher(skill.name)
+    return mentions?.(text) ? [{ skill, mentions }] : []
+  })
+  // A skill the profile implies counts as named when the requirement asks for
+  // what it implies ("Express" for a NestJS profile).
+  for (const [token, skillName] of impliedFor(snapshot)) {
+    if (textTokens.has(token)) {
+      skillsNamed.push({
+        skill: { name: skillName },
+        mentions: (t) => tokens(t).has(token),
+      })
+    }
+  }
+  // A technology the profile does not show leaves a core requirement uncovered
+  // by any route; any other requirement earns the share of its parts covered.
+  const check = analyse(text, skillsNamed, vocabulary, techLexicon(snapshot))
+  const core = req.core === true
+  if (core ? !check.all : check.credit === 0) return uncovered(req)
+  const credit = core ? 1 : check.credit
+  const partial = (m: MatchedRequirement): MatchedRequirement =>
+    credit < 1 ? { ...m, covered: credit >= 0.5, partial: true, credit } : m
   const named = check.named ? skillsNamed : []
 
   const bullets = [
@@ -649,34 +789,39 @@ export function matchRequirement(
     const bulletTokens = tokens(
       `${bullet.text} ${bullet.skills.join(" ")} ${role}`,
     )
-    const overlap = pool.filter((t) => bulletTokens.has(t)).length
+    const overlap = Math.max(
+      ...pools.map((words) => {
+        const shared = words.filter((t) => bulletTokens.has(t)).length
+        return shared >= Math.min(2, words.length) ? shared : 0
+      }),
+    )
     const bulletSkills = bullet.skills.map((s) => s.trim().toLowerCase())
     const skillHits = named.filter(
       ({ skill, mentions }) =>
         bulletSkills.includes(skill.name.trim().toLowerCase()) ||
         mentions(bullet.text),
     ).length
-    const covers = (needed > 0 && overlap >= needed) || skillHits > 0
+    const covers = overlap > 0 || skillHits > 0
     if (covers && (!best || overlap + skillHits > best.rank)) {
       best = { bullet, rank: overlap + skillHits }
     }
   }
 
   if (best) {
-    return {
+    return partial({
       ...req,
       covered: true,
       bulletId: best.bullet.id,
       evidence: best.bullet.text,
-    }
+    })
   }
   if (named.length > 0) {
-    return {
+    return partial({
       ...req,
       covered: true,
       bulletId: null,
       evidence: `Skill: ${named[0].skill.name}`,
-    }
+    })
   }
   return { ...req, covered: false, bulletId: null, evidence: null }
 }
@@ -780,7 +925,9 @@ export function computeScore(input: {
   // The main language or framework counts double, and missing it is named.
   const weight = (r: MatchedRequirement) => (r.core ? 2 : 1)
   const total = basis.reduce((sum, r) => sum + weight(r), 0)
-  const met = basis.reduce((sum, r) => sum + (r.covered ? weight(r) : 0), 0)
+  // A requirement joined by "and" earns the share it covers, not a flat 0 or 1.
+  const share = (r: MatchedRequirement) => r.credit ?? (r.covered ? 1 : 0)
+  const met = basis.reduce((sum, r) => sum + share(r) * weight(r), 0)
   const coverage = met / total
   const missingCore = basis.filter((r) => r.core && !r.covered)
   if (missingCore.length > 0) {
@@ -841,7 +988,9 @@ Return JSON only, in this shape: {"requirements":[{"text":string,"must":boolean,
 Rules:
 - List at most 15 concrete requirements (skills, tools, experience, qualifications), each as a short phrase taken from the posting, written in English (translate lines in other languages).
 - kind is one of: "skill" (a technology, tool, programming language, framework or technical practice), "years" (an amount of experience, such as "3+ years in backend development"; when the line also names one specific technology, use "skill" and keep the years in the text), "education" (a degree, a field of study or being a student), "language" (a spoken or written human language, such as "Fluent English"), "soft" (a personal quality such as communication, teamwork or initiative), "other" (anything else, such as location, availability or a work permit).
+- Write one requirement for each technology: a list such as "Node.js, TypeScript and PostgreSQL" is three requirements, each with its own kind and core. Keep one requirement only for what is truly one skill (for example "RESTful API design"), and for a category with examples (for example "relational databases (PostgreSQL, MySQL)").
 - core is true for the one to three must-haves that DEFINE the role: its main programming language or framework, or its defining domain skill (for example machine learning for a data-science role, iOS development for a mobile role, embedded firmware for an embedded role), and false for everything else.
+- Across all requirements, at most three core items in all: when a list is split, only the main technologies are core.
 - must is true for requirements the posting states as required, minimum or essential; false for nice-to-have, preferred or bonus items.
 - summary is one or two neutral sentences describing the role.
 - Use only what the posting says. Do not invent requirements and do not score or judge the role.
@@ -878,7 +1027,12 @@ export async function scoreJob(
   let coreCount = 0
   const requirements = result.requirements.map((r) => {
     const kind = effectiveKind(r, snapshot)
-    const core = !!r.core && r.must && kind === "skill" && coreCount < MAX_CORE
+    const core =
+      !!r.core &&
+      r.must &&
+      !hasPlusTail(r.text) &&
+      kind === "skill" &&
+      coreCount < MAX_CORE
     if (core) coreCount++
     return matchRequirement({ ...r, kind, core }, snapshot, now)
   })

@@ -101,13 +101,24 @@ describe("false coverage: generic words and near-name skills no longer cover", (
     "Writing unit tests in Java (JUnit)",
     "Building integration tests for Android apps",
     "Built systems that serve millions of users",
-    "Python for data engineering with Airflow",
     "SQL Server and SSIS",
     "React Native mobile apps",
     "Experience with JavaScript frameworks like Angular",
     "PostgreSQL DBA with replication and tuning",
   ])("does not cover %s", (text) => {
     expect(covered(text)).toBe(false)
+  })
+
+  it("does not cover Python for data engineering with Airflow when it is the core, and earns half credit otherwise", () => {
+    const text = "Python for data engineering with Airflow"
+    expect(
+      matchRequirement({ text, must: true, core: true }, profile, NOW).covered,
+    ).toBe(false)
+    expect(matchRequirement({ text, must: true }, profile, NOW)).toMatchObject({
+      covered: true,
+      partial: true,
+      credit: 0.5,
+    })
   })
 
   it("still covers the plain version of each", () => {

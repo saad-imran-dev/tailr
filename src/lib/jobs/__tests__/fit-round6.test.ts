@@ -7,9 +7,10 @@ const covered = (
   text: string,
   s: ProfileSnapshot = profile,
   kind?: "education" | "language",
-) => matchRequirement({ text, must: true, kind }, s, NOW).covered
+  core = false,
+) => matchRequirement({ text, must: true, kind, core }, s, NOW).covered
 
-describe("conjunctions need every technical part (I1)", () => {
+describe("a core conjunction needs every technical part (I1, round 7: strict only for core)", () => {
   it.each([
     "Rust and TypeScript",
     "TypeScript and Rust",
@@ -22,8 +23,8 @@ describe("conjunctions need every technical part (I1)", () => {
     "AWS and GCP certifications",
     "TypeScript, Rust",
     "TypeScript & Rust",
-  ])("misses %s", (text) => {
-    expect(covered(text)).toBe(false)
+  ])("misses %s when it is the core", (text) => {
+    expect(covered(text, profile, undefined, true)).toBe(false)
   })
 
   it.each([
@@ -57,13 +58,15 @@ describe("conjunctions need every technical part (I1)", () => {
   })
 
   it("counts any other capitalised first word as a possible technology", () => {
-    expect(covered("Elixir and TypeScript")).toBe(false)
+    expect(covered("Elixir and TypeScript", profile, undefined, true)).toBe(
+      false,
+    )
     expect(covered("Django")).toBe(false)
   })
 
   it("stops every route from covering a requirement with an unknown technology", () => {
     // "Go" is too short to be a token, so PostgreSQL alone would cover it by words
-    expect(covered("Go and PostgreSQL")).toBe(false)
+    expect(covered("Go and PostgreSQL", profile, undefined, true)).toBe(false)
   })
 })
 
@@ -89,7 +92,9 @@ describe("versions and qualifiers are ignored (I2)", () => {
   })
 
   it("does not let a version hide an unknown technology", () => {
-    expect(covered("Rust 1.70 and TypeScript 5")).toBe(false)
+    expect(
+      covered("Rust 1.70 and TypeScript 5", profile, undefined, true),
+    ).toBe(false)
   })
 })
 

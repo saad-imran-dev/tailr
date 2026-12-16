@@ -202,8 +202,14 @@ describe("matchRequirement", () => {
     const s = snapshot()
     s.experiences[0].bullets = []
     s.projects = []
+    // (TypeScript implies JavaScript, so the profile without it)
+    const noTs = {
+      ...s,
+      skills: s.skills.filter((k) => k.name !== "TypeScript"),
+    }
     expect(
-      matchRequirement({ text: "JavaScript framework", must: true }, s).covered,
+      matchRequirement({ text: "JavaScript framework", must: true }, noTs)
+        .covered,
     ).toBe(false)
     expect(
       matchRequirement({ text: "C++ systems", must: true }, s),
@@ -257,13 +263,20 @@ describe("matchRequirement", () => {
         bulletId: null,
         evidence: "Skill: Go",
       })
-      // "A and B" needs both: Kubernetes is not a skill of this profile
+      // "A and B": Kubernetes is not a skill of this profile. A core line needs
+      // both; any other line earns the share it covers (0.5).
+      expect(
+        matchRequirement(
+          { text: "Go and Kubernetes", must: true, core: true },
+          withSkills("Go"),
+        ).covered,
+      ).toBe(false)
       expect(
         matchRequirement(
           { text: "Go and Kubernetes", must: true },
           withSkills("Go"),
-        ).covered,
-      ).toBe(false)
+        ),
+      ).toMatchObject({ covered: true, partial: true, credit: 0.5 })
       expect(
         matchRequirement(
           { text: "Services in Go.", must: true },
@@ -278,10 +291,16 @@ describe("matchRequirement", () => {
       ).toBe(true) // a series ending in "or" is a list of alternatives
       expect(
         matchRequirement(
-          { text: "Python, Go, Rust", must: true },
+          { text: "Python, Go, Rust", must: true, core: true },
           withSkills("Go"),
         ).covered,
-      ).toBe(false) // a plain comma list needs every part
+      ).toBe(false) // a plain comma list needs every part of a core line
+      expect(
+        matchRequirement(
+          { text: "Python, Go, Rust", must: true },
+          withSkills("Go"),
+        ),
+      ).toMatchObject({ covered: false, partial: true }) // 1 of 3 is under half
     })
 
     it("matches R only as the capital letter on its own", () => {
@@ -383,11 +402,15 @@ describe("matchRequirement", () => {
     )
 
     it.each(["Python, Go", "Go,Python"])(
-      "treats a comma list as a conjunction: %j needs Python too",
+      "treats a comma list as a conjunction: %j needs Python too (core), else half credit",
       (text) => {
         expect(
-          matchRequirement({ text, must: true }, withSkills("Go")).covered,
+          matchRequirement({ text, must: true, core: true }, withSkills("Go"))
+            .covered,
         ).toBe(false)
+        expect(
+          matchRequirement({ text, must: true }, withSkills("Go")).credit,
+        ).toBe(0.5)
         expect(
           matchRequirement({ text, must: true }, withSkills("Go", "Python"))
             .covered,

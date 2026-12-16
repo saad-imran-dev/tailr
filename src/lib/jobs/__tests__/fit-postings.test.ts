@@ -5,6 +5,7 @@ import {
   NOW,
   postings,
   profile,
+  unsplitPostings,
 } from "../__fixtures__/fit-postings"
 import { scoreJob, totalExperienceYears } from "../fit"
 
@@ -24,9 +25,9 @@ const score = async (id: string, signals: string[] = []) => {
 }
 
 describe("fit score on twelve realistic postings", () => {
-  it("has nineteen postings and a profile with 2.27 years of experience", () => {
+  it("has twenty-two postings and a profile with 2.27 years of experience", () => {
     expect(postings.map((p) => p.id)).toEqual(
-      Array.from({ length: 19 }, (_, i) => `J${i + 1}`),
+      Array.from({ length: 22 }, (_, i) => `J${i + 1}`),
     )
     expect(totalExperienceYears(profile.experiences, NOW)).toBeCloseTo(2.27, 1)
   })
@@ -34,14 +35,14 @@ describe("fit score on twelve realistic postings", () => {
   // The targets below (bands) are what matters and must be kept. This is only a
   // loose tripwire: each score may drift by 0.3 around the value it had when the
   // bands were last reviewed, so adding a word to a list or an alias does not
-  // mean editing nineteen numbers. A bigger move is a calibration change: look at
+  // mean editing twenty-two numbers. A bigger move is a calibration change: look at
   // the band tests, the requirement table of the posting and the blockers, then
   // update the number here knowingly.
   it("keeps every posting within 0.3 of its reviewed score", async () => {
     const reviewed: Record<string, number> = {
       J1: 5,
       J2: 1,
-      J3: 1.8,
+      J3: 2.3,
       J4: 2.9,
       J5: 1.7,
       J6: 5,
@@ -58,6 +59,9 @@ describe("fit score on twelve realistic postings", () => {
       J17: 2.9,
       J18: 5,
       J19: 5,
+      J20: 4.6,
+      J21: 5,
+      J22: 4.6,
     }
     expect(Object.keys(reviewed)).toEqual(postings.map((p) => p.id))
     for (const p of postings) {
@@ -98,7 +102,7 @@ describe("fit score on twelve realistic postings", () => {
 
     it("names the missing core stack of a different-stack job", async () => {
       expect((await score("J11")).blockers).toEqual([
-        "Missing core stack: Strong experience with Java and Spring Boot backend services",
+        "Missing core stack: Strong experience with Java backend services; Spring Boot",
       ])
     })
 
@@ -136,9 +140,9 @@ describe("fit score on twelve realistic postings", () => {
 
     it("names the missing core of the conjunction postings", async () => {
       for (const [id, text] of [
-        ["J13", "Python and Django"],
-        ["J14", "Rust and TypeScript"],
-        ["J15", "Angular and TypeScript"],
+        ["J13", "Django"],
+        ["J14", "Rust"],
+        ["J15", "Angular"],
       ]) {
         expect((await score(id)).blockers).toEqual([
           `Missing core stack: ${text}`,
@@ -154,6 +158,46 @@ describe("fit score on twelve realistic postings", () => {
   // the band is "under 3.0" and no partial credit is added for 2.6.
   it("J3 scores under 3.0", async () => {
     expect((await score("J3")).score).toBeLessThan(3)
+  })
+
+  describe("round 7: strong fits are not hidden", () => {
+    it.each(["J20", "J21", "J22"])(
+      "scores the strong fit %s at 4.0 or more, with no blocker",
+      async (id) => {
+        const out = await score(id)
+        expect(out.score).toBeGreaterThanOrEqual(4)
+        expect(out.blockers).toEqual([])
+      },
+    )
+
+    // The same three postings with the lines as the posting writes them, for a
+    // model that does not split a list: the ordinary lines still cover.
+    const scoreUnsplit = (id: string) => {
+      const posting = unsplitPostings.find((p) => p.id === id)
+      if (!posting) throw new Error(id)
+      return scoreJob(posting, profile, [], NOW, llm(posting))
+    }
+
+    it.each(["U1", "U2"])(
+      "scores the unsplit strong fit %s at 4.0 or more",
+      async (id) => {
+        const out = await scoreUnsplit(id)
+        expect(out.score).toBeGreaterThanOrEqual(4)
+        expect(out.blockers).toEqual([])
+      },
+    )
+
+    it("U3: a whole four-technology list flagged core is gated by the one library the profile lacks, which is why the prompt asks for one requirement per technology", async () => {
+      const out = await scoreUnsplit("U3")
+      expect(out.score).toBe(2.9)
+      expect(out.blockers).toEqual([
+        "Missing core stack: Node.js, TypeScript, PostgreSQL and Kafka",
+      ])
+    })
+
+    it("J3 returns to the band it had before the line was one requirement (under 3.0, now with its gRPC line split)", async () => {
+      expect((await score("J3")).score).toBeLessThan(3)
+    })
   })
 
   describe("rulings R26 to R28", () => {
