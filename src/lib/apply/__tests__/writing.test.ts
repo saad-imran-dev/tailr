@@ -1,0 +1,509 @@
+import { describe, expect, it, vi } from "vitest"
+import type { completeJson } from "../../llm"
+import type { ProfileSnapshot } from "../../types"
+import {
+  BANNED_PHRASES,
+  type WritingInput,
+  checkCoverLetter,
+  checkGrounding,
+  writeCoverLetter,
+  writeMotivation,
+  writeSummary,
+} from "../writing"
+
+const snapshot: ProfileSnapshot = {
+  profile: {
+    name: "Ada Lovelace",
+    email: "ada@example.com",
+    phone: null,
+    location: "Padova, Italy",
+    summary: "Backend engineer with 3 years of experience in TypeScript.",
+    githubUrl: null,
+    linkedinUrl: null,
+    portfolioUrl: null,
+  },
+  skills: [
+    {
+      id: "s1",
+      name: "TypeScript",
+      category: "Languages",
+      proficiency: 5,
+      yearsExperience: 3,
+      notes: null,
+    },
+    {
+      id: "s2",
+      name: "Node.js",
+      category: "Frameworks",
+      proficiency: 4,
+      yearsExperience: 3,
+      notes: null,
+    },
+    {
+      id: "s3",
+      name: "C++",
+      category: "Languages",
+      proficiency: 2,
+      yearsExperience: 1,
+      notes: null,
+    },
+  ],
+  experiences: [
+    {
+      id: "e1",
+      company: "Aperture",
+      role: "Software Engineer",
+      location: "Remote",
+      startDate: "2025-01-01",
+      endDate: null,
+      bullets: [
+        {
+          id: "b1",
+          text: "Built NestJS services handling 2,000 requests per minute",
+          skills: ["NestJS"],
+        },
+        {
+          id: "b2",
+          text: "UNRELATED-SECRET-BULLET about payroll exports",
+          skills: [],
+        },
+      ],
+    },
+  ],
+  projects: [],
+  education: [
+    {
+      id: "d1",
+      institution: "University of Padova",
+      degree: "MSc",
+      field: "Computer Science",
+      country: "Italy",
+      startDate: "2024-09-01",
+      endDate: null,
+    },
+  ],
+}
+
+const JD =
+  "Acme builds payment tools. You will work with Kubernetes, TypeScript and Node.js. Founded in 2015, 40 engineers."
+
+const input: WritingInput = {
+  company: "Acme",
+  title: "Backend Engineer",
+  description: JD,
+  pairs: [
+    { requirement: "TypeScript", evidence: "3 years of TypeScript" },
+    {
+      requirement: "Node.js services",
+      evidence: "Built NestJS services handling 2,000 requests per minute",
+    },
+  ],
+  variantSummary: "VARIANT SUMMARY from the owner.",
+}
+
+// A fake model that answers with the given replies in order.
+const fakeLlm = (...replies: unknown[]) => {
+  const queue = [...replies]
+  const fn = vi.fn(
+    async (req: {
+      schema: { parse: (x: unknown) => unknown }
+      user: string
+      system: string
+      model: string
+    }) => req.schema.parse(queue.shift()),
+  )
+  return fn as unknown as typeof completeJson & typeof fn
+}
+
+const words = (n: number, head = "") =>
+  `${head} ${Array.from({ length: n }, () => "word").join(" ")}`.trim()
+
+const GOOD_SUMMARY =
+  "Backend engineer with 3 years of TypeScript. Built NestJS services handling 2,000 requests per minute."
+
+const goodLetter = () =>
+  [
+    `Dear Hiring Team, I am applying for the Backend Engineer role at Acme. ${words(40)}.`,
+    `${words(40)}.`,
+    `${words(30)}. Thank you for reading.`,
+  ].join("\n\n")
+
+describe("BANNED_PHRASES", () => {
+  it("holds the required phrases", () => {
+    for (const p of [
+      "excited to apply",
+      "writing to express my interest",
+      "passionate",
+      "team player",
+      "fast-paced",
+      "dynamic environment",
+      "synergy",
+      "hit the ground running",
+    ]) {
+      expect(BANNED_PHRASES).toContain(p)
+    }
+  })
+})
+
+describe("checkGrounding", () => {
+  it("flags a number that is not in the profile", () => {
+    const issues = checkGrounding("Cut errors by 73%", snapshot, JD)
+    expect(issues).toHaveLength(1)
+    expect(issues[0]).toContain("73%")
+  })
+
+  it("accepts numbers from bullets, summary and dates, however they are written", () => {
+    expect(
+      checkGrounding(
+        "Handled 2000 requests per minute for 3 years, since 2025.",
+        snapshot,
+        JD,
+      ),
+    ).toEqual([])
+    expect(checkGrounding("Handled 2,000 requests", snapshot, JD)).toEqual([])
+  })
+
+  it("does not take a number from the job description as the candidate's own", () => {
+    const issues = checkGrounding("Led 40 engineers", snapshot, JD)
+    expect(issues.some((i) => i.includes("40"))).toBe(true)
+  })
+
+  it("flags a skill that is in the output and the posting but not in the profile", () => {
+    const issues = checkGrounding("I ran Kubernetes clusters", snapshot, JD)
+    expect(issues).toHaveLength(1)
+    expect(issues[0]).toContain("Kubernetes")
+  })
+
+  it("does not flag it when the profile lists it", () => {
+    const withK8s: ProfileSnapshot = {
+      ...snapshot,
+      skills: [
+        ...snapshot.skills,
+        {
+          id: "s9",
+          name: "Kubernetes",
+          category: "Tools",
+          proficiency: 3,
+          yearsExperience: 1,
+          notes: null,
+        },
+      ],
+    }
+    expect(checkGrounding("I ran Kubernetes clusters", withK8s, JD)).toEqual([])
+  })
+
+  it("does not flag a skill the posting does not mention", () => {
+    expect(checkGrounding("I ran Terraform stacks", snapshot, JD)).toEqual([])
+  })
+
+  it("knows tokens with a dot, plus or hash and matches case-insensitively", () => {
+    expect(
+      checkGrounding("Wrote node.js and C++ and typescript", snapshot, JD),
+    ).toEqual([])
+    const issues = checkGrounding(
+      "Wrote C# and ASP.NET",
+      snapshot,
+      "We use C# and ASP.NET daily",
+    )
+    expect(issues.join(" ")).toContain("C#")
+    expect(issues.join(" ")).toContain("ASP.NET")
+  })
+
+  it("ignores common capitalised words, and names it is told to allow", () => {
+    const jd = "The Team at Globex wants a Backend Engineer. We value Quality."
+    expect(
+      checkGrounding("The Team at Globex wants Quality.", snapshot, jd, [
+        "Globex",
+        "Quality",
+      ]),
+    ).toEqual([])
+    expect(checkGrounding("The Team at Globex.", snapshot, jd)).toHaveLength(1)
+  })
+
+  it("reports each problem once", () => {
+    const issues = checkGrounding(
+      "73% then 73% and Kubernetes, Kubernetes",
+      snapshot,
+      JD,
+    )
+    expect(issues).toHaveLength(2)
+  })
+})
+
+describe("checkCoverLetter", () => {
+  const meta = { company: "Acme", title: "Backend Engineer" }
+
+  it("accepts a good letter", () => {
+    expect(checkCoverLetter(goodLetter(), meta)).toEqual([])
+  })
+
+  it("flags a missing company name and a missing title, in any case", () => {
+    expect(
+      checkCoverLetter(goodLetter().replaceAll("Acme", "them"), meta).join(" "),
+    ).toMatch(/company/i)
+    expect(
+      checkCoverLetter(
+        goodLetter().replaceAll("Backend Engineer", "job"),
+        meta,
+      ).join(" "),
+    ).toMatch(/title/i)
+    expect(
+      checkCoverLetter(goodLetter().replaceAll("Acme", "ACME"), meta),
+    ).toEqual([])
+  })
+
+  it.each([
+    "[Company]",
+    "[name]",
+    "[Role]",
+    "[position]",
+    "{{company}}",
+    "TODO",
+    "lorem ipsum",
+  ])("flags the placeholder %s", (placeholder) => {
+    const issues = checkCoverLetter(`${goodLetter()} ${placeholder}`, meta)
+    expect(issues.join(" ")).toMatch(/placeholder/i)
+  })
+
+  it.each(BANNED_PHRASES)("flags the banned phrase %s", (phrase) => {
+    const issues = checkCoverLetter(
+      `${goodLetter()} I am ${phrase.toUpperCase()}.`,
+      meta,
+    )
+    expect(issues.join(" ")).toContain(phrase)
+  })
+
+  it("flags 80 words and 400 words, not 120 or 250", () => {
+    const base = "Acme Backend Engineer"
+    const letter = (n: number) => words(n - 3, base)
+    expect(checkCoverLetter(letter(80), meta).join(" ")).toMatch(/words/)
+    expect(checkCoverLetter(letter(400), meta).join(" ")).toMatch(/words/)
+    expect(checkCoverLetter(letter(119), meta).join(" ")).toMatch(/words/)
+    expect(checkCoverLetter(letter(120), meta)).toEqual([])
+    expect(checkCoverLetter(letter(250), meta)).toEqual([])
+    expect(checkCoverLetter(letter(251), meta).join(" ")).toMatch(/words/)
+  })
+
+  it("flags more than 3 paragraphs", () => {
+    const four = [1, 2, 3, 4]
+      .map((i) => words(35, i === 1 ? "Acme Backend Engineer" : ""))
+      .join("\n\n")
+    expect(checkCoverLetter(four, meta).join(" ")).toMatch(/paragraph/i)
+    const three = [1, 2, 3]
+      .map((i) => words(45, i === 1 ? "Acme Backend Engineer" : ""))
+      .join("\n\n")
+    expect(checkCoverLetter(three, meta)).toEqual([])
+  })
+})
+
+describe("writeSummary", () => {
+  it("returns a clean first answer without a retry", async () => {
+    const llm = fakeLlm({ text: GOOD_SUMMARY })
+    const out = await writeSummary(input, snapshot, llm)
+    expect(out).toEqual({ text: GOOD_SUMMARY, usedFallback: false })
+    expect(llm).toHaveBeenCalledTimes(1)
+  })
+
+  it("retries once, with the issues listed, when the first answer has an ungrounded number", async () => {
+    const llm = fakeLlm(
+      { text: "Backend engineer. Cut errors by 73%." },
+      { text: GOOD_SUMMARY },
+    )
+    const out = await writeSummary(input, snapshot, llm)
+    expect(out).toEqual({ text: GOOD_SUMMARY, usedFallback: false })
+    expect(llm).toHaveBeenCalledTimes(2)
+    const retryUser = (llm.mock.calls[1][0] as { user: string }).user
+    expect(retryUser).toContain("73%")
+  })
+
+  it("returns the variant summary with usedFallback when the retry fails too", async () => {
+    const llm = fakeLlm(
+      { text: "Backend engineer. Cut errors by 73%." },
+      { text: "Backend engineer. Cut errors by 91%." },
+    )
+    const out = await writeSummary(input, snapshot, llm)
+    expect(out).toEqual({
+      text: "VARIANT SUMMARY from the owner.",
+      usedFallback: true,
+    })
+    expect(llm).toHaveBeenCalledTimes(2)
+  })
+
+  it("holds the answer to 2 to 4 sentences and 450 characters", async () => {
+    const one = "Backend engineer with 3 years of TypeScript."
+    const five = "A one. B two. C three. D four. E five."
+    const long = `${"Backend engineer with TypeScript. ".repeat(14)}`
+    for (const bad of [one, five, long]) {
+      const out = await writeSummary(
+        input,
+        snapshot,
+        fakeLlm({ text: bad }, { text: bad }),
+      )
+      expect(out.usedFallback, bad).toBe(true)
+    }
+    const four =
+      "Backend engineer. Built services. Worked with TypeScript. Based in Padova."
+    expect(
+      (await writeSummary(input, snapshot, fakeLlm({ text: four })))
+        .usedFallback,
+    ).toBe(false)
+  })
+
+  it("rejects a banned phrase", async () => {
+    const bad = "Passionate backend engineer. Built services with TypeScript."
+    const out = await writeSummary(
+      input,
+      snapshot,
+      fakeLlm({ text: bad }, { text: bad }),
+    )
+    expect(out.usedFallback).toBe(true)
+  })
+})
+
+describe("writeCoverLetter", () => {
+  it("returns a clean letter with no warnings and no retry", async () => {
+    const llm = fakeLlm({ text: goodLetter() })
+    const out = await writeCoverLetter(input, snapshot, llm)
+    expect(out).toEqual({ text: goodLetter(), warnings: [] })
+    expect(llm).toHaveBeenCalledTimes(1)
+  })
+
+  it("retries once and returns the fixed letter", async () => {
+    const bad = goodLetter().replaceAll("Acme", "[Company]")
+    const llm = fakeLlm({ text: bad }, { text: goodLetter() })
+    const out = await writeCoverLetter(input, snapshot, llm)
+    expect(out.warnings).toEqual([])
+    expect(out.text).toBe(goodLetter())
+    expect((llm.mock.calls[1][0] as { user: string }).user).toMatch(
+      /placeholder|company/i,
+    )
+  })
+
+  it("returns the text with warnings when it still fails after the retry", async () => {
+    const bad = `${goodLetter()} I am passionate. Cut errors by 73%.`
+    const llm = fakeLlm({ text: bad }, { text: bad })
+    const out = await writeCoverLetter(input, snapshot, llm)
+    expect(llm).toHaveBeenCalledTimes(2)
+    expect(out.text).toBe(bad)
+    expect(out.warnings.join(" ")).toContain("passionate")
+    expect(out.warnings.join(" ")).toContain("73%")
+  })
+
+  it("keeps the attempt with fewer problems", async () => {
+    const worse = `${goodLetter()} I am passionate. Cut errors by 73%.`
+    const better = `${goodLetter()} I am passionate.`
+    const out = await writeCoverLetter(
+      input,
+      snapshot,
+      fakeLlm({ text: better }, { text: worse }),
+    )
+    expect(out.text).toBe(better)
+    expect(out.warnings).toHaveLength(1)
+  })
+
+  it("does not flag the company or the title as ungrounded", async () => {
+    const letter = goodLetter()
+      .replace("Acme", "Globex Labs")
+      .replace("Backend Engineer", "Platform Engineer")
+    const out = await writeCoverLetter(
+      {
+        ...input,
+        company: "Globex Labs",
+        title: "Platform Engineer",
+        description: "Globex Labs hires a Platform Engineer.",
+      },
+      snapshot,
+      fakeLlm({ text: letter }),
+    )
+    expect(out.warnings).toEqual([])
+  })
+})
+
+describe("writeMotivation", () => {
+  const motivationInput = {
+    company: "Acme",
+    title: "Backend Engineer",
+    description: JD,
+  }
+
+  it("returns null when the model returns null", async () => {
+    expect(
+      await writeMotivation(motivationInput, snapshot, fakeLlm({ text: null })),
+    ).toBeNull()
+  })
+
+  it("returns null without asking the model when the posting has no description", async () => {
+    const llm = fakeLlm({ text: "x" })
+    expect(
+      await writeMotivation(
+        { ...motivationInput, description: "   " },
+        snapshot,
+        llm,
+      ),
+    ).toBeNull()
+    expect(llm).not.toHaveBeenCalled()
+  })
+
+  it("returns the text, trimmed", async () => {
+    const text = "Acme builds payment tools. That fits my TypeScript work."
+    expect(
+      await writeMotivation(
+        motivationInput,
+        snapshot,
+        fakeLlm({ text: `  ${text}\n` }),
+      ),
+    ).toBe(text)
+  })
+
+  it("allows a number that is in the posting, and drops a draft with a number from nowhere", async () => {
+    expect(
+      await writeMotivation(
+        motivationInput,
+        snapshot,
+        fakeLlm({ text: "Acme was founded in 2015. It fits my work." }),
+      ),
+    ).toContain("2015")
+    expect(
+      await writeMotivation(
+        motivationInput,
+        snapshot,
+        fakeLlm({ text: "Acme has 900 offices. It fits my work." }),
+      ),
+    ).toBeNull()
+  })
+})
+
+describe("what the model is sent", () => {
+  it("is the posting and the evidence pairs, never the whole profile, on every call", async () => {
+    const llm = fakeLlm(
+      { text: "Backend engineer. Cut errors by 73%." },
+      { text: GOOD_SUMMARY },
+      { text: goodLetter().replaceAll("Acme", "[Company]") },
+      { text: goodLetter() },
+      { text: "Acme builds payment tools. It fits my work." },
+    )
+    await writeSummary(input, snapshot, llm)
+    await writeCoverLetter(input, snapshot, llm)
+    await writeMotivation(input, snapshot, llm)
+    expect(llm).toHaveBeenCalledTimes(5)
+    for (const [req] of llm.mock.calls as unknown as [
+      { user: string; system: string; model: string },
+    ][]) {
+      expect(req.model).toBe("claude-sonnet-5-5")
+      const sent = `${req.system}\n${req.user}`
+      expect(sent).toContain("Acme")
+      expect(sent).not.toContain("UNRELATED-SECRET-BULLET")
+      expect(sent).not.toContain("ada@example.com")
+      expect(sent).not.toContain("Ada Lovelace")
+      expect(sent).not.toContain("University of Padova")
+    }
+    for (const [req] of (
+      llm.mock.calls as unknown as [{ user: string }][]
+    ).slice(0, 4)) {
+      for (const pair of input.pairs) {
+        expect(req.user).toContain(pair.requirement)
+        expect(req.user).toContain(pair.evidence)
+      }
+    }
+  })
+})
