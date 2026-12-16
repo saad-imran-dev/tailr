@@ -8,7 +8,8 @@ services:
       POSTGRES_PASSWORD: tailr
       POSTGRES_DB: tailr
     ports:
-      - "55432:5432"
+      # Loopback only: the database password is "tailr".
+      - "127.0.0.1:55432:5432"
     volumes:
       - tailr-pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -17,8 +18,10 @@ services:
       timeout: 5s
       retries: 10
 
-  # Job-board scraper sidecar (python-jobspy). Bound to localhost only.
+  # Job-board scraper sidecar (python-jobspy). Bound to localhost only, and off
+  # unless asked for: docker compose --profile jobspy up -d jobspy
   jobspy:
+    profiles: ["jobspy"]
     build: ./services/jobspy
     container_name: tailr-jobspy
     restart: unless-stopped

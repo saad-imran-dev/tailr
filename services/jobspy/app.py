@@ -3,7 +3,10 @@
 Politeness limits, enforced here and not left to the caller:
   - no logins, no proxies, no user-agent or other stealth settings are ever passed;
   - at most MAX_RESULTS_PER_SITE results per site, sites validated, hours_old bounded;
-  - one search at a time, one site at a time, with a pause between sites;
+  - one search at a time, one site at a time, with a pause between sites, and at
+    least LINKEDIN_SPACING_S seconds between two LinkedIn scrapes (across requests too);
+  - each scrape has a deadline (SITE_DEADLINE_S): a stuck site is reported in `errors`
+    and the search moves on, so one hung scrape cannot hold the lock forever;
   - a 429 waits RATE_LIMIT_WAIT_S seconds and is retried once, then recorded in `errors`;
   - a site failure never becomes an HTTP error: it is listed in `errors` (class name
     only, never the exception text or any job text).
@@ -22,11 +25,19 @@ MAX_RESULTS_PER_SITE = 30
 MAX_HOURS_OLD = 720
 RATE_LIMIT_WAIT_S = 60
 SITE_PAUSE_S = 2
+LINKEDIN_SPACING_S = 20
+SITE_DEADLINE_S = 90
+# A scrape that outlives its deadline cannot be killed; it is abandoned and left to
+# finish. Past this many still running, new scrapes are refused instead of piling up.
+MAX_ABANDONED_SCRAPES = 3
 
 log = logging.getLogger("tailr.jobspy")
 
-# Both are replaced in tests: nothing in the test run touches a job site or waits.
+# Replaced in tests: nothing in the test run touches a job site or waits.
 _sleep = time.sleep
+_clock = time.monotonic
+_last_linkedin_end = None  # monotonic time the previous LinkedIn scrape ended
+_abandoned: list = []  # "done" events of scrapes that outlived their deadline
 
 
 def _scrape(**kwargs):
@@ -112,6 +123,26 @@ def _number(value):
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
+# Yearly equivalents of a scraped pay interval. 2080 = 40 hours x 52 weeks and
+# 260 = 5 days x 52 weeks; a month is 1/12 of a year. An unknown or missing interval
+# is not guessed: the amounts are dropped.
+YEARLY_MULTIPLIER = {
+    "hourly": 2080, "hour": 2080,
+    "daily": 260, "day": 260,
+    "weekly": 52, "week": 52,
+    "monthly": 12, "month": 12,
+    "yearly": 1, "year": 1, "annual": 1, "annually": 1,
+}
+
+
+def _yearly(amount, interval):
+    multiplier = YEARLY_MULTIPLIER.get((_text(interval) or "").strip().lower())
+    value = _number(amount)
+    if multiplier is None or value is None:
+        return None
+    return round(value * multiplier, 2)
+
+
 def _records(result):
     if result is None:
         return []
@@ -133,14 +164,18 @@ def _row(rec: dict, site: str) -> dict:
         "is_remote": remote if isinstance(remote, bool) else None,
         "description": _text(rec.get("description")),
         "date_posted": _text(rec.get("date_posted")),
-        "min_amount": _number(rec.get("min_amount")),
-        "max_amount": _number(rec.get("max_amount")),
+        "min_amount": _yearly(rec.get("min_amount"), rec.get("interval")),
+        "max_amount": _yearly(rec.get("max_amount"), rec.get("interval")),
         "currency": _text(rec.get("currency")),
     }
 
 
 class _Capture(logging.Handler):
-    """JobSpy logs a 429 and returns nothing instead of raising, so watch for it."""
+    """JobSpy logs a 429 and returns nothing instead of raising, so watch for it.
+
+    JobSpy scrapes in its own worker threads, so records cannot be matched to the
+    calling thread. The cost: an abandoned scrape that is still logging could, in
+    the window of the next scrape, make it look rate limited and cost one retry."""
 
     def __init__(self):
         super().__init__()
@@ -151,7 +186,48 @@ class _Capture(logging.Handler):
             self.rate_limited = True
 
 
+class _SiteTimeout(Exception):
+    pass
+
+
+def _alive_abandoned():
+    _abandoned[:] = [done for done in _abandoned if not done.is_set()]
+    return _abandoned
+
+
+def _run_with_deadline(fn, deadline):
+    """Run fn in a daemon thread; give up (but do not kill it) after `deadline` s."""
+    box = {}
+    done = threading.Event()
+
+    def target():
+        try:
+            box["value"] = fn()
+        except BaseException as exc:  # handed back to the caller below
+            box["error"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(target=target, daemon=True).start()
+    if not done.wait(deadline):
+        _abandoned.append(done)
+        raise _SiteTimeout()
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+def _wait_for_linkedin_gap():
+    """LinkedIn scrapes are at least LINKEDIN_SPACING_S apart, whoever asks."""
+    if _last_linkedin_end is None:
+        return
+    gap = LINKEDIN_SPACING_S - (_clock() - _last_linkedin_end)
+    if gap > 0:
+        _sleep(gap)
+
+
 def _scrape_site(site: str, req: SearchRequest):
+    global _last_linkedin_end
     params = dict(
         search_term=req.search_term,
         location=req.location,
@@ -162,17 +238,32 @@ def _scrape_site(site: str, req: SearchRequest):
         verbose=0,
     )
     for attempt in (1, 2):
+        if site == "linkedin":
+            _wait_for_linkedin_gap()
+        if len(_alive_abandoned()) >= MAX_ABANDONED_SCRAPES:
+            return [], f"{site}: skipped, earlier scrapes are still running"
+
         capture = _Capture()
         root = logging.getLogger()
         root.addHandler(capture)
-        records, failure = [], None
+        records, failure, timed_out = [], None, False
         try:
-            records = _records(_scrape(site_name=[site], **params))
+            result = _run_with_deadline(
+                lambda: _scrape(site_name=[site], **params), SITE_DEADLINE_S
+            )
+            records = _records(result)
+        except _SiteTimeout:
+            timed_out = True
         except Exception as exc:  # a site failure must never become an HTTP error
             failure = exc
         finally:
             root.removeHandler(capture)
+            if site == "linkedin":
+                # Every attempt counts, including the retry after a 429 and a failure.
+                _last_linkedin_end = _clock()
 
+        if timed_out:
+            return [], f"{site}: timed out after {SITE_DEADLINE_S:g}s"
         limited = capture.rate_limited or (failure is not None and "429" in str(failure))
         if limited and not records:
             if attempt == 1:

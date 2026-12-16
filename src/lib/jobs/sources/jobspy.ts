@@ -12,8 +12,10 @@ export type JobspyQuery = {
 }
 
 const DEFAULT_BASE_URL = "http://localhost:8099"
-// A search runs site by site and may wait 60 s after a 429, so it is slow.
-const TIMEOUT_MS = 300_000
+// A search runs site by site: up to 3 sites x the sidecar's 90 s deadline, plus the
+// spacing and pauses between them. Past this the client gives up with a fixed
+// message (the sidecar's own deadlines still end its work).
+const TIMEOUT_MS = 330_000
 
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj =>

@@ -246,7 +246,7 @@ describe("searchJobspy request", () => {
     expect(calls[0].url).toBe("http://sidecar:8099/search")
   })
 
-  it("sends an abort signal for the long timeout", async () => {
+  it("sends an abort signal for the 330 second timeout", async () => {
     const { f, calls } = fakeFetch(json({ rows: [], errors: [] }))
     await searchJobspy(QUERY, f)
     expect(calls[0].init?.signal).toBeInstanceOf(AbortSignal)
@@ -269,7 +269,7 @@ describe("searchJobspy never throws", () => {
       throw new DOMException("timed out", "TimeoutError")
     }) as unknown as typeof fetch
     const out = await searchJobspy(QUERY, f)
-    expect(out.errors).toEqual(["jobspy: timed out after 300s"])
+    expect(out.errors).toEqual(["jobspy: timed out after 330s"])
   })
 
   it.each([400, 404, 422, 500, 502, 503])(
