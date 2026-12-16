@@ -68,6 +68,16 @@ describe("markApplied", () => {
     expect(prismaMock.application.update).not.toHaveBeenCalled()
   })
 
+  it("does not mark the status as the owner's own correction: 'Mark applied' is where mail starts from, so the first acknowledgement can still apply by itself", async () => {
+    prismaMock.application.findUnique
+      .mockResolvedValueOnce(app())
+      .mockResolvedValueOnce(app({ status: "applied", appliedAt: NOW }))
+    await markApplied("a1", () => NOW)
+    for (const call of prismaMock.application.updateMany.mock.calls) {
+      expect(call[0].data).not.toHaveProperty("manualStatusAt")
+    }
+  })
+
   it("never moves a later status back to applied: the date is set, the status stays", async () => {
     // A packet that a suggestion moved on, or that was set by hand, before it
     // was marked applied.

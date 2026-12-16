@@ -14,7 +14,7 @@
 // when a step fails.
 
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PrismaClient } from "@prisma/client"
@@ -22,6 +22,8 @@ import JSZip from "jszip"
 import { NextRequest } from "next/server"
 
 const E2E_DB = "tailr_e2e"
+// The repository root, before any step changes directory.
+const REPO = process.cwd()
 const results: { ok: boolean; name: string; detail: string }[] = []
 
 async function step(name: string, fn: () => Promise<unknown>) {
@@ -1018,7 +1020,7 @@ async function partMail() {
   )
 
   await step(
-    "a late reply after no_response is recorded with the first reply, flagged, status kept",
+    "a late reply after an automatic no_response is flagged, counts as the first reply, and is judged as from applied",
     async () => {
       const a = await packet("applied", day(45))
       await markStale(NOW)
@@ -1039,10 +1041,10 @@ async function partMail() {
         where: { id: a.id },
       })
       check(
-        row.status === "no_response" && row.firstReplyAt !== null,
-        "status or first reply wrong",
+        row.status === "interview" && row.firstReplyAt !== null,
+        `status ${row.status} or first reply wrong`,
       )
-      return "flagged lateReply"
+      return "flagged lateReply, applied from applied"
     },
   )
 
@@ -1060,6 +1062,434 @@ async function partMail() {
     )
     return "date set, status acknowledged"
   })
+
+  // ---- fix round 1 (Hawk's review of Task 6)
+  const resolveMod = await import("../src/lib/mail/effects")
+
+  await step(
+    "emoji at the cut and lone surrogates are stored well formed (no throw)",
+    async () => {
+      const a = await packet("applied", day(5))
+      const cases = [
+        `${"a".repeat(299)}🚀`,
+        `${"a".repeat(298)}🚀`,
+        `${"a".repeat(300)}🚀`,
+        "Hello \uD800 there",
+        "Hello \uDC00 there",
+        `${"a".repeat(290)} friendly 🚀 end`,
+      ]
+      let n = 0
+      for (const text of cases) {
+        const m = {
+          ...mail(a, `<emoji-${n++}@mail.example>`, text),
+          from: text,
+          text,
+        }
+        m.messageId = `<${text}-${n}@mail.example>`
+        const out = await recordMail(m, deps)
+        check(out.kind === "stored", `${out.kind} for case ${n}`)
+      }
+      const rows = await prisma.emailEvent.findMany({
+        where: { applicationId: a.id },
+      })
+      check(rows.length === cases.length, `${rows.length} rows`)
+      for (const r of rows) {
+        for (const v of [r.subject, r.fromAddr, r.snippet, r.messageId]) {
+          check(
+            v.isWellFormed(),
+            `not well formed: ${JSON.stringify(v.slice(-4))}`,
+          )
+        }
+        check(r.subject.length <= 300 && r.messageId.length <= 512, "too long")
+      }
+      return `${rows.length} stored`
+    },
+  )
+
+  await step(
+    "a screen and an interview at the same moment: interview wins, 20 trials",
+    async () => {
+      let wins = 0
+      for (let i = 0; i < 20; i++) {
+        const a = await packet("applied", day(5))
+        const first = i % 2 === 0
+        const screen = recordMail(
+          mail(
+            a,
+            `<scr-${i}@mail.example>`,
+            "We would like to schedule a call",
+          ),
+          deps,
+        )
+        const interview = recordMail(
+          mail(
+            a,
+            `<int-${i}@mail.example>`,
+            "We would like to schedule an interview",
+          ),
+          deps,
+        )
+        await Promise.all(first ? [screen, interview] : [interview, screen])
+        if ((await statusOf(a.id)) === "interview") wins++
+      }
+      check(wins === 20, `interview ${wins} of 20`)
+      return "20 of 20"
+    },
+  )
+
+  await step(
+    "accept moves a suggestion forward once; a changed packet is not_forward; dismiss is final",
+    async () => {
+      const a = await packet("applied", day(5))
+      const out = await recordMail(
+        mail(a, "<rej-acc@mail.example>", "We are not moving forward"),
+        deps,
+      )
+      check(
+        out.kind === "stored" &&
+          out.suggested === "rejected" &&
+          out.applied === null,
+        JSON.stringify(out),
+      )
+      const ev = await prisma.emailEvent.findUniqueOrThrow({
+        where: { messageId: "<rej-acc@mail.example>" },
+      })
+      check(
+        ev.effect === "suggested" &&
+          ev.resolution === "pending" &&
+          ev.suggestedStatus === "rejected" &&
+          ev.matchedBy === "alias",
+        JSON.stringify(ev),
+      )
+      const clock = new Date("2026-12-16T13:00:00Z")
+      const [x, y] = await Promise.all([
+        resolveMod.acceptSuggestion(ev.id, () => clock),
+        resolveMod.acceptSuggestion(ev.id, () => clock),
+      ])
+      check(
+        x.kind === "accepted" && y.kind === "accepted",
+        `${x.kind}, ${y.kind}`,
+      )
+      check(
+        [x, y].filter((r) => r.kind === "accepted" && r.changed).length === 1,
+        "changed twice",
+      )
+      check((await statusOf(a.id)) === "rejected", "not rejected")
+      const after = await prisma.emailEvent.findUniqueOrThrow({
+        where: { id: ev.id },
+      })
+      check(
+        after.resolution === "accepted" &&
+          after.resolvedAt?.getTime() === clock.getTime(),
+        "resolution",
+      )
+      // A packet that is already further on: not forward, still pending.
+      const b = await packet("applied", day(5))
+      await recordMail(
+        mail(b, "<rej-off@mail.example>", "We are not moving forward"),
+        deps,
+      )
+      await prisma.application.update({
+        where: { id: b.id },
+        data: { status: "offer" },
+      })
+      const evb = await prisma.emailEvent.findUniqueOrThrow({
+        where: { messageId: "<rej-off@mail.example>" },
+      })
+      const nf = await resolveMod.acceptSuggestion(evb.id, () => clock)
+      check(nf.kind === "not_forward", nf.kind)
+      check(
+        (await prisma.emailEvent.findUniqueOrThrow({ where: { id: evb.id } }))
+          .resolution === "pending",
+        "resolved",
+      )
+      const d = await resolveMod.dismissSuggestion(evb.id, () => clock)
+      check(d.kind === "dismissed", d.kind)
+      check(
+        (await resolveMod.acceptSuggestion(evb.id, () => clock)).kind ===
+          "already_resolved",
+        "accepted after dismiss",
+      )
+      return "accepted once, not_forward, dismissed"
+    },
+  )
+
+  await step(
+    "the first reply is kept between the applied date and now (400 days ago, 2031)",
+    async () => {
+      const past = await packet("applied", day(5))
+      await recordMail(
+        {
+          ...mail(
+            past,
+            "<past@mail.example>",
+            "We would like to schedule an interview",
+          ),
+          receivedAt: day(400),
+        },
+        deps,
+      )
+      const future = await packet("applied", day(5))
+      await recordMail(
+        {
+          ...mail(
+            future,
+            "<future@mail.example>",
+            "We would like to schedule an interview",
+          ),
+          receivedAt: new Date("2031-01-01T00:00:00Z"),
+        },
+        deps,
+      )
+      const p = await prisma.application.findUniqueOrThrow({
+        where: { id: past.id },
+      })
+      const f = await prisma.application.findUniqueOrThrow({
+        where: { id: future.id },
+      })
+      check(
+        p.firstReplyAt?.getTime() === day(5).getTime(),
+        `past ${p.firstReplyAt?.toISOString()}`,
+      )
+      check(
+        f.firstReplyAt?.getTime() === NOW.getTime(),
+        `future ${f.firstReplyAt?.toISOString()}`,
+      )
+      return "clamped both ways"
+    },
+  )
+
+  await step(
+    "rejection and model replies count as replies: markStale leaves them, and takes acknowledged-and-silent ones",
+    async () => {
+      const rej = await packet("applied", day(40))
+      await recordMail(
+        mail(rej, "<stale-rej@mail.example>", "We are not moving forward"),
+        deps,
+      )
+      const silent = await packet("acknowledged", day(40))
+      const pending = await packet("applied", day(40))
+      await prisma.emailEvent.create({
+        data: {
+          messageId: "<pend@x>",
+          applicationId: pending.id,
+          folder: "INBOX",
+          receivedAt: NOW,
+          fromAddr: "x",
+          subject: "x",
+          snippet: "x",
+          class: "other",
+          confidence: 0.8,
+          matchedBy: "company",
+          effect: "suggested",
+          resolution: "pending",
+          suggestedStatus: "interview",
+        },
+      })
+      await markStale(NOW)
+      check(
+        (await statusOf(rej.id)) === "applied",
+        "rejection reply went stale",
+      )
+      check(
+        (await statusOf(pending.id)) === "applied",
+        "pending suggestion went stale",
+      )
+      check(
+        (await statusOf(silent.id)) === "no_response",
+        "silent acknowledged did not go stale",
+      )
+      return "kept 2, took 1"
+    },
+  )
+
+  await step(
+    "after the owner sets the status by hand, a clean invitation is only a suggestion; accept clears the mark",
+    async () => {
+      const { POST: bulk } = await import(
+        "../src/app/api/applications/bulk-status/route"
+      )
+      const a = await packet("applied", day(5))
+      const res = await bulk(
+        new Request("http://x/api/applications/bulk-status", {
+          method: "POST",
+          body: JSON.stringify({ ids: [a.id], status: "rejected" }),
+        }),
+      )
+      const body = await res.json()
+      check(body.updated === 1, `bulk updated ${body.updated}`)
+      const marked = await prisma.application.findUniqueOrThrow({
+        where: { id: a.id },
+      })
+      check(marked.manualStatusAt !== null, "no manual mark")
+      const out = await recordMail(
+        mail(
+          a,
+          "<manual@mail.example>",
+          "We would like to schedule an interview",
+        ),
+        deps,
+      )
+      check(
+        out.kind === "stored" &&
+          out.applied === null &&
+          out.suggested === "interview",
+        JSON.stringify(out),
+      )
+      check((await statusOf(a.id)) === "rejected", "reopened by itself")
+      const ev = await prisma.emailEvent.findUniqueOrThrow({
+        where: { messageId: "<manual@mail.example>" },
+      })
+      await resolveMod.acceptSuggestion(ev.id, () => NOW)
+      const moved = await prisma.application.findUniqueOrThrow({
+        where: { id: a.id },
+      })
+      check(
+        moved.status === "interview" && moved.manualStatusAt === null,
+        `${moved.status}`,
+      )
+      return "suggested, then accepted"
+    },
+  )
+
+  await step(
+    "a packet made without warnings gets an empty list, and bulk status reaches it",
+    async () => {
+      const { POST: bulk } = await import(
+        "../src/app/api/applications/bulk-status/route"
+      )
+      const a = await packet("applied", day(5))
+      const row = await prisma.application.findUniqueOrThrow({
+        where: { id: a.id },
+      })
+      check(
+        Array.isArray(row.warnings) && row.warnings.length === 0,
+        `warnings ${JSON.stringify(row.warnings)}`,
+      )
+      const res = await bulk(
+        new Request("http://x/api/applications/bulk-status", {
+          method: "POST",
+          body: JSON.stringify({ ids: [a.id], status: "offer" }),
+        }),
+      )
+      check((await res.json()).updated === 1, "bulk skipped the row")
+      return "updated 1"
+    },
+  )
+
+  await step(
+    "the migration applies on a database that already has data, and backfills NULL warnings",
+    async () => {
+      const dir = join(REPO, "prisma/migrations")
+      const names = readdirSync(dir)
+        .filter((n) => /^\d/.test(n))
+        .sort()
+      const newest = names[names.length - 1]
+      const adminUrl = process.env.DATABASE_URL as string
+      const u = new URL(adminUrl)
+      u.pathname = "/tailr_e2e_mig"
+      const url = u.toString()
+      u.pathname = "/postgres"
+      const admin = new PrismaClient({
+        datasources: { db: { url: u.toString() } },
+      })
+      const exec = (file: string) => {
+        try {
+          execFileSync(
+            join(REPO, "node_modules/.bin/prisma"),
+            ["db", "execute", "--file", file, "--url", url],
+            { cwd: REPO, stdio: "pipe" },
+          )
+        } catch (err) {
+          // Prisma's own words (SQL error), never the connection string.
+          const e = err as { stderr?: Buffer; stdout?: Buffer }
+          throw new Error(
+            `${file.split("/").slice(-2).join("/")}: ${`${e.stderr ?? ""}${e.stdout ?? ""}`
+              .replace(/postgresql:\/\/\S+/g, "<url>")
+              .slice(0, 500)}`,
+          )
+        }
+      }
+      const tmp = mkdtempSync(join(tmpdir(), "tailr-mig-"))
+      try {
+        await admin.$executeRawUnsafe(
+          'DROP DATABASE IF EXISTS "tailr_e2e_mig" WITH (FORCE)',
+        )
+        await admin.$executeRawUnsafe('CREATE DATABASE "tailr_e2e_mig"')
+        for (const n of names.slice(0, -1)) exec(join(dir, n, "migration.sql"))
+        const seed = join(tmp, "seed-old.sql")
+        writeFileSync(
+          seed,
+          `INSERT INTO "JobPosting" (id, source, "externalId", url, company, title, description, "dedupeKey") VALUES ('j1','e2e','mig-1','https://x','Oldco','Eng','x','mig-1'), ('j2','e2e','mig-2','https://x','Oldco','Eng','x','mig-2'), ('j3','e2e','mig-3','https://x','Oldco','Eng','x','mig-3');
+INSERT INTO "Application" (id, "jobId", alias) VALUES ('app-null','j1','old+alias1');
+INSERT INTO "Application" (id, "jobId", alias, warnings) VALUES ('app-list','j2','old+alias2', ARRAY['Being prepared']);
+UPDATE "Application" SET warnings = NULL WHERE id = 'app-null';
+INSERT INTO "EmailEvent" (id, "messageId", folder, "receivedAt", "fromAddr", subject, snippet, class, confidence) VALUES ('ev-old','<old@x>','INBOX', now(), 'a@b', 's', 'n', 'interview_invite', 0.9);
+`,
+        )
+        exec(seed)
+        exec(join(dir, newest, "migration.sql"))
+        const db = new PrismaClient({ datasources: { db: { url } } })
+        try {
+          const rows = await db.$queryRawUnsafe<
+            {
+              id: string
+              warnings: string[] | null
+              manualStatusAt: Date | null
+            }[]
+          >(
+            'SELECT id, warnings, "manualStatusAt" FROM "Application" ORDER BY id',
+          )
+          const byId = Object.fromEntries(rows.map((r) => [r.id, r]))
+          check(
+            Array.isArray(byId["app-null"].warnings) &&
+              byId["app-null"].warnings?.length === 0,
+            `null row: ${JSON.stringify(byId["app-null"].warnings)}`,
+          )
+          check(
+            byId["app-list"].warnings?.[0] === "Being prepared",
+            "existing list changed",
+          )
+          check(
+            byId["app-null"].manualStatusAt === null,
+            "manual mark invented",
+          )
+          const ev = await db.$queryRawUnsafe<Record<string, unknown>[]>(
+            'SELECT "matchedBy", conflict, effect, resolution, "suggestedStatus", "resolvedAt" FROM "EmailEvent" WHERE id = \'ev-old\'',
+          )
+          check(
+            ev[0].matchedBy === "none" &&
+              ev[0].conflict === false &&
+              ev[0].effect === "none" &&
+              ev[0].resolution === "none" &&
+              ev[0].suggestedStatus === null,
+            JSON.stringify(ev[0]),
+          )
+          await db.$executeRawUnsafe(
+            `INSERT INTO "Application" (id, "jobId", alias) VALUES ('app-new','j3','old+alias3')`,
+          )
+          const fresh = await db.$queryRawUnsafe<{ warnings: string[] }[]>(
+            `SELECT warnings FROM "Application" WHERE id = 'app-new'`,
+          )
+          check(
+            Array.isArray(fresh[0].warnings) && fresh[0].warnings.length === 0,
+            "no default for new rows",
+          )
+        } finally {
+          await db.$disconnect()
+        }
+        return `${newest}: NULL backfilled, events defaulted`
+      } finally {
+        rmSync(tmp, { recursive: true, force: true })
+        await admin
+          .$executeRawUnsafe(
+            'DROP DATABASE IF EXISTS "tailr_e2e_mig" WITH (FORCE)',
+          )
+          .catch(() => {})
+        await admin.$disconnect()
+      }
+    },
+  )
 }
 
 // ------------------------------------------------------------ main

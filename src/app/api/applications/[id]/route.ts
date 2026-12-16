@@ -100,7 +100,8 @@ export async function PUT(req: Request, { params }: Ctx) {
   }
   const updated = await prisma.application.update({
     where: { id },
-    data: { status },
+    // The owner's own change: mail only suggests after it.
+    data: { status, manualStatusAt: new Date() },
   })
   return NextResponse.json(updated)
 }

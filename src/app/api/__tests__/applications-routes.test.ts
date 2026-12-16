@@ -191,7 +191,8 @@ describe("PUT /api/applications/[id]", () => {
     expect(res.status).toBe(200)
     expect(prismaMock.application.update).toHaveBeenCalledWith({
       where: { id: "a1" },
-      data: { status: "interview" },
+      // The owner's own change: mail only suggests after it (manualStatusAt).
+      data: { status: "interview", manualStatusAt: expect.any(Date) },
     })
   })
 
@@ -305,7 +306,7 @@ describe("POST /api/applications/bulk-status", () => {
         id: { in: ["a1", "a2"] },
         NOT: { warnings: { has: PREPARING_MARKER } },
       },
-      data: { status: "no_response" },
+      data: { status: "no_response", manualStatusAt: expect.any(Date) },
     })
   })
 

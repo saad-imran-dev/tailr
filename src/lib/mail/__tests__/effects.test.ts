@@ -5,6 +5,7 @@ type App = {
   status: string
   appliedAt: Date | null
   firstReplyAt: Date | null
+  manualStatusAt: Date | null
   warnings: string[]
   job: { company: string }
 }
@@ -23,11 +24,23 @@ const { db, prismaMock } = vi.hoisted(() => {
     where: Record<string, unknown>,
   ): boolean =>
     Object.entries(where).every(([k, v]) => {
+      if (k === "OR") {
+        return (v as Record<string, unknown>[]).some((w) => match(row, w))
+      }
+      if (k === "events") {
+        const none = (v as { none: Record<string, unknown> }).none
+        return ![...db.events.values()].some(
+          (e) => e.applicationId === row.id && match(e, none),
+        )
+      }
       const have = row[k]
       if (v !== null && typeof v === "object" && !(v instanceof Date)) {
-        const o = v as { lt?: Date }
+        const o = v as { lt?: Date; not?: null; notIn?: unknown[] }
         if (o.lt !== undefined)
           return have instanceof Date && have.getTime() < o.lt.getTime()
+        if ("in" in o) return (o as { in: unknown[] }).in.includes(have)
+        if ("not" in o) return have !== o.not
+        if (o.notIn !== undefined) return !o.notIn.includes(have)
       }
       if (v instanceof Date)
         return have instanceof Date && have.getTime() === v.getTime()
@@ -36,14 +49,55 @@ const { db, prismaMock } = vi.hoisted(() => {
   const prismaMock = {
     emailEvent: {
       findUnique: vi.fn(
-        async ({ where }: { where: { messageId: string } }) =>
-          db.events.get(where.messageId) ?? null,
+        async ({ where }: { where: { messageId?: string; id?: string } }) =>
+          where.messageId !== undefined
+            ? (db.events.get(where.messageId) ?? null)
+            : ([...db.events.values()].find((e) => e.id === where.id) ?? null),
+      ),
+      update: vi.fn(
+        async ({
+          where,
+          data,
+        }: {
+          where: { id: string }
+          data: Record<string, unknown>
+        }) => {
+          const row = [...db.events.values()].find((e) => e.id === where.id)
+          if (!row) throw new Error("no event")
+          Object.assign(row, data)
+          return row
+        },
+      ),
+      updateMany: vi.fn(
+        async ({
+          where,
+          data,
+        }: {
+          where: Record<string, unknown>
+          data: Record<string, unknown>
+        }) => {
+          let count = 0
+          for (const e of db.events.values()) {
+            if (match(e, where)) {
+              Object.assign(e, data)
+              count++
+            }
+          }
+          return { count }
+        },
       ),
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
         if (db.events.has(data.messageId as string)) {
           throw Object.assign(new Error("unique"), { code: "P2002" })
         }
-        const row = { id: `ev${++db.n}`, ...data } as Event
+        const row = {
+          id: `ev${++db.n}`,
+          effect: "none",
+          resolution: "none",
+          suggestedStatus: null,
+          resolvedAt: null,
+          ...data,
+        } as unknown as Event
         db.events.set(row.messageId, row)
         db.eventCreates.push(data)
         return row
@@ -93,6 +147,8 @@ import type { classifyMail } from "../classify"
 import {
   MAX_FIELD_CHARS,
   SNIPPET_CHARS,
+  acceptSuggestion,
+  dismissSuggestion,
   markStale,
   recordMail,
   snippetOf,
@@ -110,6 +166,7 @@ const app = (id: string, over: Partial<App> = {}): App => ({
   status: "applied",
   appliedAt: day(5),
   firstReplyAt: null,
+  manualStatusAt: null,
   warnings: [],
   job: { company: "Acme" },
   ...over,
@@ -191,11 +248,11 @@ describe("recordMail: an automatic effect, by alias and a rule", () => {
     expect(a.firstReplyAt).toBeNull()
   })
 
-  it("a screen and an assessment are replies and change the status; an information request changes nothing", async () => {
+  it("a screen and an assessment change the status; an information request is a reply and changes nothing", async () => {
     for (const [cls, status, reply] of [
       ["recruiter_screen", "screen", true],
       ["assessment", "assessment", true],
-      ["info_request", "applied", false],
+      ["info_request", "applied", true],
     ] as const) {
       db.apps.set(ID, app(ID))
       db.events.clear()
@@ -228,17 +285,17 @@ describe("recordMail: an automatic effect, by alias and a rule", () => {
 })
 
 describe("recordMail: what is only a suggestion", () => {
-  it("a rejection by alias and rule is stored, not applied, and does not count as the first reply", async () => {
+  it("a rejection by alias and rule is stored, not applied, but it IS a reply (the first reply is recorded)", async () => {
     const out = await run(mail(), classifier("rejection"))
     expect(out).toMatchObject({
       kind: "stored",
       applied: null,
       suggested: "rejected",
-      firstReply: false,
+      firstReply: true,
     })
     const a = db.apps.get(ID) as App
     expect(a.status).toBe("applied")
-    expect(a.firstReplyAt).toBeNull()
+    expect(a.firstReplyAt).not.toBeNull()
     expect(db.events.get("<m1@mail.example>")).toMatchObject({
       applicationId: ID,
       class: "rejection",
@@ -253,29 +310,29 @@ describe("recordMail: what is only a suggestion", () => {
 
   it("a class that only the model found is a suggestion", async () => {
     const out = await run(mail(), classifier("interview_invite", 0.8, "llm"))
+    // A reply by the alias is a reply whatever read it; the status still waits.
     expect(out).toMatchObject({
       applied: null,
       suggested: "interview",
-      firstReply: false,
+      firstReply: true,
     })
     expect((db.apps.get(ID) as App).status).toBe("applied")
   })
 
-  it("a mail whose rule found a rejection phrase next to the class is a suggestion, and not a first reply", async () => {
+  it("a mail whose rule found a rejection phrase next to the class is a suggestion", async () => {
     // "Your interview with Globex: unfortunately we will not be offering you the position"
     const out = await run(mail(), conflicted("interview_invite"))
     expect(out).toMatchObject({
       kind: "stored",
       applied: null,
       suggested: "interview",
-      firstReply: false,
     })
     const a = db.apps.get(ID) as App
     expect(a.status).toBe("applied")
-    expect(a.firstReplyAt).toBeNull()
     expect(db.events.get("<m1@mail.example>")).toMatchObject({
       applicationId: ID,
       class: "interview_invite",
+      conflict: true,
     })
   })
 
@@ -386,8 +443,15 @@ describe("recordMail: packets that were never applied to, or are final", () => {
     expect((db.apps.get(ID) as App).status).toBe("acknowledged")
   })
 
-  it("a late reply after no_response is recorded with the first reply, flagged, and the status stays", async () => {
-    db.apps.set(ID, app(ID, { status: "no_response", appliedAt: day(60) }))
+  it("a late reply after the owner's own no_response is recorded with the first reply and flagged; the status stays", async () => {
+    db.apps.set(
+      ID,
+      app(ID, {
+        status: "no_response",
+        appliedAt: day(60),
+        manualStatusAt: day(30),
+      }),
+    )
     const out = await run(mail(), classifier("interview_invite"))
     expect(out).toMatchObject({
       kind: "stored",
@@ -401,8 +465,15 @@ describe("recordMail: packets that were never applied to, or are final", () => {
     expect(a.firstReplyAt).not.toBeNull()
   })
 
-  it("a late acknowledgement after no_response is not a reply and not flagged", async () => {
-    db.apps.set(ID, app(ID, { status: "no_response", appliedAt: day(60) }))
+  it("a late acknowledgement after the owner's own no_response is not a reply and not flagged", async () => {
+    db.apps.set(
+      ID,
+      app(ID, {
+        status: "no_response",
+        appliedAt: day(60),
+        manualStatusAt: day(30),
+      }),
+    )
     const out = await run(mail(), classifier("acknowledgement"))
     expect(out).toMatchObject({ firstReply: false, lateReply: false })
     expect((db.apps.get(ID) as App).status).toBe("no_response")
@@ -491,8 +562,10 @@ describe("recordMail: what is stored", () => {
       "applicationId",
       "class",
       "confidence",
+      "conflict",
       "folder",
       "fromAddr",
+      "matchedBy",
       "messageId",
       "receivedAt",
       "snippet",
@@ -650,9 +723,8 @@ describe("markStale", () => {
     expect(await markStale(new Date(NOW.getTime() + 1000))).toBe(1)
   })
 
-  it("only touches packets that are still 'applied': a replied, withdrawn, final or never-applied one stays", async () => {
+  it("only touches packets that are still 'applied' or 'acknowledged': a replied, withdrawn, final or never-applied one stays", async () => {
     for (const status of [
-      "acknowledged",
       "screen",
       "interview",
       "offer",
@@ -838,5 +910,641 @@ describe("Hawk's crafted mails: no wrong automatic change", () => {
       await run(mail({ subject: r.subject, text: r.text }), realClassify)
       expect(progress.has((db.apps.get(ID) as App).status), r.id).toBe(false)
     }
+  })
+})
+
+// ---------------------------------------------------------------- fix round 1
+
+const lone =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
+const stored = (messageId = "<m1@mail.example>") =>
+  db.events.get(messageId) as Event
+
+describe("I2: text is cut without splitting a character, and one bad mail never throws", () => {
+  it.each([
+    ["299", `${"a".repeat(299)}🚀`],
+    ["298", `${"a".repeat(298)}🚀`],
+    ["300", `${"a".repeat(300)}🚀`],
+    ["a lone high surrogate", "Hello \uD800 there"],
+    ["a lone low surrogate", "Hello \uDC00 there"],
+    ["a lone one at the very end", `${"a".repeat(10)}\uD800`],
+  ])(
+    "an emoji or lone surrogate at %s in the subject, sender, body and Message-ID is stored well-formed",
+    async (_n, text) => {
+      const out = await run(
+        mail({ subject: text, from: text, text, messageId: `<${text}@x>` }),
+      )
+      expect(out.kind).toBe("stored")
+      const row = db.eventCreates[0] as Record<string, string>
+      for (const f of ["subject", "fromAddr", "snippet", "messageId"]) {
+        expect(lone.test(row[f]), f).toBe(false)
+        expect(row[f].length, f).toBeLessThanOrEqual(
+          f === "messageId" ? 512 : 300,
+        )
+      }
+    },
+  )
+
+  it("an emoji that fits is kept whole, one that straddles the cut is dropped, not broken", async () => {
+    await run(mail({ subject: `${"a".repeat(298)}🚀tail` }))
+    expect((db.eventCreates[0].subject as string).endsWith("🚀")).toBe(true)
+    db.eventCreates.length = 0
+    await run(
+      mail({ messageId: "<m2@x>", subject: `${"a".repeat(299)}🚀tail` }),
+    )
+    expect(db.eventCreates[0].subject).toBe("a".repeat(299))
+  })
+
+  it("a mail the database refuses is a coded skip, not an exception", async () => {
+    prismaMock.emailEvent.create.mockRejectedValueOnce(
+      Object.assign(new Error("unexpected end of hex escape: secret text"), {
+        name: "PrismaClientValidationError",
+      }),
+    )
+    const out = await run(mail())
+    expect(out).toEqual({ kind: "skipped", reason: "bad_mail" })
+  })
+
+  it("a database that is down is still thrown, so the sync does not skip a good mail", async () => {
+    for (const err of [
+      Object.assign(new Error("Can't reach"), { code: "P1001" }),
+      Object.assign(new Error("init"), {
+        name: "PrismaClientInitializationError",
+      }),
+      Object.assign(new Error("pool"), { code: "P2024" }),
+    ]) {
+      prismaMock.emailEvent.create.mockRejectedValueOnce(err)
+      await expect(run(mail())).rejects.toBe(err)
+    }
+  })
+
+  it("m9: more than 1,200 leading spaces do not empty a field", async () => {
+    await run(
+      mail({
+        subject: `${" ".repeat(2000)}Interview with the team`,
+        text: `${"\n".repeat(3000)}Body here`,
+      }),
+    )
+    const row = db.eventCreates[0] as Record<string, string>
+    expect(row.subject).toBe("Interview with the team")
+    expect(row.snippet).toBe("Body here")
+  })
+
+  it("m4: the Message-ID is stored as it is, with only the 512 cut, so near-identical ids stay distinct", async () => {
+    const ids = ["<coll@x>", "<coll@x>\u200b", " <coll@x>", "<coll@x> "]
+    for (const messageId of ids) {
+      expect((await run(mail({ messageId }))).kind).toBe("stored")
+    }
+    expect(db.events.size).toBe(4)
+    expect(stored("<coll@x>\u200b").messageId).toBe("<coll@x>\u200b")
+    // NUL cannot be stored by the database; nothing else is removed.
+    await run(mail({ messageId: "<n\u0000ul@x>" }))
+    expect(db.events.has("<nul@x>")).toBe(true)
+  })
+})
+
+describe("I3: what the mail did is stored with it, in the same transaction", () => {
+  it("an applied effect: alias, no conflict, effect applied, no suggestion", async () => {
+    await run(mail(), classifier("interview_invite"))
+    expect(stored()).toMatchObject({
+      matchedBy: "alias",
+      conflict: false,
+      effect: "applied",
+      suggestedStatus: null,
+      resolution: "none",
+      resolvedAt: null,
+    })
+  })
+
+  it("a suggestion: effect suggested, the status it asks for, resolution pending", async () => {
+    await run(mail(), classifier("rejection"))
+    expect(stored()).toMatchObject({
+      effect: "suggested",
+      suggestedStatus: "rejected",
+      resolution: "pending",
+    })
+  })
+
+  it("the conflict and the match method are kept", async () => {
+    await run(mail(), conflicted("interview_invite"))
+    expect(stored()).toMatchObject({
+      matchedBy: "alias",
+      conflict: true,
+      effect: "suggested",
+      suggestedStatus: "interview",
+    })
+    await run(
+      mail({ messageId: "<c@x>", to: [], subject: "Acme: next steps" }),
+      classifier("interview_invite"),
+    )
+    expect(stored("<c@x>")).toMatchObject({
+      matchedBy: "company",
+      effect: "suggested",
+    })
+    await run(
+      mail({ messageId: "<n@x>", to: [], subject: "Nothing" }),
+      classifier("interview_invite"),
+    )
+    expect(stored("<n@x>")).toMatchObject({
+      matchedBy: "none",
+      effect: "none",
+      resolution: "none",
+      suggestedStatus: null,
+    })
+  })
+
+  it("a mail that changes nothing has effect none", async () => {
+    db.apps.set(ID, app(ID, { status: "interview" }))
+    await run(mail(), classifier("acknowledgement"))
+    expect(stored()).toMatchObject({
+      effect: "none",
+      suggestedStatus: null,
+      resolution: "none",
+    })
+  })
+
+  it("a duplicate never resets what was stored or resolved", async () => {
+    await run(mail(), classifier("rejection"))
+    const id = stored().id as string
+    expect(await acceptSuggestion(id, () => NOW)).toMatchObject({
+      kind: "accepted",
+    })
+    const again = await run(mail(), classifier("rejection"))
+    expect(again.kind).toBe("duplicate")
+    expect(stored()).toMatchObject({
+      effect: "suggested",
+      resolution: "accepted",
+    })
+  })
+})
+
+describe("I3: accepting and dismissing a suggestion", () => {
+  const suggestion = async (
+    cls: string,
+    over: Record<string, unknown> = {},
+    c = classifier(cls),
+  ) => {
+    await run(mail(over), c)
+    return stored(over.messageId as string | undefined).id as string
+  }
+
+  it("accept moves the status forward, records it, and sets the first reply", async () => {
+    const id = await suggestion("rejection")
+    const clock = new Date("2026-12-16T13:00:00Z")
+    const out = await acceptSuggestion(id, () => clock)
+    expect(out).toEqual({ kind: "accepted", status: "rejected", changed: true })
+    const a = db.apps.get(ID) as App
+    expect(a.status).toBe("rejected")
+    expect(stored()).toMatchObject({
+      resolution: "accepted",
+      resolvedAt: clock,
+    })
+  })
+
+  it("accept goes through the forward-only rule against the CURRENT status", async () => {
+    const id = await suggestion("rejection")
+    db.apps.set(ID, { ...(db.apps.get(ID) as App), status: "offer" })
+    const out = await acceptSuggestion(id, () => NOW)
+    expect(out).toEqual({ kind: "not_forward" })
+    expect((db.apps.get(ID) as App).status).toBe("offer")
+    expect(stored().resolution).toBe("pending")
+    // A suggestion below the packet's status is not forward either.
+    db.apps.set(ID, app(ID))
+    const id2 = await suggestion(
+      "interview_invite",
+      { messageId: "<i@x>" },
+      classifier("interview_invite", 0.8, "llm"),
+    )
+    db.apps.set(ID, { ...(db.apps.get(ID) as App), status: "interview" })
+    expect(await acceptSuggestion(id2, () => NOW)).toEqual({
+      kind: "not_forward",
+    })
+    expect(stored("<i@x>").resolution).toBe("pending")
+  })
+
+  it("accept never sets 'applied', whatever the class", async () => {
+    for (const cls of ["acknowledgement", "other", "info_request"]) {
+      db.events.clear()
+      db.apps.set(ID, app(ID, { status: "prepared", appliedAt: day(3) }))
+      await run(mail(), classifier(cls, 0.8, "llm"))
+      const e = stored()
+      await acceptSuggestion(e.id as string, () => NOW).catch(() => {})
+      expect((db.apps.get(ID) as App).status).not.toBe("applied")
+    }
+  })
+
+  it("accept is idempotent: the second call changes nothing", async () => {
+    const id = await suggestion("rejection")
+    await acceptSuggestion(id, () => NOW)
+    const again = await acceptSuggestion(
+      id,
+      () => new Date("2027-01-01T00:00:00Z"),
+    )
+    expect(again).toEqual({
+      kind: "accepted",
+      status: "rejected",
+      changed: false,
+    })
+    expect(stored().resolvedAt).toEqual(NOW)
+  })
+
+  it("accept clears the owner's manual mark: the status moved by an accepted mail", async () => {
+    db.apps.set(ID, app(ID, { manualStatusAt: day(1) }))
+    const id = await suggestion("interview_invite")
+    expect(stored()).toMatchObject({ effect: "suggested" })
+    await acceptSuggestion(id, () => NOW)
+    expect(db.apps.get(ID)).toMatchObject({
+      status: "interview",
+      manualStatusAt: null,
+    })
+  })
+
+  it("accept after an automatic no_response judges from applied; after the owner's own no_response it is final", async () => {
+    db.apps.set(ID, app(ID, { status: "no_response", appliedAt: day(45) }))
+    const id = await suggestion("rejection")
+    expect(await acceptSuggestion(id, () => NOW)).toMatchObject({
+      kind: "accepted",
+    })
+    expect((db.apps.get(ID) as App).status).toBe("rejected")
+    db.events.clear()
+    db.apps.set(ID, app(ID, { status: "applied", appliedAt: day(45) }))
+    const id2 = await suggestion("rejection")
+    // The owner then sets no_response by hand: final, nothing moves it.
+    db.apps.set(
+      ID,
+      app(ID, {
+        status: "no_response",
+        appliedAt: day(45),
+        manualStatusAt: day(2),
+      }),
+    )
+    expect(await acceptSuggestion(id2, () => NOW)).toEqual({
+      kind: "not_forward",
+    })
+    expect(stored().resolution).toBe("pending")
+  })
+
+  it("accept sets the first reply for a reply the alias found, clamped, and not for a company match", async () => {
+    const id = await suggestion("rejection")
+    // The mail itself already set it (I4); accept keeps that date.
+    const first = (db.apps.get(ID) as App).firstReplyAt
+    await acceptSuggestion(id, () => NOW)
+    expect((db.apps.get(ID) as App).firstReplyAt).toEqual(first)
+  })
+
+  it("when another accept claims the suggestion first, this one changes nothing and does not give it back", async () => {
+    const id = await suggestion("rejection")
+    prismaMock.emailEvent.updateMany.mockImplementationOnce(async () => {
+      // The other request got there between our read and our claim.
+      Object.assign(stored(), { resolution: "accepted", resolvedAt: NOW })
+      db.apps.set(ID, { ...(db.apps.get(ID) as App), status: "rejected" })
+      return { count: 0 }
+    })
+    const out = await acceptSuggestion(id, () => NOW)
+    expect(out).toEqual({
+      kind: "accepted",
+      status: "rejected",
+      changed: false,
+    })
+    expect(stored().resolution).toBe("accepted")
+  })
+
+  it("dismiss records it, is idempotent, and a dismissed one cannot then be accepted", async () => {
+    const id = await suggestion("rejection")
+    const t1 = new Date("2026-12-16T13:00:00Z")
+    expect(await dismissSuggestion(id, () => t1)).toEqual({ kind: "dismissed" })
+    expect(stored()).toMatchObject({ resolution: "dismissed", resolvedAt: t1 })
+    expect(
+      await dismissSuggestion(id, () => new Date("2027-01-01T00:00:00Z")),
+    ).toEqual({ kind: "dismissed" })
+    expect(stored().resolvedAt).toEqual(t1)
+    expect(await acceptSuggestion(id, () => NOW)).toEqual({
+      kind: "already_resolved",
+      resolution: "dismissed",
+    })
+    expect((db.apps.get(ID) as App).status).toBe("applied")
+  })
+
+  it("an accepted suggestion cannot be dismissed", async () => {
+    const id = await suggestion("rejection")
+    await acceptSuggestion(id, () => NOW)
+    expect(await dismissSuggestion(id, () => NOW)).toEqual({
+      kind: "already_resolved",
+      resolution: "accepted",
+    })
+  })
+
+  it("an unknown event, and an event that is not a suggestion, are coded", async () => {
+    expect(await acceptSuggestion("nope", () => NOW)).toEqual({
+      kind: "not_found",
+    })
+    expect(await dismissSuggestion("nope", () => NOW)).toEqual({
+      kind: "not_found",
+    })
+    await run(mail(), classifier("interview_invite"))
+    const applied = stored().id as string
+    expect(await acceptSuggestion(applied, () => NOW)).toEqual({
+      kind: "no_suggestion",
+    })
+    expect(await dismissSuggestion(applied, () => NOW)).toEqual({
+      kind: "no_suggestion",
+    })
+  })
+
+  it("two accepts at once: one changes the status, the other finds it accepted", async () => {
+    const id = await suggestion("rejection")
+    const out = await Promise.all([
+      acceptSuggestion(id, () => NOW),
+      acceptSuggestion(id, () => NOW),
+    ])
+    expect(out.map((o) => o.kind)).toEqual(["accepted", "accepted"])
+    expect(out.filter((o) => o.kind === "accepted" && o.changed).length).toBe(1)
+  })
+})
+
+describe("I4: a reply is a reply, and no_response from the clock is not the owner's word", () => {
+  it("any alias-matched reply class sets the first reply, whatever read it: rejection, offer, the model", async () => {
+    for (const [c, label] of [
+      [classifier("rejection"), "rule rejection"],
+      [classifier("offer"), "rule offer"],
+      [classifier("interview_invite", 0.8, "llm"), "model invite"],
+      [classifier("info_request", 0.8, "llm"), "model info request"],
+    ] as const) {
+      db.apps.set(ID, app(ID))
+      db.events.clear()
+      const out = await run(mail(), c)
+      expect(out, label).toMatchObject({ firstReply: true })
+      expect((db.apps.get(ID) as App).firstReplyAt, label).not.toBeNull()
+    }
+  })
+
+  it("an acknowledgement, other, and a company-name match are not replies", async () => {
+    for (const [m, c] of [
+      [mail(), classifier("acknowledgement")],
+      [mail(), classifier("other", 0, "none")],
+      [
+        mail({ to: [], subject: "Acme: interview" }),
+        classifier("interview_invite"),
+      ],
+    ] as const) {
+      db.apps.set(ID, app(ID))
+      db.events.clear()
+      const out = await run(m, c)
+      expect(out).toMatchObject({ firstReply: false })
+    }
+  })
+
+  it("a mail after an AUTOMATIC no_response is judged as from applied: a rejection is suggested, an invitation applies", async () => {
+    db.apps.set(ID, app(ID, { status: "no_response", appliedAt: day(45) }))
+    const rej = await run(mail(), classifier("rejection"))
+    expect(rej).toMatchObject({
+      applied: null,
+      suggested: "rejected",
+      lateReply: true,
+      firstReply: true,
+    })
+    expect((db.apps.get(ID) as App).status).toBe("no_response")
+    const inv = await run(
+      mail({ messageId: "<i@x>" }),
+      classifier("interview_invite"),
+    )
+    expect(inv).toMatchObject({ applied: "interview", lateReply: true })
+    expect((db.apps.get(ID) as App).status).toBe("interview")
+  })
+
+  it("a model-read invitation after no_response is a suggestion and a late reply", async () => {
+    db.apps.set(ID, app(ID, { status: "no_response", appliedAt: day(45) }))
+    const out = await run(mail(), classifier("interview_invite", 0.8, "llm"))
+    expect(out).toMatchObject({
+      applied: null,
+      suggested: "interview",
+      lateReply: true,
+    })
+  })
+
+  it("a no_response the owner set by hand stays final: the reply is recorded, nothing is applied or suggested", async () => {
+    db.apps.set(
+      ID,
+      app(ID, {
+        status: "no_response",
+        appliedAt: day(45),
+        manualStatusAt: day(1),
+      }),
+    )
+    const out = await run(mail(), classifier("interview_invite"))
+    expect(out).toMatchObject({
+      applied: null,
+      suggested: null,
+      lateReply: true,
+      firstReply: true,
+    })
+    expect((db.apps.get(ID) as App).status).toBe("no_response")
+  })
+
+  it("markStale skips a packet with a pending suggestion, and one with an alias-matched reply event", async () => {
+    db.apps.set("pend", app("pend", { appliedAt: day(60) }))
+    db.apps.set("reply", app("reply", { appliedAt: day(60) }))
+    db.apps.set("dismissed", app("dismissed", { appliedAt: day(60) }))
+    db.apps.set("ack", app("ack", { appliedAt: day(60) }))
+    const ev = (
+      n: string,
+      applicationId: string,
+      over: Record<string, unknown>,
+    ) =>
+      db.events.set(n, {
+        id: n,
+        messageId: n,
+        applicationId,
+        matchedBy: "alias",
+        class: "other",
+        effect: "none",
+        resolution: "none",
+        ...over,
+      } as Event)
+    ev("e1", "pend", {
+      class: "other",
+      effect: "suggested",
+      resolution: "pending",
+    })
+    ev("e2", "reply", { class: "rejection", effect: "none" })
+    ev("e3", "dismissed", {
+      class: "acknowledgement",
+      effect: "suggested",
+      resolution: "dismissed",
+    })
+    ev("e4", "ack", { class: "acknowledgement" })
+    db.apps.delete(ID)
+    const changed = await markStale(NOW)
+    expect(changed).toBe(2)
+    expect((db.apps.get("pend") as App).status).toBe("applied")
+    expect((db.apps.get("reply") as App).status).toBe("applied")
+    expect((db.apps.get("dismissed") as App).status).toBe("no_response")
+    expect((db.apps.get("ack") as App).status).toBe("no_response")
+  })
+
+  it("a company-matched reply event does not block markStale (anyone can name a company)", async () => {
+    db.apps.set("c", app("c", { appliedAt: day(60) }))
+    db.events.set("e", {
+      id: "e",
+      messageId: "e",
+      applicationId: "c",
+      matchedBy: "company",
+      class: "rejection",
+      effect: "none",
+      resolution: "none",
+    } as Event)
+    db.apps.delete(ID)
+    expect(await markStale(NOW)).toBe(1)
+  })
+})
+
+describe("I5: the first reply date is the server's, kept between the applied date and now", () => {
+  const firstReplyFor = async (receivedAt: Date) => {
+    db.apps.set(ID, app(ID, { appliedAt: day(5) }))
+    db.events.clear()
+    await run(mail({ receivedAt }), classifier("interview_invite"))
+    return (db.apps.get(ID) as App).firstReplyAt as Date
+  }
+
+  it("a date before the applied date becomes the applied date (H25)", async () => {
+    expect(await firstReplyFor(day(400))).toEqual(day(5))
+  })
+
+  it("a date in the future becomes now, by the injected clock (H26)", async () => {
+    expect(await firstReplyFor(new Date("2031-01-01T00:00:00Z"))).toEqual(NOW)
+  })
+
+  it("a date in between is kept as it is", async () => {
+    expect(await firstReplyFor(day(2))).toEqual(day(2))
+  })
+
+  it("the stored receivedAt is the one given (the sync passes INTERNALDATE)", async () => {
+    await run(mail({ receivedAt: day(400) }), classifier("interview_invite"))
+    expect(db.eventCreates[0].receivedAt).toEqual(day(400))
+  })
+})
+
+describe("m1: a lost race is judged again against the new status", () => {
+  it("twenty times: a screen and an interview at the same moment always end at interview", async () => {
+    for (let i = 0; i < 20; i++) {
+      db.apps.set(ID, app(ID))
+      db.events.clear()
+      const a = run(
+        mail({ messageId: `<s${i}@x>` }),
+        classifier("recruiter_screen"),
+      )
+      const b = run(
+        mail({ messageId: `<i${i}@x>` }),
+        classifier("interview_invite"),
+      )
+      await Promise.all(i % 2 === 0 ? [a, b] : [b, a])
+      expect((db.apps.get(ID) as App).status, `trial ${i}`).toBe("interview")
+    }
+  })
+
+  it("when the guarded update loses, the mail is planned again from the new status", async () => {
+    prismaMock.application.updateMany.mockImplementationOnce(async () => {
+      db.apps.set(ID, { ...(db.apps.get(ID) as App), status: "screen" })
+      return { count: 0 }
+    })
+    const out = await run(mail(), classifier("interview_invite"))
+    expect(out).toMatchObject({ applied: "interview" })
+    expect((db.apps.get(ID) as App).status).toBe("interview")
+  })
+
+  it("after three losses it is stored as a suggestion and nothing is applied", async () => {
+    for (let n = 0; n < 3; n++) {
+      prismaMock.application.updateMany.mockImplementationOnce(async () => ({
+        count: 0,
+      }))
+    }
+    const out = await run(mail(), classifier("interview_invite"))
+    expect(out).toMatchObject({ applied: null, suggested: "interview" })
+    expect(stored()).toMatchObject({
+      effect: "suggested",
+      suggestedStatus: "interview",
+      resolution: "pending",
+    })
+    expect((db.apps.get(ID) as App).status).toBe("applied")
+  })
+})
+
+describe("m2: after the owner set the status by hand, mail only suggests", () => {
+  it("L5: the owner corrects a spoofed move, a replay with a new Message-ID does not move it again", async () => {
+    db.apps.set(ID, app(ID, { status: "applied", manualStatusAt: day(1) }))
+    const out = await run(
+      mail({ messageId: "<replay@x>" }),
+      classifier("interview_invite"),
+    )
+    expect(out).toMatchObject({ applied: null, suggested: "interview" })
+    expect((db.apps.get(ID) as App).status).toBe("applied")
+  })
+
+  it("L6: a rejected the owner set by hand is not reopened by a clean invitation", async () => {
+    db.apps.set(ID, app(ID, { status: "rejected", manualStatusAt: day(1) }))
+    const out = await run(mail(), classifier("interview_invite"))
+    expect(out).toMatchObject({ applied: null, suggested: "interview" })
+    expect((db.apps.get(ID) as App).status).toBe("rejected")
+  })
+
+  it("the reply is still recorded", async () => {
+    db.apps.set(ID, app(ID, { manualStatusAt: day(1) }))
+    const out = await run(mail(), classifier("interview_invite"))
+    expect(out).toMatchObject({ firstReply: true })
+  })
+})
+
+describe("m8 and m2: markStale also covers acknowledged, and its no_response is not the owner's", () => {
+  it("an acknowledged packet with no reply goes stale; one with a reply does not", async () => {
+    db.apps.delete(ID)
+    db.apps.set("a1", app("a1", { status: "acknowledged", appliedAt: day(45) }))
+    db.apps.set(
+      "a2",
+      app("a2", {
+        status: "acknowledged",
+        appliedAt: day(45),
+        firstReplyAt: day(40),
+      }),
+    )
+    expect(await markStale(NOW)).toBe(1)
+    expect((db.apps.get("a1") as App).status).toBe("no_response")
+    expect((db.apps.get("a2") as App).status).toBe("acknowledged")
+  })
+
+  it("clears the manual mark: the no_response it sets is automatic", async () => {
+    db.apps.delete(ID)
+    db.apps.set("m", app("m", { appliedAt: day(45), manualStatusAt: day(40) }))
+    await markStale(NOW)
+    expect(db.apps.get("m")).toMatchObject({
+      status: "no_response",
+      manualStatusAt: null,
+    })
+  })
+})
+
+describe("m10: the alias is looked up directly", () => {
+  it("an alias match loads no list of packets", async () => {
+    await run(mail(), classifier("interview_invite"))
+    expect(prismaMock.application.findMany).not.toHaveBeenCalled()
+  })
+
+  it("the company fallback loads only applied packets, with no arbitrary limit", async () => {
+    await run(
+      mail({ to: [], subject: "Acme: next steps" }),
+      classifier("interview_invite"),
+    )
+    expect(prismaMock.application.findMany).toHaveBeenCalledTimes(1)
+    const arg = prismaMock.application.findMany.mock.calls[0][0] as Record<
+      string,
+      unknown
+    >
+    expect(arg.where).toEqual({ appliedAt: { not: null } })
+    expect(arg.take).toBeUndefined()
+  })
+
+  it("an alias for a packet beyond any list size still matches", async () => {
+    for (let i = 0; i < 6000; i++) db.apps.set(`other${i}`, app(`other${i}`))
+    const out = await run(mail(), classifier("interview_invite"))
+    expect(out).toMatchObject({ applicationId: ID, how: "alias" })
   })
 })

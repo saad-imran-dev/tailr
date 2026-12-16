@@ -1,13 +1,20 @@
 import { isPreparing } from "../apply/status"
 import { prisma } from "../prisma"
+import { applicationIdFromAddresses } from "./alias"
 import { type MailClass, classifyMail } from "./classify"
 import { matchApplication } from "./match"
-import { isAutomatic, isReply, planStatusChange } from "./status"
+import {
+  effectiveStatus,
+  isReply,
+  nextStatus,
+  planStatusChange,
+} from "./status"
 
-// What one mail does: it is stored as an event, and, when the evidence is good,
-// it moves the packet it belongs to. Everything in a mail comes from outside, so
-// the stored fields are short plain text and the body is never kept. This file
-// reads no mailbox and uses no network: it is given one parsed message.
+// What one mail does: it is stored as an event with what it did (applied a
+// status, or only suggested one), and, when the evidence is good, it moves the
+// packet it belongs to. Everything in a mail comes from outside, so the stored
+// fields are short plain text and the body is never kept. This file reads no
+// mailbox and uses no network: it is given one parsed message.
 
 export const SNIPPET_CHARS = 300
 export const MAX_FIELD_CHARS = 300
@@ -15,13 +22,17 @@ const MAX_FOLDER_CHARS = 200
 const MAX_MESSAGE_ID_CHARS = 512
 // Only the start of a body is looked at; the snippet is 300 characters of it.
 const MAX_BODY_SCAN_CHARS = 20_000
-const MAX_PACKETS = 5000
 const DAY_MS = 86_400_000
 const RULE_CONFIDENCE = 0.9
+// A lost race is judged again against the new status, this many times.
+const MAX_REPLANS = 3
 
 export type IncomingMail = {
   messageId: string
   folder: string
+  // The server's arrival time (IMAP INTERNALDATE), not the Date header: the
+  // sender controls the header. The first reply date is kept between the
+  // applied date and now whatever this says.
   receivedAt: Date
   from: string
   to: string[]
@@ -29,19 +40,43 @@ export type IncomingMail = {
   text: string
 }
 
+// A string that is well formed UTF-16: a half of a surrogate pair (an emoji cut
+// at a limit, or a broken input) would make the database refuse the whole mail.
+const LONE_SURROGATE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g
+function wellFormed(text: string): string {
+  const last = text.charCodeAt(text.length - 1)
+  // A cut through a pair leaves its first half at the end: drop it.
+  const whole = last >= 0xd800 && last <= 0xdbff ? text.slice(0, -1) : text
+  return whole.replace(LONE_SURROGATE, "�")
+}
+
 // Plain text: control and format characters (a NUL cannot be stored, a bidi mark
 // can disguise a name) become nothing, runs of white space one space, and the
-// text is cut. Markup stays what it is, characters: the page shows it as text.
+// text is cut (never through a character). Markup stays what it is, characters:
+// the page shows it as text. Leading white space is skipped first, so it cannot
+// use up the bounded part that is read.
 function clean(value: unknown, max: number, scan = max * 4): string {
   if (typeof value !== "string") return ""
-  // Only the start is read: a long run of white space in front still leaves the
-  // characters the field is allowed to keep.
-  return value
-    .slice(0, scan)
-    .replace(/[\s\p{Cc}]+/gu, " ")
-    .replace(/\p{Cf}/gu, "")
-    .trim()
-    .slice(0, max)
+  const start = value.search(/[^\s\p{Cc}\p{Cf}]/u)
+  if (start === -1) return ""
+  return wellFormed(
+    value
+      .slice(start, start + scan)
+      .replace(/[\s\p{Cc}]+/gu, " ")
+      .replace(/\p{Cf}/gu, "")
+      .trim()
+      .slice(0, max),
+  )
+}
+
+// The Message-ID is the key of idempotence, so it is kept as it came: only the
+// cut, a NUL (the database cannot hold one) and broken surrogates are touched.
+function messageIdOf(value: unknown): string {
+  if (typeof value !== "string") return ""
+  const raw = value.replaceAll("\u0000", "")
+  if (raw.trim() === "") return ""
+  return wellFormed(raw.slice(0, MAX_MESSAGE_ID_CHARS))
 }
 
 // The first 300 characters of the text, white space collapsed.
@@ -59,7 +94,7 @@ export function sourceFromConfidence(
 }
 
 export type RecordResult =
-  | { kind: "skipped"; reason: "no_message_id" }
+  | { kind: "skipped"; reason: "no_message_id" | "bad_mail" }
   | { kind: "duplicate"; eventId: string }
   | {
       kind: "stored"
@@ -81,6 +116,19 @@ export type RecordResult =
 const isUniqueViolation = (err: unknown) =>
   (err as { code?: string } | null)?.code === "P2002"
 
+// A database that cannot be reached is not a bad mail: it is thrown, so the sync
+// stops and tries the same message again next time.
+function isUnavailable(err: unknown): boolean {
+  const e = err as { name?: string; code?: string } | null
+  return (
+    e?.name === "PrismaClientInitializationError" ||
+    e?.name === "PrismaClientRustPanicError" ||
+    /^P1\d{3}$/.test(e?.code ?? "") ||
+    e?.code === "P2024" ||
+    e?.code === "P2028"
+  )
+}
+
 type Deps = {
   classify?: typeof classifyMail
   now?: () => Date
@@ -88,17 +136,36 @@ type Deps = {
   mailbox: string
 }
 
+// The first reply is kept between the day the owner applied and now: the date
+// of a mail is not to be trusted to be in that range.
+function clampReply(receivedAt: Date, appliedAt: Date, now: Date): Date {
+  const t = Math.min(
+    Math.max(receivedAt.getTime(), appliedAt.getTime()),
+    now.getTime(),
+  )
+  return new Date(t)
+}
+
 // Stores one mail and applies what the rules allow. The same Message-ID is never
 // processed twice: it is checked first (no classifying, no model call), and the
 // event is created first inside the transaction that changes the packet, so a
 // second request that gets past the check fails on the unique id and changes
-// nothing.
+// nothing. A mail the database refuses is a coded "skipped", never a throw.
 export async function recordMail(
   mail: IncomingMail,
   deps: Deps,
 ): Promise<RecordResult> {
+  try {
+    return await record(mail, deps)
+  } catch (err) {
+    if (isUnavailable(err)) throw err
+    return { kind: "skipped", reason: "bad_mail" }
+  }
+}
+
+async function record(mail: IncomingMail, deps: Deps): Promise<RecordResult> {
   const now = deps.now ?? (() => new Date())
-  const messageId = clean(mail.messageId, MAX_MESSAGE_ID_CHARS)
+  const messageId = messageIdOf(mail.messageId)
   if (!messageId) return { kind: "skipped", reason: "no_message_id" }
 
   const existing = await prisma.emailEvent.findUnique({ where: { messageId } })
@@ -127,29 +194,40 @@ export async function recordMail(
   const conflict = classification.conflict === true
   const suggestOnly = classification.suggestOnly === true
 
-  // Packets that are done (not still being prepared). The alias finds any of
-  // them; a company name only counts for one that was applied to.
-  // (Filtered here: "not has" on the warnings array matches nothing in Postgres.)
-  const packets = (
-    await prisma.application.findMany({
-      select: {
-        id: true,
-        warnings: true,
-        appliedAt: true,
-        job: { select: { company: true } },
-      },
-      take: MAX_PACKETS,
+  // The alias names the packet (looked up by its id, whatever the number of
+  // packets); only without it are companies loaded, for the name fallback.
+  const aliasId = applicationIdFromAddresses(
+    Array.isArray(mail.to) ? mail.to : [],
+    deps.mailbox,
+  )
+  let applicationId: string | null = null
+  let how: "alias" | "company" | "none" = "none"
+  if (aliasId) {
+    const packet = await prisma.application.findUnique({
+      where: { id: aliasId },
+      select: { id: true, warnings: true },
     })
-  ).filter((p) => !isPreparing(p))
-  const all = packets.map((p) => ({ id: p.id, company: p.job.company }))
-  const input = { from, subject, addrs: Array.isArray(mail.to) ? mail.to : [] }
-  let match = matchApplication(input, all, deps.mailbox)
-  if (match.how !== "alias") {
-    match = matchApplication(
-      input,
-      all.filter((a) => packets.find((p) => p.id === a.id)?.appliedAt),
+    if (packet && !isPreparing(packet)) {
+      applicationId = packet.id
+      how = "alias"
+    }
+  }
+  if (how === "none") {
+    const applied = await prisma.application.findMany({
+      where: { appliedAt: { not: null } },
+      select: { id: true, warnings: true, job: { select: { company: true } } },
+    })
+    const byName = matchApplication(
+      { from, subject, addrs: [] },
+      applied
+        .filter((p) => !isPreparing(p))
+        .map((p) => ({ id: p.id, company: p.job.company })),
       deps.mailbox,
     )
+    if (byName.applicationId) {
+      applicationId = byName.applicationId
+      how = "company"
+    }
   }
 
   try {
@@ -157,7 +235,7 @@ export async function recordMail(
       const event = await tx.emailEvent.create({
         data: {
           messageId,
-          applicationId: match.applicationId,
+          applicationId,
           folder: clean(mail.folder, MAX_FOLDER_CHARS),
           receivedAt,
           fromAddr: from,
@@ -165,13 +243,15 @@ export async function recordMail(
           snippet,
           class: cls,
           confidence,
+          matchedBy: how,
+          conflict,
         },
       })
       const base = {
         kind: "stored" as const,
         eventId: event.id,
-        applicationId: match.applicationId,
-        how: match.how,
+        applicationId,
+        how,
         class: cls,
         confidence,
         source,
@@ -180,60 +260,104 @@ export async function recordMail(
         firstReply: false,
         lateReply: false,
       }
-      if (!match.applicationId) return base
+      if (!applicationId) return base
 
-      // What the packet is NOW, not what it was when the mail was read.
-      const current = await tx.application.findUnique({
-        where: { id: match.applicationId },
-        select: { status: true, appliedAt: true, firstReplyAt: true },
-      })
-      if (!current) return base
-
-      const plan = planStatusChange({
-        current: current.status,
-        cls,
-        how: match.how,
-        source,
-        applied: current.appliedAt !== null,
-        conflict,
-        suggestOnly,
-      })
+      // What the packet is NOW, not what it was when the mail was read. If the
+      // guarded write loses a race, the mail is judged again against the new
+      // status (a screen and an interview at the same moment end at interview).
       let applied: string | null = null
-      if (plan.apply) {
+      let suggested: string | null = null
+      let current: {
+        status: string
+        appliedAt: Date | null
+        firstReplyAt: Date | null
+        manualStatusAt: Date | null
+      } | null = null
+      for (let attempt = 0; attempt < MAX_REPLANS; attempt++) {
+        const row = await tx.application.findUnique({
+          where: { id: applicationId },
+          select: {
+            status: true,
+            appliedAt: true,
+            firstReplyAt: true,
+            manualStatusAt: true,
+          },
+        })
+        // A copy: it describes the packet as it was when the mail was judged.
+        current = row ? { ...row } : null
+        if (!current) break
+        const plan = planStatusChange({
+          current: effectiveStatus(
+            current.status,
+            current.manualStatusAt !== null,
+          ),
+          cls,
+          how,
+          source,
+          applied: current.appliedAt !== null,
+          conflict,
+          suggestOnly,
+          manual: current.manualStatusAt !== null,
+        })
+        if (!plan.apply) {
+          suggested = plan.suggest
+          break
+        }
         const { count } = await tx.application.updateMany({
-          where: { id: match.applicationId, status: current.status },
+          where: { id: applicationId, status: current.status },
           data: { status: plan.apply },
         })
-        if (count === 1) applied = plan.apply
+        if (count === 1) {
+          applied = plan.apply
+          break
+        }
+        // Lost: judged again. After the last try it stays a suggestion.
+        suggested = plan.apply
       }
+      if (applied) suggested = null
 
-      // A reply counts as the first reply under the same evidence as an
-      // automatic status change: the alias, a rule, one of the automatic classes,
-      // no rejection phrase next to it, and a packet that was applied to (a
-      // final status does not matter).
-      const trusted =
-        match.how === "alias" &&
-        source === "rules" &&
-        isAutomatic(cls) &&
-        !conflict &&
-        !suggestOnly &&
+      // A reply by the alias is a reply, whatever read it and whatever it says
+      // (a rejection too): only the status waits for the owner. A spoofed one
+      // can only set a date, kept between the applied date and now.
+      const reply =
+        how === "alias" &&
         isReply(cls) &&
+        current !== null &&
         current.appliedAt !== null
       let firstReply = false
-      if (trusted && current.firstReplyAt === null) {
+      if (
+        reply &&
+        current &&
+        current.appliedAt &&
+        current.firstReplyAt === null
+      ) {
         const { count } = await tx.application.updateMany({
-          where: { id: match.applicationId, firstReplyAt: null },
-          data: { firstReplyAt: receivedAt },
+          where: { id: applicationId, firstReplyAt: null },
+          data: {
+            firstReplyAt: clampReply(receivedAt, current.appliedAt, now()),
+          },
         })
         firstReply = count === 1
       }
 
+      if (applied || suggested) {
+        await tx.emailEvent.update({
+          where: { id: event.id },
+          data: applied
+            ? { effect: "applied" }
+            : {
+                effect: "suggested",
+                suggestedStatus: suggested,
+                resolution: "pending",
+              },
+        })
+      }
       return {
         ...base,
         applied,
-        suggested: applied ? null : (plan.apply ?? plan.suggest),
+        suggested,
         firstReply,
-        lateReply: trusted && current.status === "no_response",
+        lateReply: reply && current?.status === "no_response",
       }
     })
   } catch (err) {
@@ -246,18 +370,144 @@ export async function recordMail(
   }
 }
 
-// An application that is still only "applied" after this many days, with no
-// reply at all, is taken as unanswered. Counted from the applied date, with the
-// clock given. Returns how many were changed.
+export type ResolveResult =
+  | { kind: "not_found" }
+  | { kind: "no_suggestion" }
+  | { kind: "accepted"; status: string; changed: boolean }
+  | { kind: "dismissed" }
+  | { kind: "already_resolved"; resolution: string }
+  | { kind: "not_forward" }
+  | { kind: "busy" }
+
+// The owner accepts a suggestion. It goes through nextStatus against the status
+// the packet has NOW (forward only, never "applied"); if the target is not above
+// it the suggestion stays pending and the answer is "not_forward". Accepting the
+// same one again changes nothing.
+export async function acceptSuggestion(
+  eventId: string,
+  clock: () => Date = () => new Date(),
+): Promise<ResolveResult> {
+  return prisma.$transaction(async (tx) => {
+    for (let attempt = 0; attempt < MAX_REPLANS; attempt++) {
+      const event = await tx.emailEvent.findUnique({ where: { id: eventId } })
+      if (!event) return { kind: "not_found" } as const
+      const app = event.applicationId
+        ? await tx.application.findUnique({
+            where: { id: event.applicationId },
+            select: {
+              status: true,
+              appliedAt: true,
+              firstReplyAt: true,
+              manualStatusAt: true,
+            },
+          })
+        : null
+      if (event.resolution === "accepted") {
+        return {
+          kind: "accepted",
+          status: app?.status ?? "",
+          changed: false,
+        } as const
+      }
+      if (event.resolution === "dismissed") {
+        return { kind: "already_resolved", resolution: "dismissed" } as const
+      }
+      if (
+        event.effect !== "suggested" ||
+        event.resolution !== "pending" ||
+        !app
+      ) {
+        return { kind: "no_suggestion" } as const
+      }
+      const effective = effectiveStatus(app.status, app.manualStatusAt !== null)
+      const target = nextStatus(effective, event.class as MailClass)
+      if (target === effective) return { kind: "not_forward" } as const
+
+      // Claim the suggestion first: of two accepts at once only one gets it, and
+      // the other finds it accepted on its next look.
+      const claim = await tx.emailEvent.updateMany({
+        where: { id: eventId, resolution: "pending" },
+        data: { resolution: "accepted", resolvedAt: clock() },
+      })
+      if (claim.count === 0) continue
+      const { count } = await tx.application.updateMany({
+        where: { id: event.applicationId as string, status: app.status },
+        // Moved by an accepted mail: no longer the owner's own setting.
+        data: { status: target, manualStatusAt: null },
+      })
+      if (count === 0) {
+        // The packet moved meanwhile: give the suggestion back and look again.
+        await tx.emailEvent.updateMany({
+          where: { id: eventId },
+          data: { resolution: "pending", resolvedAt: null },
+        })
+        continue
+      }
+
+      if (
+        event.matchedBy === "alias" &&
+        isReply(event.class as MailClass) &&
+        app.appliedAt !== null &&
+        app.firstReplyAt === null
+      ) {
+        await tx.application.updateMany({
+          where: { id: event.applicationId as string, firstReplyAt: null },
+          data: {
+            firstReplyAt: clampReply(event.receivedAt, app.appliedAt, clock()),
+          },
+        })
+      }
+      return { kind: "accepted", status: target, changed: true } as const
+    }
+    return { kind: "busy" } as const
+  })
+}
+
+// The owner turns a suggestion down. Doing it again changes nothing.
+export async function dismissSuggestion(
+  eventId: string,
+  clock: () => Date = () => new Date(),
+): Promise<ResolveResult> {
+  const event = await prisma.emailEvent.findUnique({ where: { id: eventId } })
+  if (!event) return { kind: "not_found" }
+  if (event.resolution === "dismissed") return { kind: "dismissed" }
+  if (event.resolution === "accepted") {
+    return { kind: "already_resolved", resolution: "accepted" }
+  }
+  if (event.effect !== "suggested") return { kind: "no_suggestion" }
+  await prisma.emailEvent.updateMany({
+    where: { id: eventId, resolution: "pending" },
+    data: { resolution: "dismissed", resolvedAt: clock() },
+  })
+  return { kind: "dismissed" }
+}
+
+// An application that is still only "applied" or "acknowledged" after this many
+// days with no reply at all is taken as unanswered. Counted from the applied
+// date, with the clock given. A packet with a suggestion waiting, or with a mail
+// from the alias that is a reply (even a rejection nobody confirmed yet), is a
+// live conversation and is left alone. The no_response it sets is not the
+// owner's choice, so the manual mark is cleared. Returns how many were changed.
 export async function markStale(now: Date, days = 30): Promise<number> {
   const cutoff = new Date(now.getTime() - days * DAY_MS)
   const { count } = await prisma.application.updateMany({
     where: {
-      status: "applied",
+      status: { in: ["applied", "acknowledged"] },
       appliedAt: { lt: cutoff },
       firstReplyAt: null,
+      events: {
+        none: {
+          OR: [
+            { effect: "suggested", resolution: "pending" },
+            {
+              matchedBy: "alias",
+              class: { notIn: ["acknowledgement", "other"] },
+            },
+          ],
+        },
+      },
     },
-    data: { status: "no_response" },
+    data: { status: "no_response", manualStatusAt: null },
   })
   return count
 }

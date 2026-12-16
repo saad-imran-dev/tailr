@@ -46,7 +46,8 @@ export async function POST(req: Request) {
       id: { in: parsed.data.ids },
       NOT: { warnings: { has: PREPARING_MARKER } },
     },
-    data: { status: parsed.data.status },
+    // The owner's own change: mail only suggests after it.
+    data: { status: parsed.data.status, manualStatusAt: new Date() },
   })
   return NextResponse.json({ updated: count })
 }

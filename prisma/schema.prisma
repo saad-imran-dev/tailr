@@ -202,9 +202,12 @@ model Application {
   coverLetterText String       @default("") @db.Text
   answers         Json         @default("[]")
   pdfPath         String?
-  warnings        String[]
+  warnings        String[]     @default([])
   appliedAt       DateTime?
   firstReplyAt    DateTime?
+  // When the owner last set the status by hand (the packet page, bulk status).
+  // After that, mail only suggests until a mail-based change is accepted.
+  manualStatusAt  DateTime?
   createdAt       DateTime     @default(now())
   events          EmailEvent[]
 }
@@ -221,6 +224,17 @@ model EmailEvent {
   snippet       String       @db.Text
   class         String
   confidence    Float
+  // How the mail found its packet: alias | company | none.
+  matchedBy     String       @default("none")
+  // A rejection phrase was in the same mail as the class.
+  conflict      Boolean      @default(false)
+  // What the mail asked for, in the status vocabulary, when it was not applied.
+  suggestedStatus String?
+  // What the mail did to the packet: applied | suggested | none.
+  effect        String       @default("none")
+  // For a suggestion: pending | accepted | dismissed; none otherwise.
+  resolution    String       @default("none")
+  resolvedAt    DateTime?
   createdAt     DateTime     @default(now())
 }
 

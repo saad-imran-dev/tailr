@@ -4,6 +4,8 @@ import { MAIL_CLASSES } from "../classify"
 import {
   AUTOMATIC_CLASSES,
   STATUS_RANK,
+  countsAsHappened,
+  effectiveStatus,
   isAutomatic,
   isReply,
   nextStatus,
@@ -367,5 +369,110 @@ describe("planStatusChange: a class found only by suggest-only phrases is a sugg
       apply: "interview",
       suggest: null,
     })
+  })
+})
+
+describe("planStatusChange: after the owner changed the status by hand, mail only suggests", () => {
+  const plan = (
+    current: string,
+    cls: Parameters<typeof nextStatus>[1],
+    manual?: boolean,
+  ) =>
+    planStatusChange({
+      current,
+      cls,
+      how: "alias",
+      source: "rules",
+      applied: true,
+      manual,
+    })
+
+  it("never applies, and still names the status", () => {
+    expect(plan("applied", "interview_invite", true)).toEqual({
+      apply: null,
+      suggest: "interview",
+    })
+    expect(plan("rejected", "interview_invite", true)).toEqual({
+      apply: null,
+      suggest: "interview",
+    })
+    expect(plan("applied", "acknowledgement", true)).toEqual({
+      apply: null,
+      suggest: "acknowledged",
+    })
+  })
+
+  it("a packet the owner did not touch is unchanged", () => {
+    expect(plan("applied", "interview_invite", false)).toEqual({
+      apply: "interview",
+      suggest: null,
+    })
+    expect(plan("applied", "interview_invite")).toEqual({
+      apply: "interview",
+      suggest: null,
+    })
+  })
+})
+
+describe("effectiveStatus: a no_response that markStale set is judged as applied", () => {
+  it("automatic no_response reads as applied; the owner's own stays", () => {
+    expect(effectiveStatus("no_response", false)).toBe("applied")
+    expect(effectiveStatus("no_response", true)).toBe("no_response")
+  })
+
+  it("every other status is itself", () => {
+    for (const s of Object.keys(STATUS_RANK).concat(["withdrawn"])) {
+      expect(effectiveStatus(s, false), s).toBe(s)
+      expect(effectiveStatus(s, true), s).toBe(s)
+    }
+  })
+
+  it("lets a mail after an automatic no_response be planned as from applied", () => {
+    const plan = (cls: Parameters<typeof nextStatus>[1]) =>
+      planStatusChange({
+        current: effectiveStatus("no_response", false),
+        cls,
+        how: "alias",
+        source: "rules",
+        applied: true,
+      })
+    expect(plan("interview_invite")).toEqual({
+      apply: "interview",
+      suggest: null,
+    })
+    expect(plan("rejection")).toEqual({ apply: null, suggest: "rejected" })
+    expect(plan("offer")).toEqual({ apply: null, suggest: "offer" })
+  })
+})
+
+describe("countsAsHappened: what the insights may count", () => {
+  it("an applied effect, or an accepted suggestion", () => {
+    expect(countsAsHappened({ effect: "applied", resolution: "none" })).toBe(
+      true,
+    )
+    expect(
+      countsAsHappened({ effect: "suggested", resolution: "accepted" }),
+    ).toBe(true)
+  })
+
+  it("not a pending or dismissed suggestion, not a mail that did nothing", () => {
+    expect(
+      countsAsHappened({ effect: "suggested", resolution: "pending" }),
+    ).toBe(false)
+    expect(
+      countsAsHappened({ effect: "suggested", resolution: "dismissed" }),
+    ).toBe(false)
+    expect(countsAsHappened({ effect: "none", resolution: "none" })).toBe(false)
+    expect(countsAsHappened({ effect: "none", resolution: "pending" })).toBe(
+      false,
+    )
+    expect(countsAsHappened({})).toBe(false)
+  })
+
+  it("never counts an unknown value", () => {
+    expect(
+      countsAsHappened({ effect: "APPLIED", resolution: "Accepted" }),
+    ).toBe(false)
+    expect(countsAsHappened({ effect: null, resolution: null })).toBe(false)
   })
 })

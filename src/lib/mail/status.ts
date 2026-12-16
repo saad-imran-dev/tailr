@@ -81,6 +81,8 @@ export function planStatusChange(input: {
   conflict?: boolean
   // The class came from suggest-only phrases: never by itself.
   suggestOnly?: boolean
+  // The owner set the status by hand since: never by itself.
+  manual?: boolean
 }): StatusPlan {
   const none: StatusPlan = { apply: null, suggest: null }
   if (!input.applied) return none
@@ -91,7 +93,8 @@ export function planStatusChange(input: {
     input.source === "rules" &&
     isAutomatic(input.cls) &&
     !input.conflict &&
-    !input.suggestOnly
+    !input.suggestOnly &&
+    !input.manual
   return byItself
     ? { apply: target, suggest: null }
     : { apply: null, suggest: target }
@@ -101,4 +104,22 @@ export function planStatusChange(input: {
 // the automatic acknowledgement and mail that is about something else.
 export function isReply(cls: MailClass): boolean {
   return cls !== "acknowledgement" && cls !== "other"
+}
+
+// The status a mail is judged against. A no_response that markStale set (the
+// owner did not choose it) reads as "applied": a late reply is news, so a
+// rejection or an offer is suggested and the automatic classes apply as usual.
+// One the owner set by hand is final.
+export function effectiveStatus(status: string, manual: boolean): string {
+  return status === "no_response" && !manual ? "applied" : status
+}
+
+// What the insights may count as having happened: a mail that changed the
+// status by itself, or a suggestion the owner accepted. A pending or dismissed
+// one, and a mail that did nothing, are not facts.
+export function countsAsHappened(event: {
+  effect?: string | null
+  resolution?: string | null
+}): boolean {
+  return event.effect === "applied" || event.resolution === "accepted"
 }
