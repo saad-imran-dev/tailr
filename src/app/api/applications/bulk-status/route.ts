@@ -1,5 +1,5 @@
 import { APPLICATION_STATUSES, isPreparing } from "@/lib/apply/status"
-import { recordOwnerStatus } from "@/lib/apply/status-change"
+import { lockApplications, setOwnerStatus } from "@/lib/apply/status-change"
 import { prisma } from "@/lib/prisma"
 import { NextResponse } from "next/server"
 import { z } from "zod"
@@ -42,25 +42,16 @@ export async function POST(req: Request) {
       { status: 400 },
     )
   }
-  const rows = await prisma.application.findMany({
-    where: { id: { in: parsed.data.ids } },
-    select: { id: true, status: true, warnings: true },
-  })
-  // A packet that is still being prepared is skipped.
-  const targets = rows.filter((r) => !isPreparing(r))
+  // One transaction: the packets are locked and read inside it, so the old
+  // status each change is judged against is the one it really replaces.
   const now = new Date()
-  await prisma.$transaction(async (tx) => {
-    for (const r of targets) {
-      // The owner's own change: mail only suggests after it.
-      await tx.application.update({
-        where: { id: r.id },
-        data: { status: parsed.data.status, manualStatusAt: now },
-      })
-      if (r.status !== parsed.data.status) {
-        await recordOwnerStatus(tx, r.id, parsed.data.status)
-      }
-    }
+  const count = await prisma.$transaction(async (tx) => {
+    const rows = await lockApplications(tx, parsed.data.ids)
+    // A packet that is still being prepared is skipped.
+    const targets = rows.filter((r) => !isPreparing(r))
+    for (const r of targets)
+      await setOwnerStatus(tx, r, parsed.data.status, now)
+    return targets.length
   })
-  const count = targets.length
   return NextResponse.json({ updated: count })
 }

@@ -41,12 +41,11 @@ const tx = {
       async ({
         where,
       }: {
-        where: { applicationId: string; source: string; reverted: boolean }
+        where: { applicationId: string; reverted: boolean }
       }) =>
         state.changes.filter(
           (c) =>
             c.applicationId === where.applicationId &&
-            c.source === where.source &&
             c.reverted === where.reverted,
         ),
     ),
@@ -149,6 +148,17 @@ describe("recordChange", () => {
   })
 })
 
+const own = (status: string, id = `o-${status}`) =>
+  state.changes.push({
+    id,
+    applicationId: "a1",
+    status,
+    source: "owner",
+    eventId: null,
+    reverted: false,
+  })
+const rev = (id: string) => state.changes.find((c) => c.id === id)?.reverted
+
 describe("recordOwnerStatus", () => {
   it("records the owner's status as a row", async () => {
     await recordOwnerStatus(T, "a1", "interview")
@@ -164,10 +174,9 @@ describe("recordOwnerStatus", () => {
   it("moving back below a status a mail applied reverts that mail row and its event, and clears firstReplyAt that came only from it", async () => {
     mail("interview", "e1", "interview_invite")
     await recordOwnerStatus(T, "a1", "applied")
-    expect(state.changes.find((c) => c.id === "m-e1")?.reverted).toBe(true)
+    expect(rev("m-e1")).toBe(true)
     expect(state.events[0].effect).toBe("reverted")
     expect(state.apps.get("a1")?.firstReplyAt).toBeNull()
-    // The owner's own row stays.
     expect(alive()).toEqual(["applied"])
   })
 
@@ -182,12 +191,10 @@ describe("recordOwnerStatus", () => {
       effect: "suggested",
     })
     await recordOwnerStatus(T, "a1", "acknowledged")
-    expect(alive().sort()).toEqual(["acknowledged", "acknowledged"].sort())
-    expect(state.changes.find((c) => c.id === "m-e0")?.reverted).toBe(false)
-    expect(state.changes.find((c) => c.id === "m-e1")?.reverted).toBe(true)
+    expect(rev("m-e0")).toBe(false)
+    expect(rev("m-e1")).toBe(true)
     expect(state.events.find((e) => e.id === "e0")?.effect).toBe("applied")
     expect(state.events.find((e) => e.id === "e1")?.effect).toBe("reverted")
-    // The pending rejection is another alias reply: the first reply stays.
     expect(state.apps.get("a1")?.firstReplyAt).not.toBeNull()
   })
 
@@ -202,18 +209,77 @@ describe("recordOwnerStatus", () => {
     mail("screen", "e1", "recruiter_screen")
     await recordOwnerStatus(T, "a1", "interview")
     await recordOwnerStatus(T, "a1", "assessment")
-    expect(state.changes.find((c) => c.id === "m-e1")?.reverted).toBe(false)
+    expect(rev("m-e1")).toBe(false)
     expect(state.apps.get("a1")?.firstReplyAt).not.toBeNull()
   })
 
-  it("a status with no rank (no_response, withdrawn) reverts nothing", async () => {
-    mail("interview", "e1", "interview_invite")
-    await recordOwnerStatus(T, "a1", "no_response")
-    await recordOwnerStatus(T, "a1", "withdrawn")
-    expect(state.changes.find((c) => c.id === "m-e1")?.reverted).toBe(false)
+  it("d: a hand-set offer put back to applied is reverted (owner rows too)", async () => {
+    await recordOwnerStatus(T, "a1", "offer")
+    await recordOwnerStatus(T, "a1", "applied")
+    expect(alive()).toEqual(["applied"])
   })
 
-  it("rows already reverted, and owner rows, are not touched again", async () => {
+  it("d2: a hand-set interview moved to acknowledged no longer counts", async () => {
+    await recordOwnerStatus(T, "a1", "interview")
+    await recordOwnerStatus(T, "a1", "acknowledged")
+    expect(alive()).toEqual(["acknowledged"])
+  })
+
+  it("l2: an owner no_response reverts the reply rows above applied, and clears the first reply that came only from them", async () => {
+    mail("interview", "e1", "interview_invite")
+    await recordOwnerStatus(T, "a1", "no_response")
+    expect(rev("m-e1")).toBe(true)
+    expect(state.apps.get("a1")?.firstReplyAt).toBeNull()
+    expect(alive()).toEqual(["no_response"])
+  })
+
+  it("an owner withdrawn reverts nothing: the interview before it happened", async () => {
+    mail("interview", "e1", "interview_invite")
+    await recordOwnerStatus(T, "a1", "withdrawn")
+    expect(rev("m-e1")).toBe(false)
+    expect(alive().sort()).toEqual(["interview", "withdrawn"])
+  })
+
+  it("a real interview that ended in a rejection still counts: rejected is not below interview", async () => {
+    await recordOwnerStatus(T, "a1", "interview")
+    await recordOwnerStatus(T, "a1", "rejected")
+    expect(alive().sort()).toEqual(["interview", "rejected"])
+  })
+
+  it("an offer and a rejection supersede each other, both ways", async () => {
+    await recordOwnerStatus(T, "a1", "offer")
+    await recordOwnerStatus(T, "a1", "rejected")
+    expect(alive()).toEqual(["rejected"])
+    await recordOwnerStatus(T, "a1", "offer")
+    expect(alive()).toEqual(["offer"])
+  })
+
+  it("a mail offer replaces a live rejection, and the event is marked reverted", async () => {
+    mail("rejected", "e1", "rejection", "suggested")
+    await recordChange(T, "a1", "offer", "mail", "e9")
+    expect(rev("m-e1")).toBe(true)
+    expect(state.events.find((e) => e.id === "e1")?.effect).toBe("reverted")
+  })
+
+  it("the same status again is not written twice while a live owner row says it", async () => {
+    await recordOwnerStatus(T, "a1", "interview")
+    await recordOwnerStatus(T, "a1", "interview")
+    await recordOwnerStatus(T, "a1", "interview")
+    expect(state.changes.filter((c) => c.status === "interview")).toHaveLength(
+      1,
+    )
+  })
+
+  it("going back and forth between screen and interview leaves one live row of each at most", async () => {
+    for (let i = 0; i < 10; i++) {
+      await recordOwnerStatus(T, "a1", "screen")
+      await recordOwnerStatus(T, "a1", "interview")
+    }
+    expect(alive().filter((x) => x === "screen")).toHaveLength(1)
+    expect(alive().filter((x) => x === "interview")).toHaveLength(1)
+  })
+
+  it("rows already reverted are not touched again", async () => {
     mail("interview", "e1", "interview_invite")
     await recordOwnerStatus(T, "a1", "applied")
     tx.statusChange.updateMany.mockClear()
@@ -221,9 +287,9 @@ describe("recordOwnerStatus", () => {
     expect(tx.statusChange.updateMany).not.toHaveBeenCalled()
   })
 
-  it("an offer and a rejection (same rank) are both above an interview", async () => {
-    mail("offer", "e1", "offer")
-    await recordOwnerStatus(T, "a1", "interview")
-    expect(state.changes.find((c) => c.id === "m-e1")?.reverted).toBe(true)
+  it("moving back below the owner's own earlier row reverts it", async () => {
+    own("interview")
+    await recordOwnerStatus(T, "a1", "applied")
+    expect(rev("o-interview")).toBe(true)
   })
 })

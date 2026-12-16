@@ -15,6 +15,7 @@ const { prismaMock, resolvePacketPdf, markApplied, rerenderPdf } = vi.hoisted(
       },
       cvVariant: { findMany: vi.fn() },
       jobPosting: { update: vi.fn() },
+      $queryRaw: vi.fn(),
       statusChange: { create: vi.fn(), findMany: vi.fn(), updateMany: vi.fn() },
       emailEvent: {
         findMany: vi.fn(),
@@ -91,6 +92,7 @@ beforeEach(() => {
   prismaMock.statusChange.create.mockResolvedValue({})
   prismaMock.statusChange.findMany.mockResolvedValue([])
   vi.clearAllMocks()
+  prismaMock.$queryRaw.mockResolvedValue([])
   prismaMock.cvVariant.findMany.mockResolvedValue([
     { id: "v1", name: "Backend" },
   ])
@@ -177,6 +179,14 @@ describe("GET /api/applications/[id]", () => {
   })
 })
 
+// What the row lock reads inside the transaction: the packets as they are now.
+const locked = (
+  ...rows: { id: string; status: string; warnings?: string[] }[]
+) =>
+  prismaMock.$queryRaw.mockResolvedValue(
+    rows.map((r) => ({ warnings: [], appliedAt: null, ...r })),
+  )
+
 describe("PUT /api/applications/[id]", () => {
   it("answers 400 for a status outside the list, and changes nothing", async () => {
     const res = await putOne(
@@ -193,6 +203,7 @@ describe("PUT /api/applications/[id]", () => {
 
   it("sets a valid status", async () => {
     prismaMock.application.findUnique.mockResolvedValue(row())
+    locked({ id: "a1", status: "applied" })
     prismaMock.application.update.mockResolvedValue(
       row({ status: "interview" }),
     )
@@ -221,6 +232,7 @@ describe("PUT /api/applications/[id]", () => {
     prismaMock.application.findUnique.mockResolvedValue(
       row({ status: "interview" }),
     )
+    locked({ id: "a1", status: "interview" })
     prismaMock.application.update.mockResolvedValue(
       row({ status: "interview" }),
     )
@@ -232,11 +244,12 @@ describe("PUT /api/applications/[id]", () => {
     prismaMock.application.findUnique.mockResolvedValue(
       row({ status: "interview" }),
     )
+    locked({ id: "a1", status: "interview" })
     prismaMock.application.update.mockResolvedValue(
       row({ status: "acknowledged" }),
     )
     prismaMock.statusChange.findMany.mockResolvedValue([
-      { id: "c1", status: "interview", eventId: "e1" },
+      { id: "c1", status: "interview", source: "mail", eventId: "e1" },
     ])
     prismaMock.emailEvent.findMany.mockResolvedValue([
       { id: "e1", class: "interview_invite" },
@@ -298,6 +311,7 @@ describe("PUT /api/applications/[id]", () => {
         appliedAt: new Date("2026-12-01"),
       }),
     })
+    locked({ id: "a1", status: "interview" })
     prismaMock.application.update.mockResolvedValue(
       row({ status: "applied", appliedAt: new Date("2026-12-01") }),
     )
@@ -393,19 +407,15 @@ describe("POST /api/applications/bulk-status", () => {
   const post = (body: unknown) => bulk(json("http://x", "POST", body))
 
   it("updates only the given ids, never a packet that is being prepared, and writes one history row per packet that changed", async () => {
-    prismaMock.application.findMany.mockResolvedValue([
-      { id: "a1", status: "interview", warnings: [] },
-      { id: "a2", status: "no_response", warnings: [] },
+    locked(
+      { id: "a1", status: "interview" },
+      { id: "a2", status: "no_response" },
       { id: "a3", status: "applied", warnings: [PREPARING_MARKER] },
-    ])
+    )
     prismaMock.application.update.mockResolvedValue({})
     const res = await post({ ids: ["a1", "a2", "a3"], status: "no_response" })
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ updated: 2 })
-    expect(prismaMock.application.findMany).toHaveBeenCalledWith({
-      where: { id: { in: ["a1", "a2", "a3"] } },
-      select: { id: true, status: true, warnings: true },
-    })
     const updated = prismaMock.application.update.mock.calls.map(
       (c) => c[0].where.id,
     )
@@ -427,9 +437,7 @@ describe("POST /api/applications/bulk-status", () => {
   })
 
   it("a packet that was NULL-warnings-safe: a row with no warnings list is still updated", async () => {
-    prismaMock.application.findMany.mockResolvedValue([
-      { id: "a1", status: "applied", warnings: [] },
-    ])
+    locked({ id: "a1", status: "applied" })
     prismaMock.application.update.mockResolvedValue({})
     expect(await (await post({ ids: ["a1"], status: "offer" })).json()).toEqual(
       { updated: 1 },

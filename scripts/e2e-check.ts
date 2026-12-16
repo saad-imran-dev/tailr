@@ -1788,6 +1788,271 @@ async function partMail() {
   )
 
   await step(
+    "history attacks: corrections revert hand-set rows too, bulk and concurrent changes stay true (14 attacks)",
+    async () => {
+      const { GET: insights } = await import("../src/app/api/insights/route")
+      const { PUT: putStatus } = await import(
+        "../src/app/api/applications/[id]/route"
+      )
+      const { POST: bulk } = await import(
+        "../src/app/api/applications/bulk-status/route"
+      )
+      const { markApplied } = await import("../src/lib/apply/applied")
+      const SRC = "ins-e2e-corr"
+      const INVITE = "We would like to schedule an interview"
+      const ACK = "Thank you for applying"
+      const insPacket = async (
+        status: string,
+        appliedAt: Date | null,
+        source = SRC,
+      ) => {
+        const a = await packet(status, appliedAt)
+        await prisma.jobPosting.update({
+          where: { id: a.jobId },
+          data: { source, ats: "ins-ats" },
+        })
+        return a
+      }
+      const put = async (id: string, status: string) => {
+        const res = await putStatus(
+          new Request(`http://x/api/applications/${id}`, {
+            method: "PUT",
+            body: JSON.stringify({ status }),
+          }),
+          { params: Promise.resolve({ id }) },
+        )
+        check(res.status === 200, `PUT ${status} ${res.status}`)
+      }
+      const bulkSet = async (ids: string[], status: string) => {
+        const res = await bulk(
+          new Request("http://x/api/applications/bulk-status", {
+            method: "POST",
+            body: JSON.stringify({ ids, status }),
+          }),
+        )
+        check(res.status === 200, `bulk ${status} ${res.status}`)
+      }
+      const live = async (id: string) =>
+        (
+          await prisma.statusChange.findMany({
+            where: { applicationId: id, reverted: false },
+            orderBy: { createdAt: "asc" },
+          })
+        ).map((r) => `${r.source}:${r.status}`)
+      const has = (rows: string[], status: string) =>
+        rows.some((r) => r.endsWith(`:${status}`))
+      const send = (a: { id: string }, id: string, subject: string, at: Date) =>
+        recordMail({ ...mail(a, id, subject), receivedAt: at }, deps)
+      const results: Record<string, boolean> = {}
+
+      // a: a valid acknowledgement and a spoofed interview; the owner sets "acknowledged".
+      const pa = await insPacket("applied", day(20), "ins-e2e-a")
+      await send(pa, "<att-a1@mail.example>", ACK, day(18))
+      await send(pa, "<att-a2@mail.example>", INVITE, day(17))
+      await put(pa.id, "acknowledged")
+      const ra = await live(pa.id)
+      results.a = has(ra, "acknowledged") && !has(ra, "interview")
+
+      // b: after reverting the spoof, a real invitation is accepted and counts.
+      const pb = await insPacket("applied", day(20), "ins-e2e-b")
+      await send(pb, "<att-b1@mail.example>", INVITE, day(17))
+      await put(pb.id, "applied")
+      await send(pb, "<att-b2@mail.example>", INVITE, day(10))
+      const evb = await prisma.emailEvent.findUniqueOrThrow({
+        where: { messageId: "<att-b2@mail.example>" },
+      })
+      await resolveMod.acceptSuggestion(evb.id, () => NOW)
+      const rb = await live(pb.id)
+      results.b = has(rb, "interview") && !rb.includes("owner:interview")
+
+      // c: interview by mail, an offer accepted, the owner back to interview.
+      const pc = await insPacket("applied", day(20), "ins-e2e-c")
+      await send(pc, "<att-c1@mail.example>", INVITE, day(17))
+      await send(
+        pc,
+        "<att-c2@mail.example>",
+        "Pleased to offer you the position",
+        day(10),
+      )
+      const evc = await prisma.emailEvent.findUniqueOrThrow({
+        where: { messageId: "<att-c2@mail.example>" },
+      })
+      if (evc.effect === "suggested") {
+        await resolveMod.acceptSuggestion(evc.id, () => NOW)
+      }
+      await put(pc.id, "interview")
+      results.c = !has(await live(pc.id), "offer")
+
+      // d, d2: mistaken hand-set statuses put right.
+      const pd = await insPacket("applied", day(20), "ins-e2e-d")
+      await put(pd.id, "offer")
+      await put(pd.id, "applied")
+      results.d = !has(await live(pd.id), "offer")
+      const pd2 = await insPacket("applied", day(20), "ins-e2e-d")
+      await put(pd2.id, "interview")
+      await put(pd2.id, "acknowledged")
+      results.d2 = !has(await live(pd2.id), "interview")
+
+      // e, e2: a mistaken bulk "rejected" over 200 packets, then a bulk correction.
+      const bulkIds: string[] = []
+      for (let i = 0; i < 200; i++) {
+        bulkIds.push((await insPacket("applied", day(20), "ins-e2e-bulk")).id)
+      }
+      await bulkSet(bulkIds, "rejected")
+      const rejected = await prisma.statusChange.count({
+        where: {
+          applicationId: { in: bulkIds },
+          status: "rejected",
+          reverted: false,
+        },
+      })
+      results.e = rejected === 200
+      await bulkSet(bulkIds, "acknowledged")
+      const still = await prisma.statusChange.count({
+        where: {
+          applicationId: { in: bulkIds },
+          status: "rejected",
+          reverted: false,
+        },
+      })
+      const bulkRow = (
+        await (
+          await insights(
+            new Request("http://localhost/api/insights?dimension=source"),
+          )
+        ).json()
+      ).dimensions.source.find((r: { key: string }) => r.key === "ins-e2e-bulk")
+      results.e2 =
+        still === 0 && bulkRow.rejections === 0 && bulkRow.applied === 200
+
+      // f: the spoof sent again after the revert does not come back.
+      await send(pa, "<att-a2@mail.example>", INVITE, day(17))
+      const evf = await prisma.emailEvent.findUniqueOrThrow({
+        where: { messageId: "<att-a2@mail.example>" },
+      })
+      results.f =
+        evf.effect === "reverted" && !has(await live(pa.id), "interview")
+
+      // g: Mark applied racing an invitation: no invitation is left doing nothing.
+      let g = true
+      for (let i = 0; i < 8; i++) {
+        const pg = await insPacket("prepared", null, "ins-e2e-g")
+        await Promise.all([
+          markApplied(pg.id, () => new Date(NOW.getTime() - 1000)),
+          send(pg, `<att-g${i}@mail.example>`, INVITE, day(1)),
+        ])
+        const ev = await prisma.emailEvent.findUniqueOrThrow({
+          where: { messageId: `<att-g${i}@mail.example>` },
+        })
+        if (ev.effect === "none") g = false
+      }
+      results.g = g
+
+      // h: accepting racing the owner moving back: the status and the history agree.
+      let h = true
+      for (let i = 0; i < 8; i++) {
+        const ph = await insPacket("applied", day(20), "ins-e2e-h")
+        await send(
+          ph,
+          `<att-h${i}@mail.example>`,
+          "We regret to inform you. Unfortunately we are not moving forward",
+          day(1),
+        )
+        const ev = await prisma.emailEvent.findUniqueOrThrow({
+          where: { messageId: `<att-h${i}@mail.example>` },
+        })
+        await Promise.all([
+          resolveMod.acceptSuggestion(ev.id, () => NOW),
+          put(ph.id, "acknowledged"),
+        ])
+        const st = await statusOf(ph.id)
+        const rows = await live(ph.id)
+        if (has(rows, "rejected") !== (st === "rejected")) h = false
+      }
+      results.h = h
+
+      // i: 20 concurrent PUTs to the same status leave one live row.
+      const pi = await insPacket("applied", day(20), "ins-e2e-i")
+      await Promise.all(
+        Array.from({ length: 20 }, () => put(pi.id, "interview")),
+      )
+      results.i =
+        (await live(pi.id)).filter((r) => r === "owner:interview").length === 1
+
+      // k: a mail interview and the owner's own for the same outcome count once.
+      const pk = await insPacket("applied", day(20), "ins-e2e-k")
+      await send(pk, "<att-k@mail.example>", INVITE, day(17))
+      await put(pk.id, "interview")
+      const kRow = (
+        await (
+          await insights(
+            new Request("http://localhost/api/insights?dimension=source"),
+          )
+        ).json()
+      ).dimensions.source.find((r: { key: string }) => r.key === "ins-e2e-k")
+      results.k = kRow.interviews === 1
+
+      // l: a mail interview, then the owner withdraws: the interview happened.
+      const pl = await insPacket("applied", day(20), "ins-e2e-l")
+      await send(pl, "<att-l@mail.example>", INVITE, day(17))
+      await put(pl.id, "withdrawn")
+      results.l = has(await live(pl.id), "interview")
+
+      // l2: a spoofed interview corrected with no_response: not an interview, not a reply.
+      const pl2 = await insPacket("applied", day(20), "ins-e2e-l2")
+      await send(pl2, "<att-l2@mail.example>", INVITE, day(17))
+      await put(pl2.id, "no_response")
+      const l2 = await prisma.application.findUniqueOrThrow({
+        where: { id: pl2.id },
+      })
+      results.l2 =
+        !has(await live(pl2.id), "interview") && l2.firstReplyAt === null
+
+      const failed = Object.entries(results).filter(([, ok]) => !ok)
+      check(
+        failed.length === 0,
+        `attacks that broke it: ${failed.map(([k]) => k).join(", ")}`,
+      )
+      check(Object.keys(results).length === 14, "not all 14 attacks ran")
+
+      // Hand-counted insights over one group: a mistaken offer put right (0), an
+      // interview that ended in a rejection (1 and 1), an offer replaced by a
+      // rejection (1 rejection), a spoof corrected with no_response (0), a real
+      // interview then withdrawn (1).
+      const GROUP = "ins-e2e-corr"
+      const c1 = await insPacket("applied", day(20), GROUP)
+      await put(c1.id, "offer")
+      await put(c1.id, "applied")
+      const c2 = await insPacket("applied", day(20), GROUP)
+      await put(c2.id, "interview")
+      await put(c2.id, "rejected")
+      const c3 = await insPacket("applied", day(20), GROUP)
+      await put(c3.id, "offer")
+      await put(c3.id, "rejected")
+      const c4 = await insPacket("applied", day(20), GROUP)
+      await send(c4, "<att-c4@mail.example>", INVITE, day(17))
+      await put(c4.id, "no_response")
+      const c5 = await insPacket("applied", day(20), GROUP)
+      await send(c5, "<att-c5@mail.example>", INVITE, day(17))
+      await put(c5.id, "withdrawn")
+      const row = (
+        await (
+          await insights(
+            new Request("http://localhost/api/insights?dimension=source"),
+          )
+        ).json()
+      ).dimensions.source.find((r: { key: string }) => r.key === GROUP)
+      check(row.applied === 5, `applied ${row.applied}`)
+      check(row.replied === 1, `replied ${row.replied} (only c5)`)
+      check(row.interviews === 2, `interviews ${row.interviews} (c2, c5)`)
+      check(row.offers === 0, `offers ${row.offers}`)
+      check(row.rejections === 2, `rejections ${row.rejections} (c2, c3)`)
+      check(row.noResponse === 1, `noResponse ${row.noResponse} (c4)`)
+      return "14 of 14 attacks held; corrections group: applied 5, replied 1, interviews 2, offers 0, rejections 2, no_response 1"
+    },
+  )
+
+  await step(
     "insights: every dimension, nothing divided by zero, no bare percentage, a bad dimension is 400",
     async () => {
       const { GET: insights } = await import("../src/app/api/insights/route")

@@ -1,6 +1,6 @@
 import { markApplied } from "@/lib/apply/applied"
 import { isApplicationStatus, isPreparing } from "@/lib/apply/status"
-import { recordOwnerStatus } from "@/lib/apply/status-change"
+import { lockApplications, setOwnerStatus } from "@/lib/apply/status-change"
 import { prisma } from "@/lib/prisma"
 import { NextResponse } from "next/server"
 
@@ -86,13 +86,15 @@ export async function PUT(req: Request, { params }: Ctx) {
       result.application.status !== "applied"
     ) {
       const back = await prisma.$transaction(async (tx) => {
-        const row = await tx.application.update({
-          where: { id },
-          data: { status: "applied", manualStatusAt: new Date() },
-        })
-        await recordOwnerStatus(tx, id, "applied")
-        return row
+        const [cur] = await lockApplications(tx, [id])
+        return cur ? setOwnerStatus(tx, cur, "applied") : null
       })
+      if (!back) {
+        return NextResponse.json(
+          { error: "Application not found" },
+          { status: 404 },
+        )
+      }
       return NextResponse.json({ ...back, alreadyApplied: false })
     }
     // Already "applied": nothing changed, and the page is told so.
@@ -115,16 +117,16 @@ export async function PUT(req: Request, { params }: Ctx) {
       { status: 409 },
     )
   }
+  // The old status is read again inside the transaction, under a lock.
   const updated = await prisma.$transaction(async (tx) => {
-    const row = await tx.application.update({
-      where: { id },
-      // The owner's own change: mail only suggests after it.
-      data: { status, manualStatusAt: new Date() },
-    })
-    // Written down (and a mail's status above it reverted), so the insights
-    // count what really happened.
-    if (existing.status !== status) await recordOwnerStatus(tx, id, status)
-    return row
+    const [cur] = await lockApplications(tx, [id])
+    return cur ? setOwnerStatus(tx, cur, status) : null
   })
+  if (!updated) {
+    return NextResponse.json(
+      { error: "Application not found" },
+      { status: 404 },
+    )
+  }
   return NextResponse.json(updated)
 }
