@@ -15,6 +15,7 @@ const { prismaMock } = vi.hoisted(() => {
       experience: model(),
       project: model(),
       education: model(),
+      language: model(),
       experienceBullet: model(),
       projectBullet: model(),
     },
@@ -32,6 +33,7 @@ beforeEach(() => {
   prismaMock.experience.findMany.mockResolvedValue([])
   prismaMock.project.findMany.mockResolvedValue([])
   prismaMock.education.findMany.mockResolvedValue([])
+  prismaMock.language.findMany.mockResolvedValue([])
 })
 
 describe("loadProfileSnapshot", () => {
@@ -177,5 +179,24 @@ describe("loadProfileSnapshot", () => {
       startDate: "2015-09-01",
       endDate: null,
     })
+  })
+
+  it("maps languages with their proficiency, which may be null", async () => {
+    prismaMock.language.findMany.mockResolvedValue([
+      { id: "l1", name: "English", proficiency: "Fluent" },
+      { id: "l2", name: "Italian", proficiency: null },
+    ])
+    const { languages } = await loadProfileSnapshot()
+    expect(languages).toEqual([
+      { name: "English", proficiency: "Fluent" },
+      { name: "Italian", proficiency: null },
+    ])
+    expect(prismaMock.language.findMany).toHaveBeenCalledWith({
+      orderBy: { name: "asc" },
+    })
+  })
+
+  it("returns an empty languages list when there are none", async () => {
+    expect((await loadProfileSnapshot()).languages).toEqual([])
   })
 })

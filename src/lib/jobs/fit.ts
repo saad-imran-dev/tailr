@@ -2,7 +2,23 @@ import { z } from "zod"
 import { completeJson } from "../llm"
 import type { ProfileSnapshot } from "../types"
 
-export type Requirement = { text: string; must: boolean }
+export const REQUIREMENT_KINDS = [
+  "skill",
+  "years",
+  "education",
+  "language",
+  "soft",
+  "other",
+] as const
+export type RequirementKind = (typeof REQUIREMENT_KINDS)[number]
+
+// A requirement with no kind is a skill, the only kind there used to be.
+export type Requirement = {
+  text: string
+  must: boolean
+  kind?: RequirementKind
+  core?: boolean
+}
 export type MatchedRequirement = Requirement & {
   covered: boolean
   bulletId: string | null
@@ -81,10 +97,151 @@ function skillMatcher(name: string): ((text: string) => boolean) | null {
   return (text) => pattern.test(text)
 }
 
-export function matchRequirement(
+const fold = (s: string) =>
+  s
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[\u2019`]/g, "'")
+
+const uncovered = (req: Requirement): MatchedRequirement => ({
+  ...req,
+  covered: false,
+  bulletId: null,
+  evidence: null,
+})
+
+const floorTenth = (n: number) => Math.floor(n * 10) / 10
+
+// Judged once, here and in the blocker, by the same rule.
+function matchYears(
+  req: Requirement,
+  snapshot: ProfileSnapshot,
+  now: Date,
+): MatchedRequirement {
+  const experience = totalExperienceYears(snapshot.experiences, now)
+  const needed = requiredYears(req.text)
+  return {
+    ...req,
+    covered: needed === null || needed <= experience + 1,
+    bulletId: null,
+    evidence: `${floorTenth(experience).toFixed(1)} years of experience`,
+  }
+}
+
+// Highest level first; the first pattern that matches names the level.
+const DEGREE_LEVELS: [number, RegExp][] = [
+  [3, /\b(ph\.?d|doctorate|dottorato)\b/],
+  [
+    2,
+    /\b(masters?|msc|m\.sc|mba|laurea (magistrale|specialistica)|magistrale)\b/,
+  ],
+  [1, /\b(bachelors?|bsc|b\.sc|b\.?tech|laurea|triennale|undergraduate)\b/],
+]
+const ENROLLED =
+  /\b(enrolled|enrol?lment|students?|studente|iscritto|pursuing|studying|laureando)\b/
+const COMPUTING = /comput|informat|software|\bict\b|information tech|telecom/
+const GENERIC_FIELD_WORDS = new Set(
+  "engineering science sciences field related relevant similar equivalent studies and or in of the a".split(
+    " ",
+  ),
+)
+const FIELD_PHRASE =
+  /\b(?:degree|laurea|bachelors?|masters?|msc|bsc|phd|doctorate|diploma|programme|program)(?:'s)?(?:\s+(?:degree|triennale|magistrale|specialistica))?\s+(?:in|of|di)\s+([^.;()]+)/
+
+const levelOf = (text: string): number =>
+  DEGREE_LEVELS.find(([, re]) => re.test(text))?.[0] ?? 0
+
+// "Bachelor's or master's" asks for either, so the lower level is enough.
+function requiredLevel(text: string): number {
+  const found = DEGREE_LEVELS.filter(([, re]) => re.test(text)).map(([n]) => n)
+  if (found.length === 0) return 1
+  return /\bor\b/.test(text) ? Math.min(...found) : Math.max(...found)
+}
+
+const fieldWords = (text: string) =>
+  text
+    .split(/[^a-z]+/)
+    .map((w) => w.replace(/s$/, ""))
+    .filter((w) => w.length > 2 && !GENERIC_FIELD_WORDS.has(w))
+
+// A row with no field cannot contradict a field requirement.
+function fieldFits(phrase: string | null, field: string | null): boolean {
+  if (!phrase || !field) return true
+  const have = fold(field)
+  if (COMPUTING.test(phrase)) return COMPUTING.test(have)
+  const wanted = new Set(fieldWords(phrase))
+  return fieldWords(have).some((w) => wanted.has(w))
+}
+
+// Under way (no end date, or one in the future) only meets "currently
+// enrolled" or "student"; any other degree requirement needs a finished one.
+function matchEducation(
+  req: Requirement,
+  snapshot: ProfileSnapshot,
+  now: Date,
+): MatchedRequirement {
+  const text = fold(req.text)
+  const need = requiredLevel(text)
+  const enrolled = ENROLLED.test(text)
+  const phrase = FIELD_PHRASE.exec(text)?.[1] ?? null
+  const row = snapshot.education.find((e) => {
+    const ongoing = e.endDate === null || Date.parse(e.endDate) > now.getTime()
+    return (
+      levelOf(fold(e.degree)) >= need &&
+      ongoing === enrolled &&
+      fieldFits(phrase, e.field)
+    )
+  })
+  if (!row) return uncovered(req)
+  return {
+    ...req,
+    covered: true,
+    bulletId: null,
+    evidence: row.field ? `${row.degree} in ${row.field}` : row.degree,
+  }
+}
+
+const FLUENT_ASKED =
+  /\b(fluent|fluency|native|mother tongue|madrelingua|bilingual|c1|c2|professional|proficient|advanced)\b/
+const FLUENT_HELD =
+  /\b(fluent|native|mother tongue|madrelingua|bilingual|c1|c2|professional)\b/
+
+// A listed language with no proficiency counts as covered.
+function matchLanguage(
   req: Requirement,
   snapshot: ProfileSnapshot,
 ): MatchedRequirement {
+  const text = fold(req.text)
+  const fluentAsked = FLUENT_ASKED.test(text)
+  const hit = (snapshot.languages ?? []).find(
+    (l) =>
+      new RegExp(`\\b${escapeRegex(fold(l.name.trim()))}\\b`).test(text) &&
+      (!fluentAsked ||
+        !l.proficiency?.trim() ||
+        FLUENT_HELD.test(fold(l.proficiency))),
+  )
+  if (!hit) return uncovered(req)
+  return {
+    ...req,
+    covered: true,
+    bulletId: null,
+    evidence: hit.proficiency?.trim()
+      ? `Language: ${hit.name} (${hit.proficiency.trim()})`
+      : `Language: ${hit.name}`,
+  }
+}
+
+export function matchRequirement(
+  req: Requirement,
+  snapshot: ProfileSnapshot,
+  now: Date = new Date(),
+): MatchedRequirement {
+  if (req.kind === "years") return matchYears(req, snapshot, now)
+  if (req.kind === "education") return matchEducation(req, snapshot, now)
+  if (req.kind === "language") return matchLanguage(req, snapshot)
+  if (req.kind === "soft") return uncovered(req)
+
   const reqTokens = tokens(req.text)
   // One keyword (e.g. "Kubernetes") can only ever share one token.
   const needed = Math.min(2, reqTokens.size)
@@ -166,12 +323,13 @@ export function totalExperienceYears(
   return total / YEAR_MS
 }
 
+// "anni" and "anno" are the Italian years.
 const YEARS_PATTERNS = [
-  /(\d{1,2})\s*\+\s*(?:years?|yrs?)\b/gi,
-  /(\d{1,2})(?:\s*(?:-|–|to)\s*(\d{1,2}))?\s*\+?\s*(?:years?|yrs?)\s+(?:of|in|with|experience)\b/gi,
-  /(?:at least|minimum(?: of)?)\s*(\d{1,2})\s*(?:years?|yrs?)\b/gi,
+  /(\d{1,2})\s*\+\s*(?:years?|yrs?|anni|anno)\b/gi,
+  /(\d{1,2})(?:\s*(?:-|–|to|a)\s*(\d{1,2}))?\s*\+?\s*(?:years?|yrs?|anni|anno)\s+(?:of|in|with|experience|di|con)\b/gi,
+  /(?:at least|minimum(?: of)?|almeno|minimo)\s*(\d{1,2})\s*(?:years?|yrs?|anni|anno)\b/gi,
   // A bare range: "3-5 years", "3 to 5 years" (the larger number wins).
-  /(\d{1,2})\s*(?:-|\u2013|to)\s*(\d{1,2})\s*\+?\s*(?:years?|yrs?)\b/gi,
+  /(\d{1,2})\s*(?:-|\u2013|to)\s*(\d{1,2})\s*\+?\s*(?:years?|yrs?|anni|anno)\b/gi,
 ]
 
 export function requiredYears(text: string): number | null {
@@ -209,13 +367,22 @@ export function computeScore(input: {
     blockers.push("No requirements could be extracted")
   if (yearsBlocker) {
     blockers.push(
-      `Requires ${required}+ years; you have ${experience.toFixed(1)}`,
+      // Rounded down, so "you have 2.0" never sits next to a 3+ requirement
+      // that 2.0 + 1 would meet.
+      `Requires ${required}+ years; you have ${floorTenth(experience).toFixed(1)}`,
     )
   }
   if (input.matched.length === 0) return { score: 1, blockers }
 
-  const musts = input.matched.filter((r) => r.must)
-  const basis = musts.length > 0 ? musts : input.matched
+  // A years line is judged once, by the blocker, and a soft quality cannot be
+  // proven by a bullet, so neither counts toward coverage (unless nothing else
+  // is left to judge).
+  const judged = input.matched.filter(
+    (r) => r.kind !== "years" && r.kind !== "soft",
+  )
+  const pool = judged.length > 0 ? judged : input.matched
+  const musts = pool.filter((r) => r.must)
+  const basis = musts.length > 0 ? musts : pool
   const coverage = basis.filter((r) => r.covered).length / basis.length
 
   const raw =
@@ -230,15 +397,25 @@ export function computeScore(input: {
 const requirementsSchema = z.object({
   // More than 15 are cut to the first 15 rather than rejecting the whole answer.
   requirements: z
-    .array(z.object({ text: z.string().min(1), must: z.boolean() }))
+    .array(
+      z.object({
+        text: z.string().min(1),
+        must: z.boolean(),
+        // An unknown or missing kind is a skill, not a rejected answer.
+        kind: z.enum(REQUIREMENT_KINDS).catch("skill"),
+        core: z.boolean().catch(false),
+      }),
+    )
     .transform((list) => list.slice(0, MAX_REQUIREMENTS)),
   summary: z.string(),
 })
 
 const SYSTEM_PROMPT = `You read a job posting and list what it asks for.
-Return JSON only, in this shape: {"requirements":[{"text":string,"must":boolean}],"summary":string}
+Return JSON only, in this shape: {"requirements":[{"text":string,"must":boolean,"kind":string,"core":boolean}],"summary":string}
 Rules:
-- List at most 15 concrete requirements (skills, tools, experience, qualifications), each as a short phrase taken from the posting.
+- List at most 15 concrete requirements (skills, tools, experience, qualifications), each as a short phrase taken from the posting, written in English (translate lines in other languages).
+- kind is one of: "skill" (a technology, tool, programming language, framework or technical practice), "years" (an amount of experience, such as "3+ years in backend development"; when the line also names one specific technology, use "skill" and keep the years in the text), "education" (a degree, a field of study or being a student), "language" (a spoken or written human language, such as "Fluent English"), "soft" (a personal quality such as communication, teamwork or initiative), "other" (anything else, such as location, availability or a work permit).
+- core is true for the one to three must-haves that name the posting's main programming language or framework, and false for everything else.
 - must is true for requirements the posting states as required, minimum or essential; false for nice-to-have, preferred or bonus items.
 - summary is one or two neutral sentences describing the role.
 - Use only what the posting says. Do not invent requirements and do not score or judge the role.
@@ -261,12 +438,15 @@ export async function scoreJob(
   const result = await llm({
     system: SYSTEM_PROMPT,
     user: `Title: ${job.title}\nCompany: ${job.company}\n\nDescription:\n${job.description.slice(0, MAX_DESCRIPTION_CHARS)}`,
-    schema: requirementsSchema,
+    // The catch()ed fields have an unknown input type; the parsed value has the output type.
+    schema: requirementsSchema as z.ZodType<
+      z.output<typeof requirementsSchema>
+    >,
     model: MODEL,
   })
 
   const requirements = result.requirements.map((r) =>
-    matchRequirement(r, snapshot),
+    matchRequirement(r, snapshot, now),
   )
   const musts = requirements.filter((r) => r.must)
   const yearsBasis = musts.length > 0 ? musts : requirements

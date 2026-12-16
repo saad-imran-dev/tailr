@@ -43,6 +43,7 @@ export type ProfileSnapshot = {
     startDate: string
     endDate: string | null
   }[]
+  languages?: { name: string; proficiency: string | null }[]
 }
 
 export type TailoredCV = {

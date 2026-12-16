@@ -122,6 +122,12 @@ describe("checkLive", () => {
     expect(calls[0].url).toBe("https://jobs.lever.co/acme/1/apply")
   })
 
+  it("falls back to url when applyUrl is an empty string", async () => {
+    const { f, calls } = fakeFetch(new Response("ok"))
+    await checkLive(job({ applyUrl: "" }), f)
+    expect(calls[0].url).toBe(job().url)
+  })
+
   it("sends no credentials and a 15 second abort signal", async () => {
     const { f, calls } = fakeFetch(new Response("ok"))
     await checkLive(job(), f)

@@ -51,7 +51,7 @@ export async function checkLive(
 
   // One overall deadline for the whole redirect chain.
   const signal = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-  let current = job.applyUrl ?? job.url
+  let current = job.applyUrl || job.url
 
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     if (!isPublicHttpUrl(current)) return "unknown"

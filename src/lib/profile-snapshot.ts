@@ -2,8 +2,8 @@ import { prisma } from "./prisma"
 import type { ProfileSnapshot } from "./types"
 
 export async function loadProfileSnapshot(): Promise<ProfileSnapshot> {
-  const [profile, skills, experiences, projects, education] = await Promise.all(
-    [
+  const [profile, skills, experiences, projects, education, languages] =
+    await Promise.all([
       prisma.profile.findFirst(),
       prisma.skill.findMany({
         orderBy: [{ category: "asc" }, { name: "asc" }],
@@ -21,8 +21,8 @@ export async function loadProfileSnapshot(): Promise<ProfileSnapshot> {
         },
       }),
       prisma.education.findMany({ orderBy: { order: "asc" } }),
-    ],
-  )
+      prisma.language.findMany({ orderBy: { name: "asc" } }),
+    ])
 
   return {
     profile: profile
@@ -78,6 +78,10 @@ export async function loadProfileSnapshot(): Promise<ProfileSnapshot> {
       country: e.country,
       startDate: e.startDate.toISOString().slice(0, 10),
       endDate: e.endDate ? e.endDate.toISOString().slice(0, 10) : null,
+    })),
+    languages: languages.map((l) => ({
+      name: l.name,
+      proficiency: l.proficiency,
     })),
   }
 }

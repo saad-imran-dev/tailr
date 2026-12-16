@@ -1,0 +1,361 @@
+import type { ProfileSnapshot } from "../../types"
+import type { RequirementKind } from "../fit"
+
+// Twelve realistic postings and a realistic profile, for judging the fit score
+// as a whole. The requirement lists are what the extraction prompt would
+// plausibly return for each posting, with kind and core set the way that prompt
+// defines them (a line that names one specific technology is a "skill" even when
+// it states years; core marks the main language or framework). They are not
+// tuned to a score.
+
+export const NOW = new Date("2026-12-16T12:00:00Z")
+
+const skill = (name: string) => ({
+  id: `s-${name}`,
+  name,
+  category: "Backend",
+  proficiency: 4,
+  yearsExperience: 2,
+  notes: null,
+})
+
+// A NestJS/TypeScript backend engineer and master's student with 2.27 years of
+// experience at NOW.
+export const profile: ProfileSnapshot = {
+  profile: {
+    name: "Test Candidate",
+    email: "candidate@example.com",
+    phone: null,
+    location: "Padova, Italy",
+    summary: "Backend engineer focused on NestJS and TypeScript.",
+    githubUrl: null,
+    linkedinUrl: null,
+    portfolioUrl: null,
+  },
+  skills: [
+    "TypeScript",
+    "NestJS",
+    "Node.js",
+    "PostgreSQL",
+    "AWS",
+    "Docker",
+    "Sequelize",
+    "Jest",
+    "REST",
+    "GraphQL",
+    "Redis",
+    "Git",
+    "React",
+    "Python",
+    "CI/CD",
+    "JavaScript",
+    "SQL",
+  ].map(skill),
+  experiences: [
+    {
+      id: "e1",
+      company: "Aperture",
+      role: "Software Engineer (Backend)",
+      location: "Remote",
+      startDate: "2025-01-07",
+      endDate: null,
+      bullets: [
+        {
+          id: "b1",
+          text: "Built and maintained NestJS microservices in TypeScript serving insurance quoting for 40k monthly users",
+          skills: ["NestJS", "TypeScript"],
+        },
+        {
+          id: "b2",
+          text: "Designed PostgreSQL schemas and JSONB queries with Sequelize, cutting p95 latency by 35%",
+          skills: ["PostgreSQL", "Sequelize"],
+        },
+        {
+          id: "b3",
+          text: "Deployed services on AWS (ECS, Lambda, S3) with Docker and GitHub Actions CI/CD",
+          skills: ["AWS", "Docker", "CI/CD"],
+        },
+        {
+          id: "b4",
+          text: "Wrote unit and integration tests with Jest, raising coverage from 48% to 82%",
+          skills: ["Jest"],
+        },
+        {
+          id: "b5",
+          text: "Implemented role-based access control with Auth0 across 12 REST endpoints",
+          skills: ["REST"],
+        },
+      ],
+    },
+    {
+      id: "e2",
+      company: "Arcadium",
+      role: "Software Engineering Intern",
+      location: "Lahore",
+      startDate: "2024-06-01",
+      endDate: "2024-09-30",
+      bullets: [
+        {
+          id: "b6",
+          text: "Built a React dashboard consuming a GraphQL API for internal reporting",
+          skills: ["React", "GraphQL"],
+        },
+      ],
+    },
+  ],
+  projects: [
+    {
+      id: "p1",
+      name: "Tailr",
+      description: "CV tailoring app",
+      techUsed: "Next.js, Prisma, TypeScript",
+      link: null,
+      bullets: [
+        {
+          id: "pb1",
+          text: "Built a Next.js app with Prisma that tailors CVs to job descriptions using an LLM",
+          skills: ["TypeScript"],
+        },
+        {
+          id: "pb2",
+          text: "Wrote a Python scraper that collects job postings and stores them in PostgreSQL",
+          skills: ["Python", "PostgreSQL"],
+        },
+      ],
+    },
+  ],
+  education: [
+    {
+      id: "ed1",
+      institution: "FAST NUCES",
+      degree: "Bachelor of Science",
+      field: "Computer Science",
+      country: "Pakistan",
+      startDate: "2019-09-01",
+      endDate: "2023-06-30",
+    },
+    {
+      id: "ed2",
+      institution: "University of Padova",
+      degree: "Master of Science",
+      field: "Computer Engineering",
+      country: "Italy",
+      startDate: "2024-10-01",
+      endDate: null,
+    },
+  ],
+  languages: [
+    { name: "English", proficiency: "Fluent" },
+    { name: "Italian", proficiency: "B1" },
+  ],
+}
+
+type Req = {
+  text: string
+  must: boolean
+  kind: RequirementKind
+  core: boolean
+}
+const must = (
+  text: string,
+  kind: RequirementKind = "skill",
+  core = false,
+): Req => ({ text, must: true, kind, core })
+const nice = (text: string, kind: RequirementKind = "skill"): Req => ({
+  text,
+  must: false,
+  kind,
+  core: false,
+})
+
+export type FitPosting = {
+  id: string
+  title: string
+  company: string
+  description: string
+  requirements: Req[]
+}
+
+export const postings: FitPosting[] = [
+  {
+    id: "J1",
+    title: "Backend Engineer (Node.js / TypeScript)",
+    company: "Fintech Milano",
+    description:
+      "Build APIs for a payments platform in Milan. Requirements: 3+ years of experience in backend development; strong knowledge of Node.js and TypeScript; experience with relational databases (PostgreSQL); experience with AWS; Bachelor's degree in Computer Science or related field; good communication skills in English. Nice to have: Kubernetes, Italian.",
+    requirements: [
+      must("3+ years of experience in backend development", "years"),
+      must("Strong knowledge of Node.js and TypeScript", "skill", true),
+      must("Experience with relational databases (PostgreSQL)"),
+      must("Experience with AWS"),
+      must(
+        "Bachelor's degree in Computer Science or related field",
+        "education",
+      ),
+      must("Good communication skills in English", "language"),
+      nice("Experience with Kubernetes"),
+      nice("Knowledge of Italian", "language"),
+    ],
+  },
+  {
+    id: "J2",
+    title: "Senior Java Developer",
+    company: "Consulenza IT Srl",
+    description:
+      "Requisiti: almeno 5 anni di esperienza con Java; Spring Boot e Spring Cloud; architettura a microservizi; database SQL (Oracle, PostgreSQL); laurea in Informatica.",
+    requirements: [
+      must("At least 5 years of experience with Java", "skill", true),
+      must("Spring Boot and Spring Cloud", "skill", true),
+      must("Microservices architecture"),
+      must("SQL databases (Oracle, PostgreSQL)"),
+      must("Degree in Computer Science", "education"),
+    ],
+  },
+  {
+    id: "J3",
+    title: "Backend Engineer (Go)",
+    company: "Logistics Co",
+    description:
+      "Go backend for a logistics platform. You know Go well, have designed RESTful APIs and gRPC services, and understand distributed systems. PostgreSQL is our database. Kafka is a plus.",
+    requirements: [
+      must("Proficiency in Go", "skill", true),
+      must("Experience designing RESTful APIs and gRPC services"),
+      must("Experience with distributed systems"),
+      must("PostgreSQL"),
+      nice("Kafka"),
+    ],
+  },
+  {
+    id: "J4",
+    title: "Data Scientist",
+    company: "Insurer",
+    description:
+      "Statistical modelling and machine learning for pricing. Requirements: statistics in R or Python; building machine learning models; SQL; MSc in Statistics, Mathematics or a related field. Spark is a plus.",
+    requirements: [
+      must("Statistics in R or Python", "skill", true),
+      must("Building machine learning models"),
+      must("SQL"),
+      must("MSc in Statistics, Mathematics or related field", "education"),
+      nice("Experience with Spark"),
+    ],
+  },
+  {
+    id: "J5",
+    title: "iOS Engineer",
+    company: "App Studio",
+    description:
+      "Native iOS apps. 3+ years building iOS apps with Swift, SwiftUI, App Store publishing, and consuming REST APIs.",
+    requirements: [
+      must("3+ years building iOS apps with Swift", "skill", true),
+      must("SwiftUI", "skill", true),
+      must("Experience publishing apps to the App Store"),
+      must("Consuming REST APIs"),
+    ],
+  },
+  {
+    id: "J6",
+    title: "Full-stack Developer (part-time, students)",
+    company: "Startup Padova",
+    description:
+      "Part-time role for students. Currently enrolled in a Master's degree in Computer Science or Engineering; TypeScript; React; basic Git; fluent English. NestJS is a plus.",
+    requirements: [
+      must(
+        "Currently enrolled in a Master's degree in Computer Science or Engineering",
+        "education",
+      ),
+      must("Knowledge of TypeScript", "skill", true),
+      must("Familiarity with React", "skill", true),
+      must("Basic Git"),
+      must("Fluent English", "language"),
+      nice("NestJS"),
+    ],
+  },
+  {
+    id: "J7",
+    title: "Senior Platform Engineer",
+    company: "Cloud Co",
+    description:
+      "7+ years of experience in infrastructure or platform engineering; Kubernetes in production; Terraform; AWS; CI/CD pipelines; on-call rotation.",
+    requirements: [
+      must(
+        "7+ years of experience in infrastructure or platform engineering",
+        "years",
+      ),
+      must("Kubernetes in production", "skill", true),
+      must("Terraform", "skill", true),
+      must("AWS"),
+      must("CI/CD pipelines"),
+      must("Participation in on-call rotation", "other"),
+    ],
+  },
+  {
+    id: "J8",
+    title: "Embedded Software Engineer",
+    company: "Automotive",
+    description:
+      "C and C++ programming, embedded Linux, RTOS (FreeRTOS, Zephyr); degree in Electronics or Computer Engineering.",
+    requirements: [
+      must("C and C++ programming", "skill", true),
+      must("Embedded Linux"),
+      must("RTOS (FreeRTOS, Zephyr)"),
+      must("Degree in Electronics or Computer Engineering", "education"),
+    ],
+  },
+  {
+    id: "J9",
+    title: ".NET Backend Developer",
+    company: "Bank",
+    description:
+      "C# and .NET Core, Entity Framework, SQL Server, Azure, building REST APIs.",
+    requirements: [
+      must("C# and .NET Core", "skill", true),
+      must("Entity Framework", "skill", true),
+      must("SQL Server"),
+      must("Azure"),
+      must("Building REST APIs"),
+    ],
+  },
+  {
+    id: "J10",
+    title: "Junior Node.js Developer",
+    company: "Agency",
+    description:
+      "We have 15 years of experience serving customers. Requirements: 1-2 years with Node.js; Express.js or NestJS; MongoDB; Docker.",
+    requirements: [
+      must("1-2 years with Node.js", "skill", true),
+      must("Express.js or NestJS", "skill", true),
+      must("MongoDB"),
+      must("Docker"),
+    ],
+  },
+  {
+    id: "J11",
+    title: "Backend Developer",
+    company: "Telco",
+    description:
+      "Strong experience with Java and Spring Boot backend services; designing scalable microservices; writing unit and integration tests; relational databases and SQL queries.",
+    requirements: [
+      must(
+        "Strong experience with Java and Spring Boot backend services",
+        "skill",
+        true,
+      ),
+      must("Designing scalable microservices"),
+      must("Writing unit and integration tests"),
+      must("Relational databases and SQL queries"),
+    ],
+  },
+  {
+    id: "J12",
+    title: "Sviluppatore Backend Node.js",
+    company: "Software House",
+    description:
+      "Requisiti: almeno 5 anni di esperienza come sviluppatore backend; ottima conoscenza di Node.js e TypeScript; PostgreSQL; inglese fluente.",
+    requirements: [
+      must("At least 5 years of experience as a backend developer", "years"),
+      must("Excellent knowledge of Node.js and TypeScript", "skill", true),
+      must("PostgreSQL"),
+      must("Fluent English", "language"),
+    ],
+  },
+]
