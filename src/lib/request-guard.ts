@@ -25,7 +25,9 @@ const HOST_PATTERN =
   /^(\[[0-9a-f:]+\]|[a-z0-9]([a-z0-9.-]*[a-z0-9])?)(:\d{1,5})?$/
 
 function splitHost(raw: string): { name: string; port: string } | null {
-  const lower = raw.trim().toLowerCase()
+  // One plain host: no comma (a duplicated header joined), no white space.
+  if (/[,\s]/.test(raw)) return null
+  const lower = raw.toLowerCase()
   const m = HOST_PATTERN.exec(lower)
   if (!m) return null
   return { name: m[1], port: m[3] ? m[3].slice(1) : "" }
@@ -34,7 +36,7 @@ function splitHost(raw: string): { name: string; port: string } | null {
 export function allowedHostNames(extraHosts?: string): Set<string> {
   const names = new Set(LOCAL_HOSTS)
   for (const part of (extraHosts ?? "").split(",")) {
-    const parsed = splitHost(part)
+    const parsed = splitHost(part.trim())
     if (parsed) names.add(parsed.name)
   }
   return names
@@ -58,7 +60,7 @@ export function decideRequest(facts: RequestFacts): Decision {
     }
     if (
       (origin.protocol !== "http:" && origin.protocol !== "https:") ||
-      origin.host.toLowerCase() !== (facts.host as string).trim().toLowerCase()
+      origin.host.toLowerCase() !== (facts.host as string).toLowerCase()
     ) {
       return { ok: false, error: "forbidden_origin" }
     }

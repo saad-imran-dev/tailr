@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 
+import { guardRequest } from "../guard-request"
 import { allowedHostNames, decideRequest } from "../request-guard"
 
 type Facts = Parameters<typeof decideRequest>[0]
@@ -23,7 +24,19 @@ const cases: [string, Partial<Facts>, unknown][] = [
   ["[::1] with a port", { host: "[::1]:3000" }, ok],
   ["[::1] without a port", { host: "[::1]" }, ok],
   ["uppercase LOCALHOST", { host: "LOCALHOST:3000" }, ok],
-  ["host with spaces around", { host: " localhost:3000 " }, ok],
+  ["host with spaces around", { host: " localhost:3000 " }, host],
+  [
+    "a duplicated Host joined by a comma, localhost first",
+    { host: "localhost:3000, evil.example" },
+    host,
+  ],
+  [
+    "a duplicated Host joined by a comma, evil first",
+    { host: "evil.example, localhost" },
+    host,
+  ],
+  ["two local hosts joined", { host: "localhost,127.0.0.1" }, host],
+  ["a tab inside", { host: "localhost\t:3000" }, host],
   ["a rebinding name", { host: "evil.example" }, host],
   ["a rebinding name with the port", { host: "evil.example:3000" }, host],
   ["127.0.0.1.evil.com", { host: "127.0.0.1.evil.com" }, host],
@@ -236,5 +249,48 @@ describe("decideRequest", () => {
     expect(allowedHostNames(undefined)).toEqual(
       new Set(["localhost", "127.0.0.1", "[::1]"]),
     )
+  })
+})
+
+describe("guardRequest has no fallback to the URL's host", () => {
+  const fake = (
+    headers: Record<string, string>,
+    url = "http://localhost:3000/api/x",
+  ) =>
+    ({
+      method: "GET",
+      url,
+      headers: new Headers(headers),
+    }) as unknown as Request
+
+  it("a request with no Host header is refused, though its URL says localhost", () => {
+    expect(guardRequest(fake({}))?.status).toBe(403)
+  })
+  it("an empty Host is refused", () => {
+    expect(guardRequest(fake({ host: "" }))?.status).toBe(403)
+  })
+  it("a duplicated Host (the Headers API joins them with a comma) is refused", () => {
+    expect(
+      guardRequest(fake({ host: "localhost:3000, evil.example" }))?.status,
+    ).toBe(403)
+    expect(
+      guardRequest(fake({ host: "evil.example, localhost:3000" }))?.status,
+    ).toBe(403)
+  })
+  it("a plain local Host passes, and the answer to a refusal is the fixed JSON", async () => {
+    expect(guardRequest(fake({ host: "localhost:3000" }))).toBeNull()
+    const res = guardRequest(fake({ host: "evil.example" })) as Response
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ error: "forbidden_host" })
+  })
+  it("the test helper gives a Request built in a test the host of its URL", () => {
+    expect(new Request("http://localhost:3000/x").headers.get("host")).toBe(
+      "localhost:3000",
+    )
+    expect(
+      new Request("http://localhost/x", {
+        headers: { host: "evil.example" },
+      }).headers.get("host"),
+    ).toBe("evil.example")
   })
 })

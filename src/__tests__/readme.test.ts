@@ -687,3 +687,21 @@ describe("README: the routes guard themselves and Next is patched", () => {
     expect(readme).toContain("npm run start")
   })
 })
+
+describe("README: the dev websocket, the 403 and the corrections", () => {
+  it("says what the code does", () => {
+    expect(readme).toContain("allowedDevOrigins")
+    expect(readFileSync("next.config.ts", "utf8")).toContain(
+      "allowedDevOrigins",
+    )
+    expect(readme).toContain("fixed JSON 403 answer")
+    expect(readme).not.toContain("plain 403")
+    expect(readme).toContain("an owner no_response can clear a reply")
+    expect(readme).toContain(
+      "The rows the migration made from old data can be reverted like any other",
+    )
+    expect(readme).toContain(
+      "missing, empty or duplicated `Host` header is refused",
+    )
+  })
+})
