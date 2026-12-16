@@ -48,22 +48,45 @@ const plain = (text: string) =>
   text
     .normalize("NFKC")
     .replace(/\p{Cf}/gu, "")
+    .replace(/[\u2018\u2019]/g, "'")
     .replace(/\s+/g, " ")
     .trim()
     .toLowerCase()
 
-// In this order; the first class with a phrase in the text wins.
+// Rejection phrases come in two strengths. "Unfortunately" and "other
+// candidates" turn up in acknowledgements, offers and newsletters, so they only
+// count when nothing in the mail points the other way. "Not moving forward" and
+// its kind say it plainly.
+const STRONG_REJECTION = [
+  "not moving forward",
+  "decided not to proceed",
+  "will not be proceeding",
+]
+const WEAK_REJECTION = ["unfortunately", "other candidates"]
+// An automatic reply that says it cannot answer each applicant: the
+// "unfortunately" in it is about the reply, not about the application.
+const NO_INDIVIDUAL_REPLY = [
+  "reply individually",
+  "respond individually",
+  "reply to every",
+  "reply to each",
+  "reply to all",
+  "respond to every",
+  "respond to each",
+  "respond to all",
+  "unable to reply",
+  "unable to respond",
+  "cannot reply",
+  "cannot respond",
+  "can't reply",
+  "can't respond",
+  "not be able to reply",
+  "not be able to respond",
+]
+
+// The other classes, in this order; the first with a phrase in the text wins.
+// (Rejection is decided before them, see classifyByRules.)
 const RULES: [MailClass, string[]][] = [
-  [
-    "rejection",
-    [
-      "unfortunately",
-      "not moving forward",
-      "other candidates",
-      "decided not to proceed",
-      "will not be proceeding",
-    ],
-  ],
   ["offer", ["pleased to offer", "offer of employment"]],
   [
     "assessment",
@@ -94,16 +117,38 @@ const RULES: [MailClass, string[]][] = [
   ],
 ]
 
+const phrasesOf = (cls: MailClass) => RULES.find(([c]) => c === cls)?.[1] ?? []
+// What speaks against a weak rejection phrase: any positive class, and the two
+// openers of good news.
+const POSITIVE = [
+  ...phrasesOf("offer"),
+  ...phrasesOf("assessment"),
+  ...phrasesOf("interview_invite"),
+  ...phrasesOf("recruiter_screen"),
+  "congratulations",
+  "pleased to",
+]
+// What speaks even against a strong rejection phrase: an offer.
+const DECISIVE = [...phrasesOf("offer"), "congratulations"]
+
 export function classifyByRules(
   subject: string,
   snippet: string,
   from: string,
 ): { class: MailClass; confidence: number } | null {
   const text = plain(`${clip(subject)}\n${clip(snippet)}\n${clip(from)}`)
+  const has = (phrases: string[]) => phrases.some((p) => text.includes(p))
+
+  // A rejection needs a plain phrase and no offer in the same mail, or a weak
+  // phrase and nothing positive and no "we cannot reply to each of you". (A
+  // strong rejection that mentions the interview it follows is still one.)
+  const rejection = has(STRONG_REJECTION)
+    ? !has(DECISIVE)
+    : has(WEAK_REJECTION) && !has(NO_INDIVIDUAL_REPLY) && !has(POSITIVE)
+  if (rejection) return { class: "rejection", confidence: RULE_CONFIDENCE }
+
   for (const [cls, phrases] of RULES) {
-    if (phrases.some((p) => text.includes(p))) {
-      return { class: cls, confidence: RULE_CONFIDENCE }
-    }
+    if (has(phrases)) return { class: cls, confidence: RULE_CONFIDENCE }
   }
   return null
 }

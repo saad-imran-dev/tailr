@@ -134,6 +134,125 @@ describe("classifyByRules", () => {
   })
 })
 
+describe("classifyByRules: a rejection phrase is not enough on its own", () => {
+  const cls = (subject: string, snippet = "") =>
+    classifyByRules(subject, snippet, "hr@acme.com")?.class ?? null
+
+  it("an offer that mentions the other candidates is an offer", () => {
+    expect(
+      cls(
+        "We are pleased to offer you the position",
+        "We chose you from among the other candidates",
+      ),
+    ).toBe("offer")
+    expect(
+      cls(
+        "Offer of employment",
+        "Unfortunately the start date moved. You beat the other candidates",
+      ),
+    ).toBe("offer")
+  })
+
+  it("an invitation, a screen or an assessment that says 'unfortunately' keeps its class", () => {
+    expect(
+      cls(
+        "Unfortunately the slot changed",
+        "Interview with the team on Monday",
+      ),
+    ).toBe("interview_invite")
+    expect(
+      cls("Please book a time", "Unfortunately we had many other candidates"),
+    ).toBe("interview_invite")
+    expect(
+      cls(
+        "Unfortunately we cannot reply to everyone",
+        "Please complete the coding challenge",
+      ),
+    ).toBe("assessment")
+    expect(
+      cls("Unfortunately busy week", "Do you have time for a quick call?"),
+    ).toBe("recruiter_screen")
+  })
+
+  it("'congratulations' and 'pleased to' take the weak rejection phrases away, and leave no rule hit of their own", () => {
+    expect(
+      cls("Congratulations!", "Unfortunately there were other candidates"),
+    ).toBeNull()
+    expect(
+      cls(
+        "We are pleased to share news",
+        "Unfortunately there were other candidates",
+      ),
+    ).toBeNull()
+  })
+
+  it("an automatic reply that says it cannot answer each applicant is an acknowledgement, not a rejection", () => {
+    for (const text of [
+      "Unfortunately we cannot reply to every application individually",
+      "Unfortunately we are unable to reply to each applicant",
+      "Unfortunately we cannot respond individually",
+      "Unfortunately we will not be able to respond to every candidate",
+      "Unfortunately we can't reply to all applications",
+    ]) {
+      expect(cls("Thank you for applying", text), text).toBe("acknowledgement")
+    }
+  })
+
+  it("a real rejection stays a rejection, also after a thank you for applying", () => {
+    expect(
+      cls(
+        "Thank you for applying",
+        "Unfortunately we are not moving forward with your application",
+      ),
+    ).toBe("rejection")
+    expect(
+      cls(
+        "Update",
+        "Unfortunately we have decided to go with other candidates",
+      ),
+    ).toBe("rejection")
+    expect(cls("Your application", "We have decided not to proceed")).toBe(
+      "rejection",
+    )
+  })
+
+  it("a strong rejection after an interview is still a rejection (the mail names the interview)", () => {
+    expect(
+      cls(
+        "Following your interview with Sarah",
+        "we have decided not to proceed",
+      ),
+    ).toBe("rejection")
+    expect(cls("Chat with the team", "we are not moving forward")).toBe(
+      "rejection",
+    )
+    expect(
+      cls(
+        "Next steps",
+        "Unfortunately we will not be proceeding. Book a time to hear feedback",
+      ),
+    ).toBe("rejection")
+  })
+
+  it("only an offer phrase or 'congratulations' outranks a strong rejection", () => {
+    expect(
+      cls(
+        "We are pleased to offer you the role",
+        "we are not moving forward with the other plan",
+      ),
+    ).toBe("offer")
+    expect(
+      cls("Congratulations", "we will not be proceeding with anyone else"),
+    ).toBeNull()
+  })
+
+  it("an automatic-reply sentence does not hide a strong rejection phrase", () => {
+    expect(
+      cls("Update", "We cannot reply individually. We are not moving forward"),
+    ).toBe("rejection")
+  })
+})
+
 describe("classifyMail", () => {
   it("uses the rules first and never calls the model for a rule hit", async () => {
     const llm = fakeLlm({ class: "offer", confidence: 0.9 })

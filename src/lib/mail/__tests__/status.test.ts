@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest"
 import { APPLICATION_STATUSES } from "../../apply/status"
 import { MAIL_CLASSES } from "../classify"
-import { STATUS_RANK, isReply, nextStatus } from "../status"
+import {
+  AUTOMATIC_CLASSES,
+  STATUS_RANK,
+  isAutomatic,
+  isReply,
+  nextStatus,
+  planStatusChange,
+} from "../status"
 
 describe("STATUS_RANK", () => {
   it("has the plan's ranks and only statuses of the shared vocabulary", () => {
@@ -41,6 +48,32 @@ describe("nextStatus", () => {
     expect(nextStatus("offer", "interview_invite")).toBe("offer")
     expect(nextStatus("interview", "recruiter_screen")).toBe("interview")
     expect(nextStatus("rejected", "acknowledgement")).toBe("rejected")
+  })
+
+  it("a rejection is not final: a screen, an assessment or an interview invitation can follow it", () => {
+    expect(nextStatus("rejected", "interview_invite")).toBe("interview")
+    expect(nextStatus("rejected", "recruiter_screen")).toBe("screen")
+    expect(nextStatus("rejected", "assessment")).toBe("assessment")
+    expect(nextStatus("rejected", "offer")).toBe("offer")
+  })
+
+  it("but a late acknowledgement, other mail or a second rejection leave it", () => {
+    expect(nextStatus("rejected", "acknowledgement")).toBe("rejected")
+    expect(nextStatus("rejected", "info_request")).toBe("rejected")
+    expect(nextStatus("rejected", "other")).toBe("rejected")
+    expect(nextStatus("rejected", "rejection")).toBe("rejected")
+  })
+
+  it("an offer is not replaced by anything that follows", () => {
+    for (const cls of [
+      "interview_invite",
+      "recruiter_screen",
+      "assessment",
+      "rejection",
+      "acknowledgement",
+    ] as const) {
+      expect(nextStatus("offer", cls), cls).toBe("offer")
+    }
   })
 
   it("keeps the status of the same rank (assessment and screen are both 3)", () => {
@@ -91,6 +124,138 @@ describe("isReply", () => {
       expect(isReply(cls), cls).toBe(
         cls !== "acknowledgement" && cls !== "other",
       )
+    }
+  })
+})
+
+describe("what may change a status by itself", () => {
+  it("only five classes: acknowledgement, screen, interview invitation, assessment and information request", () => {
+    expect([...AUTOMATIC_CLASSES].sort()).toEqual([
+      "acknowledgement",
+      "assessment",
+      "info_request",
+      "interview_invite",
+      "recruiter_screen",
+    ])
+    for (const cls of MAIL_CLASSES)
+      expect(isAutomatic(cls), cls).toBe(AUTOMATIC_CLASSES.includes(cls))
+    expect(isAutomatic("rejection")).toBe(false)
+    expect(isAutomatic("offer")).toBe(false)
+    expect(isAutomatic("other")).toBe(false)
+  })
+})
+
+describe("planStatusChange", () => {
+  const alias = { how: "alias", source: "rules" } as const
+  const plan = (
+    current: string,
+    cls: Parameters<typeof nextStatus>[1],
+    evidence: {
+      how: "alias" | "company" | "none"
+      source: "rules" | "llm" | "none"
+    } = alias,
+    applied = true,
+  ) => planStatusChange({ current, cls, ...evidence, applied })
+
+  it("applies an automatic class by itself when the mail names the packet by its alias and a rule classified it", () => {
+    expect(plan("applied", "acknowledgement")).toEqual({
+      apply: "acknowledged",
+      suggest: null,
+    })
+    expect(plan("acknowledged", "interview_invite")).toEqual({
+      apply: "interview",
+      suggest: null,
+    })
+    expect(plan("applied", "recruiter_screen")).toEqual({
+      apply: "screen",
+      suggest: null,
+    })
+    expect(plan("acknowledged", "assessment")).toEqual({
+      apply: "assessment",
+      suggest: null,
+    })
+    // Screen and assessment have the same rank: one after the other changes nothing.
+    expect(plan("screen", "assessment")).toEqual({ apply: null, suggest: null })
+    // info_request has no status of its own: nothing to change.
+    expect(plan("applied", "info_request")).toEqual({
+      apply: null,
+      suggest: null,
+    })
+  })
+
+  it("never applies a rejection or an offer by itself: they are suggestions to confirm", () => {
+    expect(plan("applied", "rejection")).toEqual({
+      apply: null,
+      suggest: "rejected",
+    })
+    expect(plan("interview", "rejection")).toEqual({
+      apply: null,
+      suggest: "rejected",
+    })
+    expect(plan("interview", "offer")).toEqual({
+      apply: null,
+      suggest: "offer",
+    })
+    expect(plan("rejected", "offer")).toEqual({ apply: null, suggest: "offer" })
+  })
+
+  it("a reversal of a rejection is automatic when it comes by alias and a rule", () => {
+    expect(plan("rejected", "interview_invite")).toEqual({
+      apply: "interview",
+      suggest: null,
+    })
+  })
+
+  it("is only a suggestion when the mail was matched by a company name or classified by the model", () => {
+    for (const evidence of [
+      { how: "company", source: "rules" },
+      { how: "alias", source: "llm" },
+      { how: "company", source: "llm" },
+      { how: "none", source: "rules" },
+      { how: "alias", source: "none" },
+    ] as const) {
+      expect(
+        plan("applied", "acknowledgement", evidence),
+        JSON.stringify(evidence),
+      ).toEqual({
+        apply: null,
+        suggest: "acknowledged",
+      })
+    }
+  })
+
+  it("does nothing for a packet that was never applied to: the mail is only recorded", () => {
+    for (const cls of MAIL_CLASSES) {
+      expect(plan("prepared", cls, alias, false), cls).toEqual({
+        apply: null,
+        suggest: null,
+      })
+    }
+  })
+
+  it("suggests nothing when the status would not change, or is final", () => {
+    expect(plan("interview", "acknowledgement")).toEqual({
+      apply: null,
+      suggest: null,
+    })
+    expect(plan("offer", "rejection")).toEqual({ apply: null, suggest: null })
+    expect(plan("no_response", "interview_invite")).toEqual({
+      apply: null,
+      suggest: null,
+    })
+    expect(plan("withdrawn", "offer")).toEqual({ apply: null, suggest: null })
+  })
+
+  it("never returns a status outside the vocabulary", () => {
+    for (const from of APPLICATION_STATUSES) {
+      for (const cls of MAIL_CLASSES) {
+        const out = plan(from, cls)
+        for (const status of [out.apply, out.suggest]) {
+          if (status !== null)
+            expect(APPLICATION_STATUSES as readonly string[]).toContain(status)
+        }
+        expect(out.apply !== null && out.suggest !== null).toBe(false)
+      }
     }
   })
 })
