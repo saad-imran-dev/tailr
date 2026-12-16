@@ -1,0 +1,519 @@
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+// MailSync as an in-memory table with the unique index on folder; recordMail and
+// markStale are fakes (their own behaviour is tested in effects.test.ts and,
+// against the real database, in scripts/e2e-check.ts).
+const { table, prismaMock, effects } = vi.hoisted(() => {
+  type Row = {
+    id: string
+    folder: string
+    uidValidity: string
+    lastUid: number
+  }
+  const table = new Map<string, Row>()
+  let n = 0
+  const prismaMock = {
+    mailSync: {
+      findUnique: vi.fn(
+        async ({ where }: { where: { folder: string } }) =>
+          table.get(where.folder) ?? null,
+      ),
+      create: vi.fn(async ({ data }: { data: Omit<Row, "id"> }) => {
+        if (table.has(data.folder))
+          throw Object.assign(new Error("unique"), { code: "P2002" })
+        const row = { id: `r${++n}`, ...data }
+        table.set(data.folder, row)
+        return row
+      }),
+      updateMany: vi.fn(
+        async ({
+          where,
+          data,
+        }: {
+          where: { folder: string; uidValidity: { lt: string } }
+          data: Partial<Row>
+        }) => {
+          const row = table.get(where.folder)
+          if (!row || !(row.uidValidity < where.uidValidity.lt))
+            return { count: 0 }
+          Object.assign(row, data)
+          return { count: 1 }
+        },
+      ),
+      upsert: vi.fn(
+        async ({
+          where,
+          create,
+          update,
+        }: {
+          where: { folder: string }
+          create: Omit<Row, "id">
+          update: Partial<Row>
+        }) => {
+          const row = table.get(where.folder)
+          if (row) return Object.assign(row, update)
+          const made = { id: `r${++n}`, ...create }
+          table.set(create.folder, made)
+          return made
+        },
+      ),
+      deleteMany: vi.fn(
+        async ({
+          where,
+        }: { where: { folder: string; uidValidity: string } }) => {
+          const row = table.get(where.folder)
+          if (row && row.uidValidity === where.uidValidity) {
+            table.delete(where.folder)
+            return { count: 1 }
+          }
+          return { count: 0 }
+        },
+      ),
+    },
+  }
+  const effects = { recordMail: vi.fn(), markStale: vi.fn() }
+  return { table, prismaMock, effects }
+})
+vi.mock("@/lib/prisma", () => ({ prisma: prismaMock }))
+vi.mock("../../prisma", () => ({ prisma: prismaMock }))
+vi.mock("../effects", () => effects)
+
+import {
+  type FetchResult,
+  MailError,
+  type MailSource,
+  type RawMail,
+} from "../imap"
+import { formatSummary, syncMailbox } from "../sync"
+
+const NOW = new Date("2026-12-16T12:00:00Z")
+const mail = (uid: number, over: Partial<RawMail> = {}): RawMail => ({
+  uid,
+  messageId: `<m${uid}@x>`,
+  receivedAt: new Date("2026-12-15T09:00:00Z"),
+  from: "hr@acme.example",
+  to: ["saad+abc@example.com"],
+  subject: `Subject number ${uid} CONFIDENTIAL`,
+  text: `Body of mail ${uid} CONFIDENTIAL`,
+  ...over,
+})
+const result = (
+  uids: number[],
+  over: Partial<FetchResult> = {},
+): FetchResult => ({
+  uidValidity: "100",
+  mails: uids.map((u) => mail(u)),
+  skipped: [],
+  lastUid: uids.length > 0 ? Math.max(...uids) : 0,
+  more: false,
+  ...over,
+})
+function fakeSource(
+  per: Record<
+    string,
+    {
+      validity?: string
+      fetch: (last: number) => FetchResult | Promise<FetchResult>
+    }
+  >,
+) {
+  const fetchSince = vi.fn(async (folder: string, last: number) =>
+    per[folder].fetch(last),
+  )
+  const uidValidity = vi.fn(
+    async (folder: string) => per[folder].validity ?? "100",
+  )
+  const source: MailSource = {
+    folders: () => Object.keys(per),
+    uidValidity,
+    fetchSince,
+  }
+  return { source, fetchSince, uidValidity }
+}
+const stored = (id = "ev1") => ({
+  kind: "stored" as const,
+  eventId: id,
+  applicationId: "app1",
+  how: "alias" as const,
+  class: "interview_invite" as const,
+  confidence: 0.9,
+  source: "rules" as const,
+  applied: "interview",
+  suggested: null,
+  firstReply: true,
+  lateReply: false,
+})
+const deps = (source: MailSource, over: Record<string, unknown> = {}) => ({
+  source,
+  now: () => NOW,
+  mailbox: "saad@example.com",
+  ...over,
+})
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  table.clear()
+  effects.recordMail.mockReset()
+  effects.recordMail.mockImplementation(async () => stored())
+  effects.markStale.mockReset()
+  effects.markStale.mockResolvedValue(0)
+})
+
+describe("the sync loop", () => {
+  it("records each message with its folder, the addresses as an array, and the injected clock; then marks stale ones", async () => {
+    effects.markStale.mockResolvedValue(2)
+    const { source } = fakeSource({ INBOX: { fetch: () => result([1, 2]) } })
+    const out = await syncMailbox(deps(source))
+    expect(effects.recordMail).toHaveBeenCalledTimes(2)
+    const [m, d] = effects.recordMail.mock.calls[0]
+    expect(m).toMatchObject({
+      messageId: "<m1@x>",
+      folder: "INBOX",
+      to: ["saad+abc@example.com"],
+      subject: expect.stringContaining("Subject number 1"),
+    })
+    expect(d.mailbox).toBe("saad@example.com")
+    expect(d.now()).toEqual(NOW)
+    expect(effects.markStale).toHaveBeenCalledWith(NOW)
+    expect(out.staleMarked).toBe(2)
+  })
+
+  it("counts what happened, and the summary has no mail text", async () => {
+    effects.recordMail
+      .mockResolvedValueOnce(stored("a"))
+      .mockResolvedValueOnce({ kind: "duplicate", eventId: "b" })
+      .mockResolvedValueOnce({
+        ...stored("c"),
+        applicationId: null,
+        applied: null,
+        suggested: "rejected",
+        firstReply: false,
+      })
+      .mockResolvedValueOnce({ ...stored("d"), applied: null, lateReply: true })
+    const { source } = fakeSource({
+      INBOX: {
+        fetch: () =>
+          result([1, 2, 3, 4], {
+            skipped: [{ uid: 5, code: "message_too_large" }],
+            lastUid: 5,
+          }),
+      },
+    })
+    const out = await syncMailbox(deps(source))
+    expect(out.folders).toEqual([
+      {
+        folder: "INBOX",
+        fetched: 4,
+        stored: 3,
+        duplicates: 1,
+        matched: 2,
+        unmatched: 1,
+        applied: 1,
+        suggested: 1,
+        lateReplies: 1,
+        skipped: 1,
+        warnings: ["message_too_large"],
+        complete: true,
+      },
+    ])
+    expect(JSON.stringify(out)).not.toMatch(/CONFIDENTIAL|hr@acme|saad\+abc/)
+    expect(formatSummary(out).join("\n")).not.toMatch(/CONFIDENTIAL|hr@acme/)
+    expect(formatSummary(out).join("\n")).toContain("INBOX")
+  })
+
+  it("saves the cursor after a folder: the highest UID looked at, skipped ones too, and the validity", async () => {
+    const { source } = fakeSource({
+      INBOX: {
+        fetch: () =>
+          result([1, 2], {
+            skipped: [{ uid: 3, code: "message_unparsable" }],
+            lastUid: 3,
+          }),
+      },
+    })
+    await syncMailbox(deps(source))
+    expect(table.get("INBOX")).toMatchObject({ uidValidity: "100", lastUid: 3 })
+  })
+
+  it("reads from the cursor next time: incremental", async () => {
+    table.set("INBOX", {
+      id: "r",
+      folder: "INBOX",
+      uidValidity: "100",
+      lastUid: 40,
+    })
+    const { source, fetchSince } = fakeSource({
+      INBOX: { fetch: () => result([41]) },
+    })
+    await syncMailbox(deps(source))
+    expect(fetchSince).toHaveBeenCalledWith("INBOX", 40)
+    expect(table.get("INBOX")?.lastUid).toBe(41)
+  })
+
+  it("starts from zero when UIDVALIDITY changed, and stores the new number", async () => {
+    table.set("INBOX", {
+      id: "r",
+      folder: "INBOX",
+      uidValidity: "100",
+      lastUid: 40,
+    })
+    const { source, fetchSince } = fakeSource({
+      INBOX: {
+        validity: "200",
+        fetch: () => result([1, 2], { uidValidity: "200" }),
+      },
+    })
+    await syncMailbox(deps(source))
+    expect(fetchSince).toHaveBeenCalledWith("INBOX", 0)
+    expect(table.get("INBOX")).toMatchObject({ uidValidity: "200", lastUid: 2 })
+  })
+
+  it("starts from zero the first time a folder is seen", async () => {
+    const { source, fetchSince } = fakeSource({
+      INBOX: { fetch: () => result([]) },
+    })
+    await syncMailbox(deps(source))
+    expect(fetchSince).toHaveBeenCalledWith("INBOX", 0)
+  })
+
+  it("does not move the cursor if the validity changed between the two reads", async () => {
+    table.set("INBOX", {
+      id: "r",
+      folder: "INBOX",
+      uidValidity: "100",
+      lastUid: 40,
+    })
+    const { source } = fakeSource({
+      INBOX: { fetch: () => result([41], { uidValidity: "999" }) },
+    })
+    const out = await syncMailbox(deps(source))
+    expect(effects.recordMail).not.toHaveBeenCalled()
+    expect(table.get("INBOX")).toMatchObject({
+      uidValidity: "100",
+      lastUid: 40,
+    })
+    expect(out.folders[0].warnings).toContain("uidvalidity_changed")
+    expect(out.folders[0].complete).toBe(false)
+  })
+
+  it("stops a folder at a message that could not be stored, and the cursor stays before it", async () => {
+    effects.recordMail
+      .mockResolvedValueOnce(stored())
+      .mockRejectedValueOnce(new Error("database said: secret detail"))
+    const { source } = fakeSource({ INBOX: { fetch: () => result([1, 2, 3]) } })
+    const out = await syncMailbox(deps(source))
+    expect(effects.recordMail).toHaveBeenCalledTimes(2)
+    expect(table.get("INBOX")?.lastUid).toBe(1)
+    expect(out.folders[0].warnings).toContain("record_failed")
+    expect(out.folders[0].complete).toBe(false)
+    expect(JSON.stringify(out)).not.toContain("secret detail")
+    // The next run starts again at the failed one.
+  })
+
+  it("a message with no id is counted as skipped and the cursor goes past it", async () => {
+    effects.recordMail.mockResolvedValueOnce({
+      kind: "skipped",
+      reason: "no_message_id",
+    })
+    const { source } = fakeSource({ INBOX: { fetch: () => result([1]) } })
+    const out = await syncMailbox(deps(source))
+    expect(out.folders[0]).toMatchObject({ skipped: 1, stored: 0 })
+    expect(out.folders[0].warnings).toContain("no_message_id")
+    expect(table.get("INBOX")?.lastUid).toBe(1)
+  })
+
+  it("a mail the effects refuse (bad_mail) is a coded warning, and the folder goes on past it", async () => {
+    effects.recordMail
+      .mockResolvedValueOnce({ kind: "skipped", reason: "bad_mail" })
+      .mockResolvedValueOnce(stored("b"))
+    const { source } = fakeSource({ INBOX: { fetch: () => result([1, 2]) } })
+    const out = await syncMailbox(deps(source))
+    expect(effects.recordMail).toHaveBeenCalledTimes(2)
+    expect(out.folders[0]).toMatchObject({
+      skipped: 1,
+      stored: 1,
+      complete: true,
+    })
+    expect(out.folders[0].warnings).toContain("bad_mail")
+    expect(table.get("INBOX")?.lastUid).toBe(2)
+  })
+
+  it("keeps going with the next folder when one is not on the server", async () => {
+    const { source } = fakeSource({
+      INBOX: { fetch: () => result([1]) },
+      Spam: {
+        fetch: () => {
+          throw new MailError("imap_folder_unavailable")
+        },
+      },
+    })
+    const out = await syncMailbox(deps(source))
+    expect(out.folders.map((f) => [f.folder, f.warnings])).toEqual([
+      ["INBOX", []],
+      ["Spam", ["imap_folder_unavailable"]],
+    ])
+    expect(table.get("INBOX")?.lastUid).toBe(1)
+  })
+
+  it("a connection or login failure is thrown as its code, and the lock is released", async () => {
+    const { source } = fakeSource({
+      INBOX: {
+        fetch: () => {
+          throw new MailError("imap_auth_failed")
+        },
+      },
+    })
+    await expect(syncMailbox(deps(source))).rejects.toMatchObject({
+      code: "imap_auth_failed",
+    })
+    expect(table.size).toBe(0)
+  })
+
+  it("any other failure is a coded sync_failed with none of its text", async () => {
+    const { source } = fakeSource({
+      INBOX: {
+        fetch: () => {
+          throw new Error("boom password=hunter2")
+        },
+      },
+    })
+    const err = await syncMailbox(deps(source)).catch((e) => e)
+    expect(err).toMatchObject({ code: "sync_failed" })
+    expect(String(err.message)).not.toContain("hunter2")
+    expect(table.size).toBe(0)
+  })
+
+  it("stops between messages when the overall time is up, with a warning, and the cursor stays where it got to", async () => {
+    let t = NOW.getTime()
+    const clock = () => new Date(t)
+    effects.recordMail.mockImplementation(async () => {
+      t += 100_000
+      return stored()
+    })
+    const { source } = fakeSource({
+      INBOX: { fetch: () => result([1, 2, 3, 4]) },
+    })
+    const out = await syncMailbox(
+      deps(source, { now: clock, limits: { overallMs: 150_000 } }),
+    )
+    expect(effects.recordMail.mock.calls.length).toBeLessThan(4)
+    expect(out.folders[0].warnings).toContain("sync_deadline")
+    expect(out.folders[0].complete).toBe(false)
+    expect(table.get("INBOX")?.lastUid).toBe(
+      effects.recordMail.mock.calls.length,
+    )
+  })
+})
+
+describe("before anything is touched", () => {
+  it("a missing APPLICATION_MAILBOX is a coded error and the source is never used", async () => {
+    const { source, uidValidity, fetchSince } = fakeSource({
+      INBOX: { fetch: () => result([]) },
+    })
+    await expect(
+      syncMailbox({ source, now: () => NOW, mailbox: "" }),
+    ).rejects.toMatchObject({
+      code: "mailbox_env_missing",
+      message: expect.stringContaining("APPLICATION_MAILBOX"),
+    })
+    expect(uidValidity).not.toHaveBeenCalled()
+    expect(fetchSince).not.toHaveBeenCalled()
+    expect(table.size).toBe(0)
+  })
+
+  it("with no source given, the mailbox settings come from the env passed in: missing ones are coded", async () => {
+    await expect(
+      syncMailbox({
+        env: {
+          APPLICATION_MAILBOX: "saad@example.com",
+        } as unknown as NodeJS.ProcessEnv,
+        now: () => NOW,
+      }),
+    ).rejects.toMatchObject({ code: "imap_env_missing" })
+    expect(table.size).toBe(0)
+  })
+})
+
+describe("one sync at a time", () => {
+  it("a second run while the first is going is refused, and the first is not disturbed", async () => {
+    let release: (r: FetchResult) => void = () => {}
+    const gate = new Promise<FetchResult>((r) => {
+      release = r
+    })
+    const slow = fakeSource({ INBOX: { fetch: () => gate } })
+    const first = syncMailbox(deps(slow.source))
+    await new Promise((r) => setTimeout(r, 10))
+    const other = fakeSource({ INBOX: { fetch: () => result([9]) } })
+    await expect(syncMailbox(deps(other.source))).rejects.toMatchObject({
+      code: "sync_busy",
+    })
+    expect(other.uidValidity).not.toHaveBeenCalled()
+    release(result([1]))
+    await first
+    // Released: the next one runs.
+    await expect(syncMailbox(deps(other.source))).resolves.toBeDefined()
+    expect(table.has("__sync_lock__")).toBe(false)
+  })
+
+  it("two at the same moment: exactly one runs", async () => {
+    const a = fakeSource({
+      INBOX: {
+        fetch: async () => {
+          await new Promise((r) => setTimeout(r, 20))
+          return result([1])
+        },
+      },
+    })
+    const b = fakeSource({
+      INBOX: {
+        fetch: async () => {
+          await new Promise((r) => setTimeout(r, 20))
+          return result([1])
+        },
+      },
+    })
+    const out = await Promise.allSettled([
+      syncMailbox(deps(a.source)),
+      syncMailbox(deps(b.source)),
+    ])
+    expect(out.map((o) => o.status).sort()).toEqual(["fulfilled", "rejected"])
+  })
+
+  it("a lock left by a crashed run is taken over once it has expired, and not before", async () => {
+    const live = new Date(NOW.getTime() + 60_000).toISOString()
+    table.set("__sync_lock__", {
+      id: "l",
+      folder: "__sync_lock__",
+      uidValidity: `${live}|x`,
+      lastUid: 0,
+    })
+    const { source } = fakeSource({ INBOX: { fetch: () => result([]) } })
+    await expect(syncMailbox(deps(source))).rejects.toMatchObject({
+      code: "sync_busy",
+    })
+    const old = new Date(NOW.getTime() - 60_000).toISOString()
+    table.set("__sync_lock__", {
+      id: "l",
+      folder: "__sync_lock__",
+      uidValidity: `${old}|x`,
+      lastUid: 0,
+    })
+    await expect(syncMailbox(deps(source))).resolves.toBeDefined()
+    expect(table.has("__sync_lock__")).toBe(false)
+  })
+
+  it("the lock is released when the run fails", async () => {
+    effects.markStale.mockRejectedValueOnce(new Error("db down"))
+    const { source } = fakeSource({ INBOX: { fetch: () => result([]) } })
+    await expect(syncMailbox(deps(source))).rejects.toMatchObject({
+      code: "sync_failed",
+    })
+    expect(table.has("__sync_lock__")).toBe(false)
+  })
+
+  it("never lets the lock row be used as a folder", async () => {
+    const { source } = fakeSource({ INBOX: { fetch: () => result([]) } })
+    await syncMailbox(deps(source))
+    expect([...table.keys()]).not.toContain("__sync_lock__")
+  })
+})

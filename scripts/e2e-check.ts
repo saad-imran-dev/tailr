@@ -1492,6 +1492,250 @@ INSERT INTO "EmailEvent" (id, "messageId", folder, "receivedAt", "fromAddr", sub
   )
 }
 
+// ------------------------------------------------------------ mail sync
+// The sync loop against the real database with a fake mailbox (no network): the
+// same messages twice, a changed UIDVALIDITY, two runs at once, and the command.
+
+async function partMailSync() {
+  const { prisma } = await import("../src/lib/prisma")
+  const { syncMailbox } = await import("../src/lib/mail/sync")
+  type Source = import("../src/lib/mail/imap").MailSource
+  type Mail = import("../src/lib/mail/imap").RawMail
+  const NOW = new Date("2026-12-16T12:00:00Z")
+  const MAILBOX = "saad@example.com"
+  const job = await prisma.jobPosting.create({
+    data: {
+      source: "e2e",
+      externalId: "mail-sync-e2e",
+      url: "https://jobs.example/sync",
+      company: "Syncco",
+      title: "Engineer",
+      description: "x",
+      dedupeKey: "mail-sync-e2e",
+    },
+  })
+  const app = await prisma.application.create({
+    data: {
+      jobId: job.id,
+      status: "applied",
+      alias: "e2esync00000001",
+      appliedAt: new Date("2026-12-10T09:00:00Z"),
+    },
+  })
+  const mail = (uid: number, subject: string): Mail => ({
+    uid,
+    messageId: `<sync-${uid}@mail.example>`,
+    receivedAt: new Date("2026-12-15T09:00:00Z"),
+    from: "hr@mail.example",
+    to: [`saad+${app.id}@example.com`],
+    subject,
+    text: "Hello",
+  })
+  const messages = [
+    mail(1, "Thank you for applying"),
+    mail(2, "We would like to schedule an interview PRIVATE-SUBJECT"),
+    mail(3, "Newsletter"),
+  ]
+  const calls: number[] = []
+  let validity = "100"
+  const source: Source = {
+    folders: () => ["INBOX"],
+    uidValidity: async () => validity,
+    // A server that always returns everything above the cursor.
+    fetchSince: async (_f, last) => {
+      calls.push(last)
+      const mails = messages.filter((m) => m.uid > last)
+      return {
+        uidValidity: validity,
+        mails,
+        skipped: [],
+        lastUid: mails.length > 0 ? mails[mails.length - 1].uid : last,
+        more: false,
+      }
+    },
+  }
+  const deps = { source, now: () => NOW, mailbox: MAILBOX }
+
+  await step(
+    "sync stores each message once, applies the safe effects, saves the cursor",
+    async () => {
+      const out = await syncMailbox(deps)
+      const f = out.folders[0]
+      check(
+        f.stored === 3 && f.matched === 3 && f.duplicates === 0,
+        JSON.stringify(f),
+      )
+      const row = await prisma.application.findUniqueOrThrow({
+        where: { id: app.id },
+      })
+      check(
+        row.status === "interview" && row.firstReplyAt !== null,
+        `${row.status}`,
+      )
+      const cursor = await prisma.mailSync.findUniqueOrThrow({
+        where: { folder: "INBOX" },
+      })
+      check(
+        cursor.lastUid === 3 && cursor.uidValidity === "100",
+        JSON.stringify(cursor),
+      )
+      check(
+        !JSON.stringify(out).includes("PRIVATE-SUBJECT"),
+        "summary has mail text",
+      )
+      check(
+        (await prisma.mailSync.count({
+          where: { folder: "__sync_lock__" },
+        })) === 0,
+        "lock left behind",
+      )
+      return "3 stored, status interview, cursor 3"
+    },
+  )
+
+  await step(
+    "the same messages fetched again are duplicates and change nothing",
+    async () => {
+      // Put the packet back, then force the cursor back so everything is fetched again.
+      await prisma.application.update({
+        where: { id: app.id },
+        data: { status: "applied", firstReplyAt: null },
+      })
+      await prisma.mailSync.update({
+        where: { folder: "INBOX" },
+        data: { lastUid: 0 },
+      })
+      const out = await syncMailbox(deps)
+      const f = out.folders[0]
+      check(f.stored === 0 && f.duplicates === 3, JSON.stringify(f))
+      const row = await prisma.application.findUniqueOrThrow({
+        where: { id: app.id },
+      })
+      check(
+        row.status === "applied" && row.firstReplyAt === null,
+        "an effect was applied twice",
+      )
+      check(
+        (await prisma.emailEvent.count({
+          where: { applicationId: app.id },
+        })) === 3,
+        "events duplicated",
+      )
+      return "3 duplicates, 3 events"
+    },
+  )
+
+  await step(
+    "an unchanged UIDVALIDITY reads from the cursor; a changed one starts over",
+    async () => {
+      calls.length = 0
+      await syncMailbox(deps)
+      check(calls[0] === 3, `cursor read from ${calls[0]}`)
+      validity = "200"
+      await syncMailbox(deps)
+      check(calls[1] === 0, `after a change read from ${calls[1]}`)
+      const cursor = await prisma.mailSync.findUniqueOrThrow({
+        where: { folder: "INBOX" },
+      })
+      check(cursor.uidValidity === "200", `stored ${cursor.uidValidity}`)
+      check(
+        (await prisma.emailEvent.count({
+          where: { applicationId: app.id },
+        })) === 3,
+        "events duplicated",
+      )
+      return "restart from 0, new validity stored"
+    },
+  )
+
+  await step(
+    "two runs at the same moment: one runs, the other is refused as busy",
+    async () => {
+      const slow: Source = {
+        ...source,
+        fetchSince: async (f, last) => {
+          await new Promise((r) => setTimeout(r, 300))
+          return source.fetchSince(f, last)
+        },
+      }
+      const out = await Promise.allSettled([
+        syncMailbox({ ...deps, source: slow }),
+        syncMailbox({ ...deps, source: slow }),
+      ])
+      const statuses = out
+        .map((o) => o.status)
+        .sort()
+        .join()
+      check(statuses === "fulfilled,rejected", statuses)
+      const rejected = out.find(
+        (o) => o.status === "rejected",
+      ) as PromiseRejectedResult
+      check(rejected.reason?.code === "sync_busy", `${rejected.reason?.code}`)
+      check(
+        (await prisma.mailSync.count({
+          where: { folder: "__sync_lock__" },
+        })) === 0,
+        "lock left behind",
+      )
+      return "1 ran, 1 sync_busy, lock released"
+    },
+  )
+
+  await step(
+    "a lock left by a crashed run is taken over once expired",
+    async () => {
+      await prisma.mailSync.create({
+        data: {
+          folder: "__sync_lock__",
+          uidValidity: "2020-01-01T00:00:00.000Z|dead",
+          lastUid: 0,
+        },
+      })
+      await syncMailbox(deps)
+      check(
+        (await prisma.mailSync.count({
+          where: { folder: "__sync_lock__" },
+        })) === 0,
+        "lock left behind",
+      )
+      return "taken over and released"
+    },
+  )
+
+  await step(
+    "npm run mail:sync with a missing setting fails with a coded message and no connection",
+    async () => {
+      const env = {
+        ...process.env,
+        IMAP_HOST: "",
+        IMAP_USER: "u",
+        IMAP_PASSWORD: "TOPSECRET-PW",
+        APPLICATION_MAILBOX: MAILBOX,
+      }
+      let status = 0
+      let stderr = ""
+      try {
+        execFileSync(
+          join(REPO, "node_modules/.bin/tsx"),
+          [join(REPO, "scripts/mail-sync.ts")],
+          { env, cwd: REPO, stdio: "pipe" },
+        )
+      } catch (err) {
+        const e = err as { status?: number; stderr?: Buffer }
+        status = e.status ?? -1
+        stderr = String(e.stderr ?? "")
+      }
+      check(status === 1, `exit ${status}`)
+      check(
+        stderr.includes("imap_env_missing") && stderr.includes("IMAP_HOST"),
+        stderr,
+      )
+      check(!stderr.includes("TOPSECRET-PW"), "password printed")
+      return "exit 1, names IMAP_HOST"
+    },
+  )
+}
+
 // ------------------------------------------------------------ main
 
 async function main() {
@@ -1506,6 +1750,7 @@ async function main() {
       await partA({ work })
       await partB()
       await partMail()
+      await partMailSync()
       const { prisma } = await import("../src/lib/prisma")
       await prisma.$disconnect()
     })

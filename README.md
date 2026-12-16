@@ -8,7 +8,7 @@ What is built:
 - **Profile slice**: LinkedIn import (`/import`), a candidate-bullet generator fed by Shortcut and GitHub (`npm run gen:candidates`) with a review page (`/candidates`), and named CV variants (`/cv-variants`).
 - **Search and shortlist**: search profiles (`/search-profiles`), job discovery, scoring and the shortlist page (`/jobs`). See "Job search and shortlist".
 
-Not built yet: the apply engine and email tracking (`npm run mail:sync` and the IMAP variables in `.env.example` belong to that later work; the script does not exist yet).
+Email tracking is read-only: `npm run mail:sync` reads your mailbox and `/api/mail/sync` does the same from this machine (see "Mail tracking" below). The inbox page and insights are not built yet.
 
 ## Stack
 
@@ -217,10 +217,31 @@ The CV PDF renderer has two environment requirements (a packet is still made wit
 | `npm run portals:seed` | Load the company boards from `data/portals.seed.json` (safe to repeat) |
 | `npm run jobs:discover` | Run discovery for every enabled search profile and print the summary |
 | `npm run jobs:score` | Score the newest new jobs and print the summary and its counters |
-| `npm run mail:sync` | Not built yet (the script does not exist) |
+| `npm run mail:sync` | Read the mailbox once (read-only), record the replies and print counts. Needs `APPLICATION_MAILBOX` and the `IMAP_*` variables in `.env` (see "Mail tracking") |
 | `npx tsx --env-file=.env scripts/e2e-check.ts` | The end-to-end check above |
 
 Seeding wipes profile data, so on a non-empty database run `npx prisma db seed -- --force`.
+
+## Mail tracking
+
+Each packet has its own address (`you+<id>@your-domain`), so a reply names the application it belongs to. `npm run mail:sync` reads the mailbox those mails arrive in, stores a short record of each reply (sender, subject and the first 300 characters, never the full message and never attachments) and moves the application's status only when the evidence is good (see the ledger rules: the alias plus a phrase rule; a rejection, an offer or anything uncertain is only shown as a suggestion).
+
+Set these in `.env` (the app password is a secret: use an app-specific password, not your account password):
+
+| Variable | Meaning |
+|---|---|
+| `APPLICATION_MAILBOX` | The address packets use, such as `you@your-domain` (the alias is `you+<id>@your-domain`) |
+| `IMAP_HOST`, `IMAP_PORT` | The IMAP server and its TLS port (default `993`) |
+| `IMAP_USER`, `IMAP_PASSWORD` | The login. Read only from the environment; never logged, stored or sent to a page |
+| `IMAP_FOLDERS` | `INBOX` and one spam folder, for example `INBOX,[Gmail]/Spam`. Any other folder is refused |
+
+What it will and will not do:
+
+- **Read-only.** It opens the folders read-only and fetches with `BODY.PEEK`, so nothing is marked as read, and it never sets a flag, moves, copies, deletes or sends anything.
+- **TLS always.** The connection uses TLS from the first byte and the server certificate is checked. There is no setting to turn that off.
+- **Bounded.** At most 100 messages per folder per run (the first run takes the newest), messages over 1 MB are skipped, there are timeouts on the connection and on the whole run, and only one sync runs at a time (a lock in the database, so the command and the route exclude each other). A UID cursor per folder makes later runs incremental; if the server changes the folder's `UIDVALIDITY` the folder is read again from the newest messages (messages already stored are recognised by their Message-ID and ignored).
+- **Errors are codes.** A failure prints a code and a fixed message such as `Set IMAP_PASSWORD in .env`; it never prints what the server said, because that can contain your user name.
+- **The route.** `POST /api/mail/sync` does the same and returns counts only. It answers only when the request comes from this machine (the `Host` is `localhost`, `127.0.0.1` or `[::1]`, there is no proxy header, and a cross-site `Origin` is refused), because Tailr has no login and the route opens your mailbox with the saved password. Do not expose Tailr to a network without adding authentication first. There is no scheduler: run it by hand.
 
 ## Notes / constraints
 
