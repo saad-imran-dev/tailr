@@ -32,6 +32,13 @@ import type { ProfileSnapshot } from "../types"
 
 export type GroundingOptions = { now?: Date }
 
+// A text longer than this is refused without being scanned: it is not something
+// a CV summary, a cover letter or a motivation can be.
+export const MAX_GROUNDING_CHARS = 20_000
+
+// How far back and forward from a word or a number the checks look.
+const LOOKBACK = 64
+
 // Words that start a sentence in a CV or letter ("Proven backend engineer"). A
 // capital letter on them says nothing about a skill or a name.
 export const SENTENCE_STARTERS = [
@@ -392,8 +399,10 @@ function usesIn(text: string): Use[] {
   for (const m of text.matchAll(NUMBER)) {
     const g = m.groups as Record<string, string | undefined>
     const end = (m.index ?? 0) + m[0].length
-    const before = text.slice(0, m.index)
-    const after = text.slice(end)
+    // Only a few words around the number matter. Slicing from the start of the
+    // text for every number made the scan grow with the square of its length.
+    const before = text.slice(Math.max(0, (m.index ?? 0) - LOOKBACK), m.index)
+    const after = text.slice(end, end + LOOKBACK)
     const nextWord = /^[ \t]+(\p{L}+)/u.exec(after)?.[1]
     const unit =
       nextWord && !COMMON_WORDS.has(nextWord.toLowerCase())
@@ -644,6 +653,15 @@ function isTechClaim(word: string, sentenceInitial: boolean): boolean {
 }
 
 const SENTENCE_START = /(?:^|[.!?:]\s+|\n\s*|[-•*]\s+)$/
+const SENTENCE_START_MID = /(?:[.!?:]\s+|\n\s*|[-•*]\s+)$/
+
+// Does a sentence start at this index? Looks at the few characters before it
+// (never the whole prefix: that made the scan quadratic).
+function startsSentence(text: string, index: number): boolean {
+  const from = Math.max(0, index - LOOKBACK)
+  const before = text.slice(from, index)
+  return (from === 0 ? SENTENCE_START : SENTENCE_START_MID).test(before)
+}
 
 type Mention = { word: string; key: string; initial: boolean }
 
@@ -651,7 +669,7 @@ function mentions(text: string): Mention[] {
   return [...text.matchAll(WORD)].map((m) => ({
     word: m[0],
     key: m[0].toLowerCase(),
-    initial: SENTENCE_START.test(text.slice(0, m.index)),
+    initial: startsSentence(text, m.index ?? 0),
   }))
 }
 
@@ -706,8 +724,10 @@ const DEGREE_LEVEL =
   /(?<![\p{L}])(?:(Master|Bachelor)(?:['’]s)?|([Mm]aster|[Bb]achelor)(?:['’]s| of| degree))(?![\p{L}])/gu
 const SCHOOL_OF =
   /(?<![\p{L}])(?:University|Institute|College|School) of \p{Lu}[\p{L}]+(?: \p{Lu}[\p{L}]+)*/gu
+// At most six words before the keyword: an unbounded repeat backtracks from
+// every word of a long run of capitals, and the scan grows with its square.
 const SCHOOL_NAMED =
-  /(?<![\p{L}])\p{Lu}[\p{L}]+(?: \p{Lu}[\p{L}]+)* (?:University|Institute|College)(?![\p{L}])/gu
+  /(?<![\p{L}])\p{Lu}[\p{L}]+(?: \p{Lu}[\p{L}]+){0,5} (?:University|Institute|College)(?![\p{L}])/gu
 const DEGREE_FIELD =
   /^(?:\s+of\s+(?:Science|Arts|Engineering|Business Administration|Laws|Technology))?(?:\s+degree)?\s+in\s+(\p{L}[\p{L} &-]*?)(?=[.,;:()\n]|\s+(?:from|at|and|with|in|who|where|before|after|while)\b|$)/iu
 const DEGREE_OF = /(Master|Bachelor)(?:['’]s)? of (\p{L}+)/giu
@@ -843,7 +863,7 @@ function nameIssues(
     const words = m[0].split(" ").map(tidy)
     // A capital at the start of a sentence is not a name: its first word is
     // not judged ("Wrote NodeJS", "Created Tailr Career Engine").
-    if (SENTENCE_START.test(text.slice(0, m.index))) words.shift()
+    if (startsSentence(text, m.index ?? 0)) words.shift()
     while (words.length > 0 && COMMON_WORDS.has(words[0].toLowerCase()))
       words.shift()
     while (
@@ -930,6 +950,24 @@ function nameIssues(
 // ------------------------------------------------------------------ the check
 
 export function groundingIssues(
+  rawText: string,
+  corpus: Corpus,
+  jobDescription: string,
+  allowedWords: string[],
+  opts: GroundingOptions = {},
+): string[] {
+  if (rawText.length > MAX_GROUNDING_CHARS) {
+    return [
+      `input too long: ${rawText.length} characters, the limit is ${MAX_GROUNDING_CHARS}`,
+    ]
+  }
+  return scanGrounding(rawText, corpus, jobDescription, allowedWords, opts)
+}
+
+// The scan itself, without the cap. Exported only so a test can time it on
+// texts far past the cap, where a scan that grows with the square of the
+// length takes seconds; the product always goes through groundingIssues.
+export function scanGrounding(
   rawText: string,
   corpus: Corpus,
   jobDescription: string,

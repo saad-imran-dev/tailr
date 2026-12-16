@@ -724,3 +724,128 @@ describe("m8: the greeting and the sign-off are part of the letter", () => {
     )
   })
 })
+
+describe("over-long model output is rejected before grounding", () => {
+  const tooLongSummary =
+    `${"Backend engineer with TypeScript. ".repeat(14)}`.trim()
+  const hugeText = `${"Alpha Beta Gamma ".repeat(70_000)}`
+
+  it("writeSummary: an over-long answer is a failed attempt with a retry, and grounding never sees it", async () => {
+    // It also holds an ungrounded number: if grounding had run, the retry text
+    // would have been judged by that and the reason would be checks_failed.
+    const bad = `${tooLongSummary} Cut errors by 73%.`
+    const llm = fakeLlm({ text: bad }, { text: bad })
+    const out = await writeSummary(input, snapshot, llm)
+    expect(out).toEqual({
+      text: "VARIANT SUMMARY from the owner.",
+      usedFallback: true,
+      reason: "too_long",
+    })
+    expect(llm).toHaveBeenCalledTimes(2)
+  })
+
+  it("writeSummary: the retry prompt for an over-long answer lists the length only, not grounding problems", async () => {
+    const bad = `${tooLongSummary} Cut errors by 73%.`
+    const llm = fakeLlm({ text: bad }, { text: GOOD_SUMMARY })
+    await writeSummary(input, snapshot, llm)
+    const problems = llm.mock.calls[1][0].user.split("It had these problems")[1]
+    expect(problems).toMatch(/characters; it must have at most 450/)
+    expect(problems).not.toMatch(/not in the profile/)
+  })
+
+  it("writeSummary: an over-long first answer followed by a good one is used", async () => {
+    const out = await writeSummary(
+      input,
+      snapshot,
+      fakeLlm({ text: tooLongSummary }, { text: GOOD_SUMMARY }),
+    )
+    expect(out).toEqual({ text: GOOD_SUMMARY, usedFallback: false })
+  })
+
+  it("writeSummary: a 1 MB answer is rejected at once and the retry prompt stays small", async () => {
+    const llm = fakeLlm({ text: hugeText }, { text: GOOD_SUMMARY })
+    const start = performance.now()
+    const out = await writeSummary(input, snapshot, llm)
+    expect(performance.now() - start).toBeLessThan(5000)
+    expect(out).toEqual({ text: GOOD_SUMMARY, usedFallback: false })
+    expect(llm.mock.calls[1][0].user.length).toBeLessThan(20_000)
+  })
+
+  it("writeCoverLetter: two over-long answers give no text, the reason too_long and no error text", async () => {
+    const long = `${goodLetter()} ${words(300)}.`
+    const llm = fakeLlm({ text: long }, { text: long })
+    const out = await writeCoverLetter(input, snapshot, llm)
+    expect(out.text).toBe("")
+    expect(out.reason).toBe("too_long")
+    expect(out.warnings).toHaveLength(1)
+    expect(out.warnings[0]).toMatch(/too long/i)
+    expect(llm).toHaveBeenCalledTimes(2)
+  })
+
+  it("writeCoverLetter: an over-long first answer followed by a good one is used", async () => {
+    const out = await writeCoverLetter(
+      input,
+      snapshot,
+      fakeLlm(
+        { text: `${goodLetter()} ${words(300)}.` },
+        { text: goodLetter() },
+      ),
+    )
+    expect(out).toEqual({ text: goodLetter(), warnings: [] })
+  })
+
+  it("writeCoverLetter: a good first answer with problems is kept when the retry is over-long", async () => {
+    const flawed = `${goodLetter()} I am passionate.`
+    const out = await writeCoverLetter(
+      input,
+      snapshot,
+      fakeLlm({ text: flawed }, { text: `${goodLetter()} ${words(300)}.` }),
+    )
+    expect(out.text).toBe(flawed)
+    expect(out.warnings.join(" ")).toContain("passionate")
+  })
+
+  it("writeCoverLetter: a 1 MB answer is rejected at once", async () => {
+    const start = performance.now()
+    const out = await writeCoverLetter(
+      input,
+      snapshot,
+      fakeLlm({ text: hugeText }, { text: hugeText }),
+    )
+    expect(performance.now() - start).toBeLessThan(5000)
+    expect(out.reason).toBe("too_long")
+    expect(out.text).toBe("")
+  })
+
+  it("writeMotivation: a draft over the length limit is dropped even when everything in it is grounded", async () => {
+    const grounded = "Acme builds payment tools. ".repeat(60).trim()
+    expect(grounded.length).toBeGreaterThan(1200)
+    expect(grounded.length).toBeLessThan(20_000)
+    expect(
+      await writeMotivation(
+        { company: "Acme", title: "Dev", description: JD },
+        snapshot,
+        fakeLlm({ text: grounded }),
+      ),
+    ).toBeNull()
+    const short = "Acme builds payment tools. That fits my work."
+    expect(
+      await writeMotivation(
+        { company: "Acme", title: "Dev", description: JD },
+        snapshot,
+        fakeLlm({ text: short }),
+      ),
+    ).toBe(short)
+  })
+
+  it("writeMotivation: an over-long draft is dropped before grounding", async () => {
+    const start = performance.now()
+    const out = await writeMotivation(
+      { company: "Acme", title: "Dev", description: JD },
+      snapshot,
+      fakeLlm({ text: hugeText }),
+    )
+    expect(performance.now() - start).toBeLessThan(5000)
+    expect(out).toBeNull()
+  })
+})

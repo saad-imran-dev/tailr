@@ -37,6 +37,13 @@ const SUMMARY_MAX_CHARS = 450
 const LETTER_MIN_WORDS = 120
 const LETTER_MAX_WORDS = 250
 const LETTER_MAX_PARAGRAPHS = 3
+// Output beyond these is rejected before it is checked at all: far past what the
+// plan allows, and not worth scanning. The letter's limit in characters is a
+// loose bound on 250 words.
+const LETTER_MAX_CHARS = 3000
+const MOTIVATION_MAX_CHARS = 1200
+// How much of a rejected answer is echoed back in the retry prompt.
+const RETRY_ECHO_CHARS = 3000
 const PLACEHOLDER = /\{\{|\[(company|name|role|position)\]|TODO|lorem/i
 
 export { checkGrounding }
@@ -163,14 +170,24 @@ function userPrompt(input: WritingInput, snapshot: ProfileSnapshot): string {
 }
 
 function retryPrompt(user: string, previous: string, issues: string[]) {
-  return `${user}\n\nYour previous answer:\n${previous}\n\nIt had these problems. Write it again and fix every one:\n${issues
+  const echoed =
+    previous.length > RETRY_ECHO_CHARS
+      ? `${previous.slice(0, RETRY_ECHO_CHARS)} [cut: the answer was ${previous.length} characters]`
+      : previous
+  return `${user}\n\nYour previous answer:\n${echoed}\n\nIt had these problems. Write it again and fix every one:\n${issues
     .map((i) => `- ${i}`)
     .join("\n")}`
 }
 
 // Why a result is not the model's own text. No error text: a failed call can
 // carry the key, the prompt or the reply in its message.
-export type FallbackReason = "checks_failed" | "model_error"
+export type FallbackReason = "checks_failed" | "model_error" | "too_long"
+
+const summaryTooLong = (text: string) => text.length > SUMMARY_MAX_CHARS
+const letterTooLong = (text: string) =>
+  text.length > LETTER_MAX_CHARS || countWords(text) > LETTER_MAX_WORDS
+const letterTooLongIssue = (text: string) =>
+  `The letter is too long: ${countWords(text)} words (at most ${LETTER_MAX_WORDS}) and ${text.length} characters (at most ${LETTER_MAX_CHARS})`
 
 export async function writeSummary(
   input: WritingInput,
@@ -178,10 +195,16 @@ export async function writeSummary(
   llm: typeof completeJson = completeJson,
 ): Promise<{ text: string; usedFallback: boolean; reason?: FallbackReason }> {
   const allowed = [input.company, input.title]
-  const issuesOf = (text: string) => [
-    ...checkSummary(text),
-    ...checkGrounding(text, snapshot, input.description, allowed),
-  ]
+  // An over-long answer is judged by its length alone: grounding never scans it.
+  const issuesOf = (text: string) =>
+    summaryTooLong(text)
+      ? [
+          `The summary has ${text.length} characters; it must have at most ${SUMMARY_MAX_CHARS}`,
+        ]
+      : [
+          ...checkSummary(text),
+          ...checkGrounding(text, snapshot, input.description, allowed),
+        ]
   const ask = async (user: string) =>
     (
       await llm({
@@ -207,7 +230,7 @@ export async function writeSummary(
     if (issuesOf(second).length === 0) {
       return { text: second, usedFallback: false }
     }
-    return fallback("checks_failed")
+    return fallback(summaryTooLong(second) ? "too_long" : "checks_failed")
   } catch {
     return fallback("model_error")
   }
@@ -219,10 +242,13 @@ export async function writeCoverLetter(
   llm: typeof completeJson = completeJson,
 ): Promise<{ text: string; warnings: string[]; reason?: FallbackReason }> {
   const allowed = [input.company, input.title]
-  const issuesOf = (text: string) => [
-    ...checkCoverLetter(text, input),
-    ...checkGrounding(text, snapshot, input.description, allowed),
-  ]
+  const issuesOf = (text: string) =>
+    letterTooLong(text)
+      ? [letterTooLongIssue(text)]
+      : [
+          ...checkCoverLetter(text, input),
+          ...checkGrounding(text, snapshot, input.description, allowed),
+        ]
   const ask = async (user: string) =>
     (
       await llm({
@@ -251,10 +277,19 @@ export async function writeCoverLetter(
   try {
     second = await ask(retryPrompt(user, first, firstIssues))
   } catch {
-    // The first attempt, with its problems shown.
-    return { text: first, warnings: firstIssues, reason: "model_error" }
+    // The first attempt, with its problems shown (an over-long one has no text).
+    return letterTooLong(first)
+      ? { text: "", warnings: firstIssues, reason: "too_long" }
+      : { text: first, warnings: firstIssues, reason: "model_error" }
   }
   const secondIssues = issuesOf(second)
+  // An over-long answer is never kept: no text, or the other attempt.
+  if (letterTooLong(second)) {
+    return letterTooLong(first)
+      ? { text: "", warnings: secondIssues, reason: "too_long" }
+      : { text: first, warnings: firstIssues }
+  }
+  if (letterTooLong(first)) return { text: second, warnings: secondIssues }
   // The attempt with fewer problems; the retry on a tie. The problems that are
   // left are shown to the owner, not cleaned away.
   return secondIssues.length <= firstIssues.length
@@ -288,7 +323,7 @@ export async function writeMotivation(
     return null
   }
   const draft = text?.trim()
-  if (!draft) return null
+  if (!draft || draft.length > MOTIVATION_MAX_CHARS) return null
   // Numbers and names may come from the posting here, but not from nowhere.
   const corpus = withText(profileCorpus(snapshot), input.description)
   const issues = groundingIssues(draft, corpus, input.description, [
