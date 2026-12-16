@@ -659,3 +659,68 @@ describe("what the prompts say", () => {
     )
   })
 })
+
+describe("m8: the greeting and the sign-off are part of the letter", () => {
+  const meta = { company: "Acme", title: "Backend Engineer" }
+  const body = (n: number, head = "") => `${head} ${words(n)}.`.trim()
+
+  const inside = [
+    `Dear Hiring Manager,\n${body(40, "I am applying for the Backend Engineer role at Acme.")}`,
+    body(40),
+    `${body(30)}\nKind regards,\nAda Lovelace`,
+  ].join("\n\n")
+
+  it("accepts a letter whose greeting and sign-off sit inside its three paragraphs", () => {
+    expect(checkCoverLetter(inside, meta)).toEqual([])
+  })
+
+  it("counts them as paragraphs when they stand alone: greeting, three paragraphs and sign-off are five", () => {
+    const apart = [
+      "Dear Hiring Manager,",
+      body(40, "I am applying for the Backend Engineer role at Acme."),
+      body(40),
+      body(30),
+      "Kind regards,\nAda Lovelace",
+    ].join("\n\n")
+    expect(checkCoverLetter(apart, meta).join(" ")).toMatch(/5 paragraphs/)
+  })
+
+  it("counts their words in the word limit", () => {
+    const sixWordsShort = [
+      body(40, "I am applying for the Backend Engineer role at Acme."),
+      body(40),
+      body(24),
+    ].join("\n\n")
+    expect(checkCoverLetter(sixWordsShort, meta).join(" ")).toMatch(/words/)
+    expect(
+      checkCoverLetter(
+        `Dear Hiring Manager,\n${sixWordsShort}\nKind regards,\nAda Lovelace`,
+        meta,
+      ),
+    ).toEqual([])
+  })
+
+  it("checks them for grounding, and allows the candidate's own name", async () => {
+    const mine = await writeCoverLetter(
+      input,
+      snapshot,
+      fakeLlm({ text: inside }),
+    )
+    expect(mine.warnings).toEqual([])
+    const other = inside.replace("Ada Lovelace", "Maria Rossi")
+    const out = await writeCoverLetter(
+      input,
+      snapshot,
+      fakeLlm({ text: other }, { text: other }),
+    )
+    expect(out.warnings.join(" ")).toContain("Rossi")
+  })
+
+  it("tells the model where they go", async () => {
+    const llm = fakeLlm({ text: inside })
+    await writeCoverLetter(input, snapshot, llm)
+    expect(llm.mock.calls[0][0].system).toMatch(
+      /greeting.*sign-off.*count in the word limit and in the paragraph limit/s,
+    )
+  })
+})

@@ -118,7 +118,9 @@ Write 2 to 4 sentences, at most ${SUMMARY_MAX_CHARS} characters, in the first pe
 ${RULES}`
 
 const LETTER_SYSTEM = `You write a short cover letter for one job.
-Write ${LETTER_MIN_WORDS} to ${LETTER_MAX_WORDS} words in at most ${LETTER_MAX_PARAGRAPHS} paragraphs, separated by a blank line. Return {"text": string}.
+Write ${LETTER_MIN_WORDS} to ${LETTER_MAX_WORDS} words in at most ${LETTER_MAX_PARAGRAPHS} paragraphs, separated by a blank line.
+The greeting ("Dear ...,") and the sign-off ("Kind regards," and the candidate's name) are part of the letter: they count in the word limit and in the paragraph limit. Put the greeting on the first line of the first paragraph and the sign-off on the last lines of the last paragraph, with no blank line before or after them.
+Return {"text": string}.
 ${RULES}`
 
 const MOTIVATION_SYSTEM = `You write 2 to 3 sentences on why the candidate wants to work at this company, for an application form.

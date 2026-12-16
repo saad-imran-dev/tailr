@@ -336,10 +336,16 @@ describe("grounding (c): degree and school claims", () => {
 })
 
 describe("grounding: numbers are judged with their unit", () => {
-  it("flags '5 years' when the profile only has 5 clients", () => {
+  it("flags '5 projects' when the profile only has 5 clients", () => {
+    const issues = check("Delivered 5 projects.")
+    expect(issues.join(" ")).toContain("5 projects")
+    expect(issues.join(" ")).toContain("5 clients")
+  })
+
+  it("flags '5 years' as more than the work history, whatever the profile says about 5", () => {
     const issues = check("Over 5 years of backend experience.")
     expect(issues.join(" ")).toContain("5 years")
-    expect(issues.join(" ")).toContain("5 clients")
+    expect(issues.join(" ")).toMatch(/work history/)
   })
 
   it("accepts the same number with the same unit, in either number or plural form", () => {
@@ -380,13 +386,16 @@ describe("grounding: sentence-initial words and places", () => {
     )
   })
 
-  it("still flags a place the profile does not have when the posting names it", () => {
+  it("allows a place the posting names, and flags one that neither names", () => {
     const jd = `${JD} The office is in Zurich.`
+    expect(
+      checkGrounding("Happy to relocate to Zurich.", snapshot, jd, allowed),
+    ).toEqual([])
     expect(
       checkGrounding(
         "Happy to relocate to Zurich.",
         snapshot,
-        jd,
+        JD,
         allowed,
       ).join(" "),
     ).toContain("Zurich")
