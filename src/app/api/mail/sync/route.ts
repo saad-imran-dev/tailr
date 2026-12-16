@@ -1,3 +1,4 @@
+import { SYNC_ACTION, hasAction } from "@/lib/action-header"
 import { isLocalRequest } from "@/lib/local-request"
 import { MailError } from "@/lib/mail/imap"
 import { syncMailbox } from "@/lib/mail/sync"
@@ -10,6 +11,14 @@ export const dynamic = "force-dynamic"
 // password. A failure is a code and a fixed message; nothing the server or a
 // mail said is passed on.
 export async function POST(req: Request) {
+  // First of all: only a request that carries the action header (the page, or a
+  // command of the owner's) goes any further.
+  if (!hasAction(req, SYNC_ACTION)) {
+    return NextResponse.json(
+      { error: "action_header_required" },
+      { status: 403 },
+    )
+  }
   if (!isLocalRequest(req)) {
     return NextResponse.json({ error: "local_only" }, { status: 403 })
   }

@@ -1,5 +1,6 @@
 "use client"
 
+import { syncHeaders } from "@/lib/action-header"
 import {
   type EventRow,
   type InboxGroups,
@@ -104,7 +105,11 @@ export default function InboxPage() {
     setSyncing(true)
     setNotice("")
     try {
-      const res = await fetch("/api/mail/sync", { method: "POST" })
+      const res = await fetch("/api/mail/sync", {
+        method: "POST",
+        // The route refuses a request without this header.
+        headers: syncHeaders,
+      })
       const body: unknown = await res.json().catch(() => null)
       const at = new Date().toLocaleTimeString()
       if (res.ok) {

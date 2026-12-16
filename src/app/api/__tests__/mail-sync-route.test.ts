@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 const { syncMailbox } = vi.hoisted(() => ({ syncMailbox: vi.fn() }))
 vi.mock("@/lib/mail/sync", () => ({ syncMailbox }))
 
+import { ACTION_HEADER, SYNC_ACTION, syncHeaders } from "@/lib/action-header"
 import { MailError } from "@/lib/mail/imap"
 import { POST } from "../mail/sync/route"
 
@@ -33,7 +34,8 @@ const call = (
   POST(
     new Request(url, {
       method: "POST",
-      headers: { host: new URL(url).host, ...headers },
+      // The page sends the action header; the tests that leave it out say so.
+      headers: { host: new URL(url).host, ...syncHeaders, ...headers },
     }),
   )
 
@@ -75,7 +77,7 @@ describe("POST /api/mail/sync: only from this machine", () => {
     const res = await POST(
       new Request("http://localhost:3000/api/mail/sync", {
         method: "POST",
-        headers: { host: "attacker.example:3000" },
+        headers: { host: "attacker.example:3000", ...syncHeaders },
       }),
     )
     expect(res.status).toBe(403)
@@ -86,24 +88,22 @@ describe("POST /api/mail/sync: only from this machine", () => {
     const res = await POST(
       new Request("http://attacker.example/api/mail/sync", {
         method: "POST",
-        headers: { host: "localhost:3000" },
+        headers: { host: "localhost:3000", ...syncHeaders },
       }),
     )
     expect(res.status).toBe(403)
     expect(syncMailbox).not.toHaveBeenCalled()
   })
 
-  it("refuses a request that came through a proxy", async () => {
-    const proxied: Record<string, string>[] = [
-      { "x-forwarded-for": "203.0.113.9" },
-      { "x-forwarded-host": "tailr.example.com" },
-      { forwarded: "for=203.0.113.9" },
-      { "x-real-ip": "203.0.113.9" },
-    ]
-    for (const h of proxied) {
-      expect((await call(h)).status, JSON.stringify(h)).toBe(403)
-    }
-    expect(syncMailbox).not.toHaveBeenCalled()
+  it("Next adds x-forwarded-* to EVERY request it hands to a route, so they say nothing: they are not a reason to refuse (a real server sends them all the time)", async () => {
+    const res = await call({
+      "x-forwarded-for": "127.0.0.1",
+      "x-forwarded-host": "localhost:3000",
+      "x-forwarded-port": "3000",
+      "x-forwarded-proto": "http",
+    })
+    expect(res.status).toBe(200)
+    expect(syncMailbox).toHaveBeenCalledTimes(1)
   })
 
   it("refuses a form or script on another site: Origin and Sec-Fetch-Site", async () => {
@@ -193,5 +193,62 @@ describe("POST /api/mail/sync: what it says", () => {
   it("is never cached", async () => {
     const route = await import("../mail/sync/route")
     expect(route.dynamic).toBe("force-dynamic")
+  })
+})
+
+describe("POST /api/mail/sync: the action header", () => {
+  const bare = (
+    headers: Record<string, string>,
+    url = "http://localhost:3000/api/mail/sync",
+  ) =>
+    POST(
+      new Request(url, {
+        method: "POST",
+        headers: { host: new URL(url).host, ...headers },
+      }),
+    )
+
+  it("the header name and value come from one shared module", () => {
+    expect(ACTION_HEADER).toBe("x-tailr-action")
+    expect(SYNC_ACTION).toBe("sync")
+    expect(syncHeaders).toEqual({ "x-tailr-action": "sync" })
+  })
+
+  it("a request without it is a coded 403 and nothing runs", async () => {
+    const res = await bare({})
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ error: "action_header_required" })
+    expect(syncMailbox).not.toHaveBeenCalled()
+  })
+
+  it("a wrong or empty value is refused the same way", async () => {
+    for (const v of ["", "Sync", "SYNC", "mail", "1", "sync,sync"]) {
+      const res = await bare({ [ACTION_HEADER]: v })
+      expect(res.status, JSON.stringify(v)).toBe(403)
+      expect(await res.json()).toEqual({ error: "action_header_required" })
+    }
+    expect(syncMailbox).not.toHaveBeenCalled()
+  })
+
+  it("it is checked first: a request from elsewhere without it is told about the header, not about where it came from", async () => {
+    const res = await bare({}, "http://example.com/api/mail/sync")
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ error: "action_header_required" })
+  })
+
+  it("with the header, a foreign Origin is still refused (a cross-site page cannot send the header without a preflight, and the Origin says it is not this page)", async () => {
+    const res = await bare({
+      [ACTION_HEADER]: SYNC_ACTION,
+      origin: "https://evil.example",
+    })
+    expect(res.status).toBe(403)
+    expect(await res.json()).toEqual({ error: "local_only" })
+    expect(syncMailbox).not.toHaveBeenCalled()
+  })
+
+  it("with the header and a local request it runs, and the answer is counts and codes only", async () => {
+    const res = await bare({ [ACTION_HEADER]: SYNC_ACTION })
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual(SUMMARY)
   })
 })

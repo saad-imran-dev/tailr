@@ -13,9 +13,16 @@
 // Run from the repository root. It prints one line per step and exits non-zero
 // when a step fails.
 
-import { execFileSync } from "node:child_process"
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { execFileSync, spawn } from "node:child_process"
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { createServer } from "node:net"
+import { networkInterfaces, tmpdir } from "node:os"
 import { join } from "node:path"
 import { PrismaClient } from "@prisma/client"
 import JSZip from "jszip"
@@ -1940,6 +1947,118 @@ async function partMailSync() {
   )
 }
 
+// ------------------------------------------------------------ the real server
+// next start, bound to 127.0.0.1, against the throwaway database: the sync route
+// is called over HTTP, as the page and a browser would. (Needs a build.)
+
+async function partServer() {
+  await step(
+    "the real server (next start -H 127.0.0.1): the sync route refuses a request without its header or from another origin, answers a coded error when no mailbox is set, and is not reachable from another interface",
+    async () => {
+      if (!existsSync(join(REPO, ".next", "BUILD_ID"))) {
+        throw new Error("no build: run npm run check:build first")
+      }
+      const port = await new Promise<number>((resolve, reject) => {
+        const probe = createServer()
+        probe.once("error", reject)
+        probe.listen(0, "127.0.0.1", () => {
+          const addr = probe.address()
+          probe.close(() => resolve((addr as { port: number }).port))
+        })
+      })
+      const log: string[] = []
+      const child = spawn(
+        join(REPO, "node_modules/.bin/next"),
+        ["start", "-H", "127.0.0.1", "-p", String(port)],
+        {
+          cwd: REPO,
+          // The database is the throwaway one (process.env); no mail settings, so
+          // the route cannot reach any mailbox.
+          env: {
+            ...process.env,
+            APPLICATION_MAILBOX: "",
+            IMAP_HOST: "",
+            IMAP_USER: "",
+            IMAP_PASSWORD: "",
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      )
+      child.stdout.on("data", (d) => log.push(String(d)))
+      child.stderr.on("data", (d) => log.push(String(d)))
+      const base = `http://127.0.0.1:${port}`
+      try {
+        let up = false
+        for (let i = 0; i < 100 && !up; i++) {
+          try {
+            await fetch(`${base}/api/inbox`)
+            up = true
+          } catch {
+            await new Promise((r) => setTimeout(r, 300))
+          }
+        }
+        check(up, `the server did not start: ${log.join("").slice(-300)}`)
+        const post = (headers: Record<string, string>) =>
+          fetch(`${base}/api/mail/sync`, { method: "POST", headers })
+
+        const bare = await post({})
+        check(bare.status === 403, `no header: ${bare.status}`)
+        check(
+          (await bare.json()).error === "action_header_required",
+          "no header: not the coded refusal",
+        )
+        const foreign = await post({
+          "x-tailr-action": "sync",
+          origin: "https://evil.example",
+        })
+        check(foreign.status === 403, `foreign origin: ${foreign.status}`)
+        check(
+          (await foreign.json()).error === "local_only",
+          "foreign origin: not local_only",
+        )
+        // A same-origin browser request (what the page sends): through Next's
+        // own x-forwarded-* headers, it must reach the sync, which says the
+        // mailbox is not set: a coded error, not a refusal.
+        const ok = await post({
+          "x-tailr-action": "sync",
+          origin: base,
+          "sec-fetch-site": "same-origin",
+        })
+        const body = await ok.json()
+        check(
+          ok.status === 400 && body.error === "mailbox_env_missing",
+          `with the header: ${ok.status} ${JSON.stringify(body).slice(0, 120)}`,
+        )
+        check(
+          !JSON.stringify(body).includes("hunter") && !("folders" in body),
+          "the answer holds more than a code",
+        )
+        // The server listens on loopback only: another interface of this machine
+        // does not answer.
+        const others = Object.values(networkInterfaces())
+          .flat()
+          .filter((i) => i && i.family === "IPv4" && !i.internal)
+          .map((i) => (i as { address: string }).address)
+        for (const addr of others) {
+          let reached = false
+          try {
+            await fetch(`http://${addr}:${port}/api/inbox`, {
+              signal: AbortSignal.timeout(2000),
+            })
+            reached = true
+          } catch {}
+          check(!reached, `reachable on ${addr}`)
+        }
+        return `403, 403, 400 mailbox_env_missing; not reachable on ${others.length} other interface(s)`
+      } finally {
+        child.kill("SIGTERM")
+        await new Promise((r) => setTimeout(r, 500))
+        if (child.exitCode === null) child.kill("SIGKILL")
+      }
+    },
+  )
+}
+
 // ------------------------------------------------------------ main
 
 async function main() {
@@ -1954,6 +2073,7 @@ async function main() {
       await partA({ work })
       await partB()
       await partMail()
+      await partServer()
       await partMailSync()
       const { prisma } = await import("../src/lib/prisma")
       await prisma.$disconnect()

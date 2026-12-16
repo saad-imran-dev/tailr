@@ -299,3 +299,128 @@ describe("README: Node and the PDF renderer", () => {
     expect(readme).toContain("The CV PDF could not be rendered")
   })
 })
+
+// ----------------------------------------------------------- mail tracking
+
+const mailSection = (() => {
+  const start = readme.indexOf("## Mail tracking")
+  const next = readme.indexOf("\n## ", start + 1)
+  return readme.slice(start, next === -1 ? undefined : next)
+})()
+const code = [
+  "src/lib/mail/imap.ts",
+  "src/lib/mail/sync.ts",
+  "scripts/mail-sync.ts",
+  "src/app/api/mail/sync/route.ts",
+]
+  .map((f) => readFileSync(f, "utf8"))
+  .join("\n")
+const pkg = JSON.parse(readFileSync("package.json", "utf8")) as {
+  scripts: Record<string, string>
+}
+
+describe("README: mail tracking", () => {
+  it("every IMAP_* variable and APPLICATION_MAILBOX the README names is in .env.example and used by the code", () => {
+    const named = [
+      ...new Set(
+        readme.match(/\b(?:IMAP_[A-Z_]+|APPLICATION_MAILBOX)\b/g) ?? [],
+      ),
+    ]
+    expect(named.length).toBeGreaterThan(4)
+    for (const name of named) {
+      // A name the README mentions only as something that does NOT exist would
+      // fail here: every one is a real setting.
+      expect(envKeys, `${name} in .env.example`).toContain(name)
+      expect(code, `${name} in the code`).toContain(name)
+    }
+  })
+
+  it("every IMAP_* variable and APPLICATION_MAILBOX in .env.example is explained in the README", () => {
+    for (const key of envKeys.filter((k) =>
+      /^(IMAP_|APPLICATION_MAILBOX)/.test(k),
+    )) {
+      expect(readme, key).toContain(key)
+    }
+  })
+
+  it("the First run has a mailbox step, after the job steps, that says how to run mail:sync once by hand", () => {
+    expect(
+      inOrder(firstRun, [
+        "npm run jobs:score",
+        "APPLICATION_MAILBOX",
+        "IMAP_PASSWORD",
+        "npm run mail:sync",
+      ]),
+    ).toBeNull()
+    expect(firstRun).toMatch(/app password/i)
+    expect(firstRun).toMatch(/stored|counts|read/i)
+  })
+
+  it("the database steps say to generate the client after a schema change and to deploy migrations", () => {
+    expect(readme).toContain("npm run db:generate")
+    expect(readme).toContain("npx prisma migrate deploy")
+    expect(readme).toMatch(/schema change/i)
+  })
+
+  it("the package.json scripts the mail section names exist, and prisma generate runs after an install", () => {
+    expect(pkg.scripts["mail:sync"]).toContain("scripts/mail-sync.ts")
+    expect(pkg.scripts.postinstall).toBe("prisma generate")
+  })
+
+  it("Tailr listens on 127.0.0.1 only, the scripts say so, and the README says why and what an exposed host needs", () => {
+    expect(pkg.scripts.dev).toContain("-H 127.0.0.1")
+    expect(pkg.scripts.start).toContain("-H 127.0.0.1")
+    expect(readme).toMatch(/listens on `?127\.0\.0\.1`? only/i)
+    expect(readme).toMatch(/Wi-Fi/)
+    expect(readme).toMatch(/authentication/i)
+  })
+
+  it("does not claim that nothing can switch certificate checks off, and says what is verified", () => {
+    expect(readme).not.toMatch(/no setting to turn that off/i)
+    expect(mailSection).toMatch(/rejectUnauthorized|certificate/i)
+    expect(mailSection).toMatch(/NODE_TLS_REJECT_UNAUTHORIZED/)
+  })
+
+  it("says a STARTTLS-only server (port 143) is not supported", () => {
+    expect(mailSection).toMatch(/STARTTLS/)
+    expect(mailSection).toMatch(/143/)
+    expect(mailSection).toMatch(/not supported/i)
+  })
+
+  it("says to use a dedicated mailbox and what is read and stored", () => {
+    expect(mailSection).toMatch(/dedicated mailbox/i)
+    expect(mailSection).toMatch(/Gmail filter|alias/i)
+    expect(mailSection).toMatch(/300 characters/)
+    expect(mailSection).toMatch(/model/i)
+  })
+
+  it("lists the folder names that are accepted and says localised ones are not", () => {
+    for (const name of [
+      "INBOX",
+      "Spam",
+      "Junk",
+      "Junk Email",
+      "Bulk",
+      "[Gmail]/Spam",
+    ]) {
+      expect(mailSection).toContain(name)
+    }
+    expect(mailSection).toMatch(/Posta indesiderata/)
+    expect(mailSection).toMatch(/refused/i)
+  })
+
+  it("does not point to a file that is not in the repository", () => {
+    expect(readme).not.toMatch(/ledger/i)
+  })
+
+  it("says what the first run reads and that a large message is read as far as the limit", () => {
+    expect(mailSection).toMatch(/newest 25|25 newest|first (?:run|read)/i)
+    expect(mailSection).toMatch(/1 MB/)
+    expect(mailSection).not.toMatch(/over 1 MB (?:are|is) skipped/i)
+  })
+
+  it("the e2e section says the server step needs a build", () => {
+    expect(readme).toMatch(/npm run check:build/)
+    expect(readme).toMatch(/next start/)
+  })
+})

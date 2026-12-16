@@ -44,6 +44,14 @@ describe("the inbox page source", () => {
     for (const u of urls) expect(allowed.has(u), u).toBe(true)
   })
 
+  it("the Sync button sends the action header the route requires, taken from the shared module (not typed here)", () => {
+    expect(page).toMatch(/from "@\/lib\/action-header"/)
+    expect(page).toMatch(
+      /fetch\("\/api\/mail\/sync",\s*\{[^}]*method: "POST"[^}]*headers: syncHeaders/s,
+    )
+    expect(page).not.toMatch(/x-tailr-action/i)
+  })
+
   it("holds no mail, address or password text of its own, and prints nothing to the console", () => {
     expect(page).not.toMatch(/console\./)
     expect(page).not.toMatch(/IMAP_PASSWORD\s*[:=]|process\.env/)

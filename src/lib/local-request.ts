@@ -1,22 +1,17 @@
-// Is this request from the machine Tailr runs on? Tailr has no login, so a route
-// that opens the mailbox with the saved password must never answer anyone else.
-// Three checks, all of which must hold:
-//   - the Host header (what the browser typed) names this machine, which stops
-//     a request that reaches a port that was opened to the network, and DNS
-//     rebinding (an attacker's domain pointed at 127.0.0.1 still sends its own
-//     name as Host);
-//   - no proxy header: a proxy in front means the caller is not on this machine;
-//   - Origin and Sec-Fetch-Site, when sent, say the request comes from this
-//     page itself: a form or script on another website, running in the owner's
-//     own browser, is refused.
+// Is this request from this machine's own page or tools? Tailr has no login, so
+// a route that opens the mailbox with the saved password must not answer a web
+// page on another site. What this checks, and what it cannot:
+//   - The server itself listens on 127.0.0.1 only (the dev and start scripts
+//     pass -H 127.0.0.1): that is what keeps other machines out. Headers cannot
+//     say where a caller is: Next adds x-forwarded-* to every request it hands to
+//     a route, and keeps one a client sent, so they are not looked at here.
+//   - The Host header names this machine (stops DNS rebinding, where another
+//     name points at 127.0.0.1) and so does the URL.
+//   - Origin and Sec-Fetch-Site, when sent, say the request comes from this page
+//     itself: a form or script on another website, running in the owner's own
+//     browser, is refused.
+// The route also needs the x-tailr-action header (see action-header.ts).
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"])
-const PROXY_HEADERS = [
-  "x-forwarded-for",
-  "x-forwarded-host",
-  "x-forwarded-proto",
-  "forwarded",
-  "x-real-ip",
-]
 
 function hostnameOf(hostWithPort: string): string {
   try {
@@ -31,7 +26,6 @@ export function isLocalRequest(req: Request): boolean {
   const named = host ?? new URL(req.url).host
   if (!LOCAL_HOSTS.has(hostnameOf(named))) return false
   if (!LOCAL_HOSTS.has(new URL(req.url).hostname.toLowerCase())) return false
-  if (PROXY_HEADERS.some((h) => req.headers.get(h) !== null)) return false
   const origin = req.headers.get("origin")
   if (origin !== null) {
     let originHost = ""
