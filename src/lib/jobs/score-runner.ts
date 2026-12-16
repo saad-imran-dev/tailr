@@ -5,6 +5,7 @@ import type { AtsName } from "./detect"
 import { scoreJob } from "./fit"
 import { ghostSignals } from "./ghost"
 import { checkLive } from "./live"
+import { safeErrorText } from "./safe-error"
 
 export type ScoreRunSummary = {
   scored: number
@@ -125,39 +126,40 @@ async function run(
         checkedAt,
       )
 
-      await prisma.jobScore.upsert({
-        where: { jobId: job.id },
-        create: {
-          jobId: job.id,
-          score: result.score,
-          requirements: result.requirements,
-          blockers: result.blockers,
-          signals,
-          summary: result.summary,
-          model: result.model,
-        },
-        update: {
-          score: result.score,
-          requirements: result.requirements,
-          blockers: result.blockers,
-          signals,
-          summary: result.summary,
-          model: result.model,
-        },
-      })
-
       const minScore = job.searchProfile?.minScore ?? DEFAULT_MIN_SCORE
       const shortlisted =
         result.score >= minScore && result.blockers.length === 0
-      const { count } = await prisma.jobPosting.updateMany({
-        where: { id: job.id, status: "new" },
-        data: {
-          status: shortlisted ? "shortlisted" : "scored",
-          liveStatus,
-          liveCheckedAt: checkedAt,
-        },
+      const stored = {
+        score: result.score,
+        requirements: result.requirements,
+        blockers: result.blockers,
+        signals,
+        summary: result.summary,
+        model: result.model,
+      }
+      // One transaction: the status moves only while the job is still "new", and
+      // the score is written only when it did. A run that lost the race, or a
+      // failure halfway, leaves neither a status without a score nor a score that
+      // overwrites another run's.
+      const matched = await prisma.$transaction(async (tx) => {
+        const { count } = await tx.jobPosting.updateMany({
+          where: { id: job.id, status: "new" },
+          data: {
+            status: shortlisted ? "shortlisted" : "scored",
+            liveStatus,
+            liveCheckedAt: checkedAt,
+          },
+        })
+        if (count === 1) {
+          await tx.jobScore.upsert({
+            where: { jobId: job.id },
+            create: { jobId: job.id, ...stored },
+            update: stored,
+          })
+        }
+        return count === 1
       })
-      if (count === 1) {
+      if (matched) {
         summary.scored++
         if (shortlisted) summary.shortlisted++
         if (job.description.trim().length < SHORT_DESCRIPTION) {
@@ -168,9 +170,7 @@ async function run(
     } catch (err) {
       // The job stays "new" for the next run. Only the job id and the error's
       // own (fixed-form) message: never the posting or the model's output.
-      const reason = (err instanceof Error ? err.message : "unknown error")
-        .replace(/\s+/g, " ")
-        .slice(0, MAX_ERROR_CHARS)
+      const reason = safeErrorText(err, MAX_ERROR_CHARS)
       summary.errors.push(`Scoring failed for job ${job.id}: ${reason}`)
     }
   }

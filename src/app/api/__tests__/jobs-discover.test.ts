@@ -1,13 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const { run } = vi.hoisted(() => ({ run: vi.fn() }))
+const { run, assertReady } = vi.hoisted(() => ({
+  run: vi.fn(),
+  assertReady: vi.fn(),
+}))
 vi.mock("@/lib/jobs/discover", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/jobs/discover")>()
   return { ...actual, runDiscovery: run }
 })
+vi.mock("@/lib/readiness", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/readiness")>()),
+  assertReady,
+}))
 
 import { POST } from "@/app/api/jobs/discover/route"
-import { DiscoveryBusyError } from "@/lib/jobs/discover"
+import { resetRuns, runsSnapshot } from "@/lib/jobs/runs"
 import { ReadinessError } from "@/lib/readiness"
 
 const summary = {
@@ -24,44 +31,79 @@ const summary = {
   ],
 }
 
+const deferred = () => {
+  let resolve!: (v: unknown) => void
+  const promise = new Promise<unknown>((r) => {
+    resolve = r
+  })
+  return { promise, resolve }
+}
+
+const settled = () =>
+  vi.waitFor(() => expect(runsSnapshot().discover.running).toBe(false))
+
 beforeEach(() => {
   vi.clearAllMocks()
+  resetRuns()
+  assertReady.mockResolvedValue(undefined)
 })
 
 describe("POST /api/jobs/discover", () => {
-  it("returns the summary", async () => {
-    run.mockResolvedValue(summary)
+  it("answers 202 { started: true } at once and keeps the summary for the runs endpoint", async () => {
+    const d = deferred()
+    run.mockReturnValue(d.promise)
     const res = await POST()
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual(summary)
+    expect(res.status).toBe(202)
+    expect(await res.json()).toEqual({ started: true })
+    expect(runsSnapshot().discover.running).toBe(true)
+    d.resolve(summary)
+    await settled()
+    expect(runsSnapshot().discover.lastSummary).toEqual(summary)
     expect(run).toHaveBeenCalledTimes(1)
   })
 
-  it("answers 409 with { missing } when the readiness gate is not ready", async () => {
-    run.mockRejectedValue(new ReadinessError(["Profile", "A CV variant"]))
+  it("answers 409 { running: true } while a run is in progress", async () => {
+    const d = deferred()
+    run.mockReturnValue(d.promise)
+    await POST()
+    const res = await POST()
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ running: true })
+    expect(run).toHaveBeenCalledTimes(1)
+    d.resolve(summary)
+    await settled()
+  })
+
+  it("answers 409 with { missing } before anything starts when not ready", async () => {
+    assertReady.mockRejectedValue(
+      new ReadinessError(["Profile", "A CV variant"]),
+    )
     const res = await POST()
     expect(res.status).toBe(409)
     expect(await res.json()).toEqual({ missing: ["Profile", "A CV variant"] })
+    expect(run).not.toHaveBeenCalled()
   })
 
-  it("answers 409 with an error when a run is already in progress", async () => {
-    run.mockRejectedValue(new DiscoveryBusyError())
-    const res = await POST()
-    expect(res.status).toBe(409)
-    const body = await res.json()
-    expect(body.error).toMatch(/already in progress/)
-    expect(body).not.toHaveProperty("missing")
+  it("releases the guard after a thrown error and hides its text", async () => {
+    run.mockRejectedValueOnce(
+      new Error("connect ECONNREFUSED 127.0.0.1:55432 password=tailr"),
+    )
+    expect((await POST()).status).toBe(202)
+    await settled()
+    expect(JSON.stringify(runsSnapshot())).not.toMatch(/ECONNREFUSED|tailr/)
+    run.mockResolvedValueOnce(summary)
+    expect((await POST()).status).toBe(202)
+    await settled()
   })
 
-  it("answers 500 with a fixed message and no internals for any other failure", async () => {
-    run.mockRejectedValue(
+  it("answers 500 with a fixed message and no internals when the readiness check fails", async () => {
+    assertReady.mockRejectedValue(
       new Error("connect ECONNREFUSED 127.0.0.1:55432 password=tailr"),
     )
     const res = await POST()
     expect(res.status).toBe(500)
-    const text = await res.text()
-    expect(text).not.toContain("ECONNREFUSED")
-    expect(text).not.toContain("tailr")
-    expect(JSON.parse(text).error).toMatch(/discovery failed/i)
+    expect(JSON.stringify(await res.json())).not.toMatch(
+      /ECONNREFUSED|55432|tailr/,
+    )
   })
 })

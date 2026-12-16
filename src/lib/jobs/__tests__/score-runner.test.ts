@@ -47,6 +47,19 @@ const { db, prismaMock, snapshotMock, assertReady } = vi.hoisted(() => {
         return {}
       }),
     },
+    // The interactive form: the callback gets the same client, and a failure
+    // inside it puts back what it wrote.
+    $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => {
+      const jobs = db.jobs.map((j) => ({ ...j }))
+      const scores = new Map(db.scores)
+      try {
+        return await fn(prismaMock)
+      } catch (err) {
+        db.jobs.forEach((j, i) => Object.assign(j, jobs[i]))
+        db.scores = scores
+        throw err
+      }
+    }),
   }
   return {
     db,
@@ -393,6 +406,39 @@ describe("scoreNewJobs scores each posting once", () => {
     const out = await scoreNewJobs({}, deps({ live }))
     expect(status("j1")).toBe("dismissed")
     expect(out).toMatchObject({ scored: 0, shortlisted: 0 })
+    // the score is stored only when the status update matched
+    expect(db.scores.size).toBe(0)
+    expect(prismaMock.jobScore.upsert).not.toHaveBeenCalled()
+  })
+
+  it("writes the score and the status in one transaction", async () => {
+    db.jobs = [job("j1")]
+    await scoreNewJobs({}, deps())
+    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1)
+    expect(db.scores.has("j1")).toBe(true)
+    expect(status("j1")).toBe("shortlisted")
+  })
+
+  it("rolls the status back when the score cannot be written, and records one error", async () => {
+    db.jobs = [job("j1")]
+    prismaMock.jobScore.upsert.mockRejectedValueOnce(new Error("db down"))
+    const out = await scoreNewJobs({}, deps())
+    expect(status("j1")).toBe("new")
+    expect(db.scores.size).toBe(0)
+    expect(out).toMatchObject({ scored: 0, shortlisted: 0 })
+    expect(out.errors).toHaveLength(1)
+  })
+
+  it("does not overwrite the stored score of a job another run already scored", async () => {
+    db.jobs = [job("j1")]
+    db.scores.set("j1", { jobId: "j1", score: 4.8 })
+    // another run shortlisted it between our read and our write
+    const live = vi.fn(async () => {
+      db.jobs[0].status = "shortlisted"
+      return "open" as const
+    }) as unknown as Live
+    await scoreNewJobs({}, deps({ live }))
+    expect(db.scores.get("j1")).toEqual({ jobId: "j1", score: 4.8 })
   })
 })
 
@@ -411,6 +457,20 @@ describe("scoreNewJobs failures and limits", () => {
     expect(out.errors[0]).toContain("Model output was cut off")
     expect(db.scores.has("j1")).toBe(false)
     expect(out.scored).toBe(1)
+  })
+
+  it("strips file paths and hostnames from the error line", async () => {
+    db.jobs = [job("j1")]
+    const score = fakeScore(() => {
+      throw new Error(
+        "Can't reach db.internal.example.com:5432 from /Users/saad/tailr/src/lib/jobs/score-runner.ts:103:7",
+      )
+    })
+    const out = await scoreNewJobs({}, deps({ score }))
+    expect(out.errors[0]).toBe(
+      "Scoring failed for job j1: Can't reach [host] from [path]",
+    )
+    expect(out.errors[0]).not.toMatch(/saad|example|5432|score-runner/)
   })
 
   it("keeps job text out of the error line", async () => {

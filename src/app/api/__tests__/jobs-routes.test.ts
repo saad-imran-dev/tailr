@@ -1,48 +1,63 @@
 import { NextRequest } from "next/server"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-const { prismaMock, readiness, run } = vi.hoisted(() => ({
+const { prismaMock, readiness, assertReady, run } = vi.hoisted(() => ({
   prismaMock: {
     jobPosting: { findMany: vi.fn(), updateMany: vi.fn(), count: vi.fn() },
   },
   readiness: vi.fn(),
+  assertReady: vi.fn(),
   run: vi.fn(),
 }))
 vi.mock("@/lib/prisma", () => ({ prisma: prismaMock }))
 vi.mock("@/lib/readiness", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/readiness")>()),
   profileReadiness: readiness,
+  assertReady,
 }))
 vi.mock("@/lib/jobs/score-runner", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/jobs/score-runner")>()),
-  runScoring: run,
+  scoreNewJobs: run,
 }))
 
 import { POST as dismiss } from "@/app/api/jobs/[id]/dismiss/route"
 import { GET } from "@/app/api/jobs/route"
+import { GET as runs } from "@/app/api/jobs/runs/route"
 import { POST as score } from "@/app/api/jobs/score/route"
-import { ScoreBusyError } from "@/lib/jobs/score-runner"
+import { resetRuns, runsSnapshot } from "@/lib/jobs/runs"
 import { ReadinessError } from "@/lib/readiness"
 
 const get = (qs = "") => GET(new NextRequest(`http://localhost/api/jobs${qs}`))
-const where = () => prismaMock.jobPosting.findMany.mock.calls[0][0].where
+const args = () => prismaMock.jobPosting.findMany.mock.calls[0][0]
+const where = () => args().where
 
 beforeEach(() => {
   vi.clearAllMocks()
+  resetRuns()
   readiness.mockResolvedValue({ ready: true, missing: [] })
+  assertReady.mockResolvedValue(undefined)
   prismaMock.jobPosting.findMany.mockResolvedValue([])
 })
 
 describe("GET /api/jobs", () => {
   it("defaults to shortlisted jobs and returns the readiness with them", async () => {
-    const jobs = [{ id: "j1", status: "shortlisted", score: { score: 4 } }]
+    const jobs = [
+      {
+        id: "j1",
+        status: "shortlisted",
+        description: "short text",
+        score: { score: 4 },
+      },
+    ]
     prismaMock.jobPosting.findMany.mockResolvedValue(jobs)
     const res = await get()
-    expect(await res.json()).toEqual({ ready: true, missing: [], jobs })
-    expect(where()).toEqual({ status: "shortlisted" })
-    expect(prismaMock.jobPosting.findMany.mock.calls[0][0].include).toEqual({
-      score: true,
+    expect(await res.json()).toEqual({
+      ready: true,
+      missing: [],
+      jobs: [{ ...jobs[0], descriptionTruncated: false }],
     })
+    expect(where()).toEqual({ status: "shortlisted" })
+    expect(args().include).toEqual({ score: true })
   })
 
   it("returns no jobs, and does not query, when the profile is not ready", async () => {
@@ -77,14 +92,28 @@ describe("GET /api/jobs", () => {
 
   it("filters by q on title, company and location, ignoring case", async () => {
     await get("?q=Node")
-    expect(where()).toEqual({
-      status: "shortlisted",
-      OR: [
-        { title: { contains: "Node", mode: "insensitive" } },
-        { company: { contains: "Node", mode: "insensitive" } },
-        { location: { contains: "Node", mode: "insensitive" } },
-      ],
+    expect(where().OR).toEqual([
+      { title: { contains: "Node", mode: "insensitive" } },
+      { company: { contains: "Node", mode: "insensitive" } },
+      { location: { contains: "Node", mode: "insensitive" } },
+    ])
+  })
+
+  it("escapes % and _ (and the backslash) in q so they are not wildcards", async () => {
+    await get(`?q=${encodeURIComponent("50%_off\\x")}`)
+    expect(where().OR[0]).toEqual({
+      title: { contains: "50\\%\\_off\\\\x", mode: "insensitive" },
     })
+  })
+
+  it("cuts q to 100 characters", async () => {
+    await get(`?q=${"a".repeat(150)}`)
+    expect(where().OR[0].title.contains).toBe("a".repeat(100))
+  })
+
+  it("ignores an empty or blank q", async () => {
+    await get("?q=%20%20")
+    expect(where()).toEqual({ status: "shortlisted" })
   })
 
   it("combines every filter", async () => {
@@ -97,14 +126,41 @@ describe("GET /api/jobs", () => {
     expect(where().OR).toHaveLength(3)
   })
 
-  it("orders by score, then newest, and bounds the result", async () => {
+  it("orders shortlisted jobs by score descending, then newest first", async () => {
     await get()
-    const args = prismaMock.jobPosting.findMany.mock.calls[0][0]
-    expect(args.orderBy).toEqual([
+    expect(args().orderBy).toEqual([
       { score: { score: "desc" } },
       { fetchedAt: "desc" },
     ])
-    expect(args.take).toBe(200)
+  })
+
+  it.each(["scored", "new", "dismissed", "applied", "filtered_out"])(
+    "orders %s jobs newest first (a score order would put the unscored first)",
+    async (status) => {
+      await get(`?status=${status}`)
+      expect(args().orderBy).toEqual([{ fetchedAt: "desc" }])
+    },
+  )
+
+  it("bounds the result", async () => {
+    await get()
+    expect(args().take).toBe(200)
+  })
+
+  it("truncates descriptions to 600 characters and says so", async () => {
+    prismaMock.jobPosting.findMany.mockResolvedValue([
+      { id: "a", description: "x".repeat(601) },
+      { id: "b", description: "y".repeat(600) },
+      { id: "c", description: "z" },
+    ])
+    const { jobs } = await (await get()).json()
+    expect(
+      jobs.map((j: any) => [j.description.length, j.descriptionTruncated]),
+    ).toEqual([
+      [600, true],
+      [600, false],
+      [1, false],
+    ])
   })
 
   it.each(["?status=bogus", "?minScore=abc", "?minScore=9", "?minScore=-1"])(
@@ -117,42 +173,109 @@ describe("GET /api/jobs", () => {
   )
 })
 
+const deferred = () => {
+  let resolve!: (v: unknown) => void
+  const promise = new Promise<unknown>((r) => {
+    resolve = r
+  })
+  return { promise, resolve }
+}
+
+const settled = () =>
+  vi.waitFor(() => expect(runsSnapshot().score.running).toBe(false))
+
 describe("POST /api/jobs/score", () => {
-  it("returns the summary", async () => {
-    const summary = {
-      scored: 2,
-      shortlisted: 1,
-      closed: 0,
-      shortDescriptions: 0,
-      errors: [],
-    }
-    run.mockResolvedValue(summary)
+  const summary = {
+    scored: 2,
+    shortlisted: 1,
+    closed: 0,
+    shortDescriptions: 0,
+    noCoreItems: 0,
+    errors: [],
+  }
+
+  it("answers 202 { started: true } at once and runs in the background", async () => {
+    const d = deferred()
+    run.mockReturnValue(d.promise)
     const res = await score()
-    expect(res.status).toBe(200)
-    expect(await res.json()).toEqual(summary)
+    expect(res.status).toBe(202)
+    expect(await res.json()).toEqual({ started: true })
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(runsSnapshot().score.running).toBe(true)
+    d.resolve(summary)
+    await settled()
+    expect(runsSnapshot().score.lastSummary).toEqual(summary)
   })
 
-  it("answers 409 with { missing } when not ready", async () => {
-    run.mockRejectedValue(new ReadinessError(["Profile", "A CV variant"]))
+  it("answers 409 { running: true } while a run is in progress, without starting another", async () => {
+    const d = deferred()
+    run.mockReturnValue(d.promise)
+    await score()
+    const res = await score()
+    expect(res.status).toBe(409)
+    expect(await res.json()).toEqual({ running: true })
+    expect(run).toHaveBeenCalledTimes(1)
+    d.resolve(summary)
+    await settled()
+  })
+
+  it("answers 409 { missing } before anything starts when not ready", async () => {
+    assertReady.mockRejectedValue(
+      new ReadinessError(["Profile", "A CV variant"]),
+    )
     const res = await score()
     expect(res.status).toBe(409)
     expect(await res.json()).toEqual({ missing: ["Profile", "A CV variant"] })
+    expect(run).not.toHaveBeenCalled()
+    expect(runsSnapshot().score.running).toBe(false)
   })
 
-  it("answers 409 with an error when a run is already in progress", async () => {
-    run.mockRejectedValue(new ScoreBusyError())
-    const res = await score()
-    expect(res.status).toBe(409)
-    const body = await res.json()
-    expect(body.error).toMatch(/already in progress/)
-    expect(body).not.toHaveProperty("missing")
+  it("releases the guard when the run throws, so the next start works", async () => {
+    run.mockRejectedValueOnce(new Error("connect ECONNREFUSED password=tailr"))
+    expect((await score()).status).toBe(202)
+    await settled()
+    expect(JSON.stringify(runsSnapshot())).not.toMatch(/ECONNREFUSED|tailr/)
+    run.mockResolvedValueOnce(summary)
+    expect((await score()).status).toBe(202)
+    await settled()
+    expect(runsSnapshot().score.lastSummary).toEqual(summary)
   })
 
-  it("answers 500 with a fixed message and no internals", async () => {
-    run.mockRejectedValue(new Error("connect ECONNREFUSED password=tailr"))
+  it("answers 500 with a fixed message when the readiness check itself fails", async () => {
+    assertReady.mockRejectedValue(
+      new Error("connect ECONNREFUSED password=tailr"),
+    )
     const res = await score()
     expect(res.status).toBe(500)
     expect(JSON.stringify(await res.json())).not.toMatch(/ECONNREFUSED|tailr/)
+    expect(run).not.toHaveBeenCalled()
+  })
+})
+
+describe("GET /api/jobs/runs", () => {
+  it("shows idle, then running, then the summary", async () => {
+    expect(await (await runs()).json()).toEqual({
+      discover: { running: false, lastSummary: null, lastFinishedAt: null },
+      score: { running: false, lastSummary: null, lastFinishedAt: null },
+    })
+    const d = deferred()
+    run.mockReturnValue(d.promise)
+    await score()
+    const during = await (await runs()).json()
+    expect(during.score).toEqual({
+      running: true,
+      lastSummary: null,
+      lastFinishedAt: null,
+    })
+    d.resolve({ scored: 5 })
+    await settled()
+    const after = await (await runs()).json()
+    expect(after.score).toMatchObject({
+      running: false,
+      lastSummary: { scored: 5 },
+    })
+    expect(typeof after.score.lastFinishedAt).toBe("string")
+    expect(after.discover.running).toBe(false)
   })
 })
 
