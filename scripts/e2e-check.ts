@@ -981,7 +981,7 @@ async function partMail() {
         mail(
           a,
           "<two@mail.example>",
-          "Your interview with Globex: unfortunately we will not be offering you the position",
+          "We would like to schedule an interview. Sadly the date changed.",
         ),
         deps,
       )

@@ -125,6 +125,7 @@ export async function recordMail(
   }
   const { class: cls, confidence, source } = classification
   const conflict = classification.conflict === true
+  const suggestOnly = classification.suggestOnly === true
 
   // Packets that are done (not still being prepared). The alias finds any of
   // them; a company name only counts for one that was applied to.
@@ -195,6 +196,7 @@ export async function recordMail(
         source,
         applied: current.appliedAt !== null,
         conflict,
+        suggestOnly,
       })
       let applied: string | null = null
       if (plan.apply) {
@@ -214,6 +216,7 @@ export async function recordMail(
         source === "rules" &&
         isAutomatic(cls) &&
         !conflict &&
+        !suggestOnly &&
         isReply(cls) &&
         current.appliedAt !== null
       let firstReply = false

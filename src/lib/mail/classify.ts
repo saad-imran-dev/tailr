@@ -28,6 +28,9 @@ export type MailClassification = {
   // class that was returned, so the mail says two things. Never set for a
   // rejection, and never by the model.
   conflict?: true
+  // Set only by a phrase rule: the class came from suggest-only phrases (they
+  // turn up in newsletters and signatures), so it is never acted on alone.
+  suggestOnly?: true
 }
 
 const MODEL = "claude-haiku-5-5"
@@ -57,16 +60,32 @@ const plain = (text: string) =>
     .trim()
     .toLowerCase()
 
-// Rejection phrases come in two strengths. "Unfortunately" and "other
-// candidates" turn up in acknowledgements, offers and newsletters, so they only
-// count when nothing in the mail points the other way. "Not moving forward" and
-// its kind say it plainly.
+// Rejection phrases come in two strengths. "Unfortunately", "sorry" and their
+// kind turn up in acknowledgements, offers and newsletters, so they only count
+// when nothing in the mail points the other way. The strong ones say it plainly.
 const STRONG_REJECTION = [
   "not moving forward",
   "decided not to proceed",
   "will not be proceeding",
+  "will not progress",
+  "not progress",
+  "not be progressing",
+  "decided to move on",
+  "moved forward with other",
+  "chosen another",
+  "no longer considering",
+  "position has been filled",
+  "role is closed",
+  "regret to inform",
 ]
-const WEAK_REJECTION = ["unfortunately", "other candidates"]
+const WEAK_REJECTION = [
+  "unfortunately",
+  "other candidates",
+  "another candidate",
+  "other applicants",
+  "regret",
+  "sadly",
+]
 // An automatic reply that says it cannot answer each applicant: the
 // "unfortunately" in it is about the reply, not about the application.
 const NO_INDIVIDUAL_REPLY = [
@@ -88,77 +107,119 @@ const NO_INDIVIDUAL_REPLY = [
   "not be able to respond",
 ]
 
-// The other classes, in this order; the first with a phrase in the text wins.
-// (Rejection is decided before them, see classifyByRules.)
-const RULES: [MailClass, string[]][] = [
-  ["offer", ["pleased to offer", "offer of employment"]],
-  [
-    "assessment",
-    ["coding challenge", "take-home", "assessment", "hackerrank", "codility"],
-  ],
-  [
-    "interview_invite",
-    [
+// A phrase, or several that must all be there.
+type Phrase = string | string[]
+
+// The other classes, in this order. For each, AUTOMATIC phrases say what the
+// mail is by themselves (an invitation names the interview, an acknowledgement
+// says the application arrived); the first class with one wins. SUGGEST-ONLY
+// phrases ("interview with", "assessment", "calendly") turn up in newsletters,
+// signatures and rejections, so a mail that has only those is still classified,
+// but is never acted on without the owner (suggestOnly). Rejection is decided
+// before all of them, see classifyByRules.
+const RULES: { cls: MailClass; auto: Phrase[]; soft: Phrase[] }[] = [
+  {
+    cls: "offer",
+    auto: ["pleased to offer", "offer of employment"],
+    soft: [],
+  },
+  {
+    cls: "assessment",
+    auto: [
+      "coding challenge",
+      "take-home",
+      ["technical assessment", "complete"],
+    ],
+    soft: ["assessment", "hackerrank", "codility"],
+  },
+  {
+    cls: "interview_invite",
+    auto: [
       "schedule an interview",
       "invite you to interview",
-      "interview with",
-      "book a time",
-      "calendly",
+      "would like to invite you",
     ],
-  ],
-  [
-    "recruiter_screen",
-    ["quick call", "intro call", "screening call", "chat with"],
-  ],
-  [
-    "acknowledgement",
-    [
+    soft: ["interview with", "book a time", "calendly"],
+  },
+  {
+    cls: "recruiter_screen",
+    auto: ["schedule a call", "screening call"],
+    soft: ["quick call", "intro call", "chat with"],
+  },
+  {
+    cls: "acknowledgement",
+    auto: [
       "thank you for applying",
       "application received",
       "we received your application",
+      "we have received your application",
       "thanks for your interest",
     ],
-  ],
+    soft: [],
+  },
 ]
 
-const phrasesOf = (cls: MailClass) => RULES.find(([c]) => c === cls)?.[1] ?? []
-// What speaks against a weak rejection phrase: any positive class, and the two
-// openers of good news.
+// What speaks against a weak rejection phrase: an automatic phrase of a good
+// class, and the two openers of good news. (A suggest-only phrase does not: a
+// rejection that mentions the interview it follows is still a rejection.)
 const POSITIVE = [
-  ...phrasesOf("offer"),
-  ...phrasesOf("assessment"),
-  ...phrasesOf("interview_invite"),
-  ...phrasesOf("recruiter_screen"),
+  ...RULES.filter((r) => r.cls !== "acknowledgement").flatMap((r) => r.auto),
   "congratulations",
   "pleased to",
 ]
 // What speaks even against a strong rejection phrase: an offer.
-const DECISIVE = [...phrasesOf("offer"), "congratulations"]
+const DECISIVE: Phrase[] = [
+  ...(RULES.find((r) => r.cls === "offer")?.auto ?? []),
+  "congratulations",
+]
 
 export function classifyByRules(
   subject: string,
   snippet: string,
   from: string,
-): { class: MailClass; confidence: number; conflict?: true } | null {
+): {
+  class: MailClass
+  confidence: number
+  conflict?: true
+  suggestOnly?: true
+} | null {
   const text = plain(`${clip(subject)}\n${clip(snippet)}\n${clip(from)}`)
-  const has = (phrases: string[]) => phrases.some((p) => text.includes(p))
+  const has = (phrases: Phrase[]) =>
+    phrases.some((p) =>
+      typeof p === "string"
+        ? text.includes(p)
+        : p.every((q) => text.includes(q)),
+    )
 
   // A rejection needs a plain phrase and no offer in the same mail, or a weak
-  // phrase and nothing positive and no "we cannot reply to each of you". (A
-  // strong rejection that mentions the interview it follows is still one.)
-  const rejection = has(STRONG_REJECTION)
+  // phrase and nothing positive and no "we cannot reply to each of you".
+  const strong = has(STRONG_REJECTION)
+  const weak = has(WEAK_REJECTION)
+  const rejection = strong
     ? !has(DECISIVE)
-    : has(WEAK_REJECTION) && !has(NO_INDIVIDUAL_REPLY) && !has(POSITIVE)
+    : weak && !has(NO_INDIVIDUAL_REPLY) && !has(POSITIVE)
   if (rejection) return { class: "rejection", confidence: RULE_CONFIDENCE }
 
   // Any rejection phrase next to another class: the class is returned, with a
   // flag, and the code that acts on it treats the mail as a suggestion only.
-  const conflict = has(STRONG_REJECTION) || has(WEAK_REJECTION)
-  for (const [cls, phrases] of RULES) {
-    if (has(phrases)) {
+  const conflict = strong || weak
+  for (const { cls, auto } of RULES) {
+    if (has(auto)) {
       return conflict
         ? { class: cls, confidence: RULE_CONFIDENCE, conflict: true }
         : { class: cls, confidence: RULE_CONFIDENCE }
+    }
+  }
+  for (const { cls, soft } of RULES) {
+    if (has(soft)) {
+      return conflict
+        ? {
+            class: cls,
+            confidence: RULE_CONFIDENCE,
+            conflict: true,
+            suggestOnly: true,
+          }
+        : { class: cls, confidence: RULE_CONFIDENCE, suggestOnly: true }
     }
   }
   return null

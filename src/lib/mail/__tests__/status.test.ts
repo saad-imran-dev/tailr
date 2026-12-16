@@ -129,11 +129,10 @@ describe("isReply", () => {
 })
 
 describe("what may change a status by itself", () => {
-  it("only five classes: acknowledgement, screen, interview invitation, assessment and information request", () => {
+  it("only four classes: acknowledgement, screen, interview invitation and assessment (information requests have no rule and no target)", () => {
     expect([...AUTOMATIC_CLASSES].sort()).toEqual([
       "acknowledgement",
       "assessment",
-      "info_request",
       "interview_invite",
       "recruiter_screen",
     ])
@@ -326,5 +325,47 @@ describe("planStatusChange: a conflicted mail is only a suggestion", () => {
         conflict: true,
       }),
     ).toEqual({ apply: null, suggest: null })
+  })
+})
+
+describe("planStatusChange: a class found only by suggest-only phrases is a suggestion", () => {
+  const plan = (
+    current: string,
+    cls: Parameters<typeof nextStatus>[1],
+    suggestOnly?: boolean,
+  ) =>
+    planStatusChange({
+      current,
+      cls,
+      how: "alias",
+      source: "rules",
+      applied: true,
+      suggestOnly,
+    })
+
+  it("never applies it, and still names the status", () => {
+    expect(plan("applied", "interview_invite", true)).toEqual({
+      apply: null,
+      suggest: "interview",
+    })
+    expect(plan("applied", "assessment", true)).toEqual({
+      apply: null,
+      suggest: "assessment",
+    })
+    expect(plan("applied", "recruiter_screen", true)).toEqual({
+      apply: null,
+      suggest: "screen",
+    })
+  })
+
+  it("a missing or false flag is a clean mail", () => {
+    expect(plan("applied", "interview_invite")).toEqual({
+      apply: "interview",
+      suggest: null,
+    })
+    expect(plan("applied", "interview_invite", false)).toEqual({
+      apply: "interview",
+      suggest: null,
+    })
   })
 })

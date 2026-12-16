@@ -29,9 +29,40 @@ const mail = (over: Record<string, unknown> = {}) => ({
 })
 
 // Lens's six weak rejections that mention what came before (review-5-fix.md).
-// A rule reads each as the positive class, and says that a rejection phrase was
-// in the mail too, so the status code can treat it as a suggestion.
-describe("classifyByRules: a rejection phrase next to a positive class is a conflict", () => {
+// Read as the positive class with a conflict flag until the fix round for
+// Hawk's review (their words are suggest-only phrases, which no longer count
+// against a rejection): now each is a REJECTION, which is only ever suggested.
+describe("classifyByRules: every rejection phrase on its own, next to a suggest-only phrase", () => {
+  it.each([
+    "we are not moving forward",
+    "we have decided not to proceed",
+    "we will not be proceeding",
+    "we will not progress your application",
+    "you will not progress to the next round",
+    "we will not be progressing",
+    "we decided to move on",
+    "we have moved forward with other profiles",
+    "we have chosen another path",
+    "we are no longer considering you",
+    "the position has been filled",
+    "the role is closed",
+    "we regret to inform you",
+    "unfortunately it is a no",
+    "we went with other candidates",
+    "we went with another candidate",
+    "we chose other applicants",
+    "we regret this",
+    "sadly it is a no",
+  ])("%s", (phrase) => {
+    // "interview with" alone only suggests, so the rejection wins.
+    expect(
+      classifyByRules("After your interview with us", phrase, "hr@acme.com"),
+      phrase,
+    ).toEqual({ class: "rejection", confidence: 0.9 })
+  })
+})
+
+describe("classifyByRules: Lens's six weak rejections are rejections, not progress", () => {
   it.each([
     [
       "interview_invite",
@@ -54,12 +85,31 @@ describe("classifyByRules: a rejection phrase next to a positive class is a conf
       "recruiter_screen",
       "I enjoyed our quick call but unfortunately the role has been filled",
     ],
-  ])("%s: %s", (cls, text) => {
+  ])("%s: %s", (_was, text) => {
     expect(classifyByRules("Update", text, "hr@acme.com")).toEqual({
-      class: cls,
+      class: "rejection",
       confidence: 0.9,
-      conflict: true,
     })
+  })
+
+  it("a rejection phrase next to an AUTOMATIC phrase of a good class is a conflict, and the class stays", () => {
+    for (const [cls, text] of [
+      [
+        "assessment",
+        "Please do the coding challenge. Unfortunately it is late.",
+      ],
+      [
+        "interview_invite",
+        "We would like to schedule an interview. Sadly the date changed.",
+      ],
+      ["recruiter_screen", "A screening call? We regret the short notice."],
+    ] as const) {
+      expect(classifyByRules("Update", text, "hr@acme.com"), text).toEqual({
+        class: cls,
+        confidence: 0.9,
+        conflict: true,
+      })
+    }
   })
 
   it("a strong rejection phrase next to an offer is a conflict too", () => {
@@ -83,7 +133,9 @@ describe("classifyByRules: a rejection phrase next to a positive class is a conf
   })
 
   it("a clean positive, and a rejection itself, have no conflict field", () => {
-    expect(classifyByRules("Interview with the team", "", "")).toEqual({
+    expect(
+      classifyByRules("We would like to schedule an interview", "", ""),
+    ).toEqual({
       class: "interview_invite",
       confidence: 0.9,
     })
@@ -98,7 +150,7 @@ describe("classifyByRules: a rejection phrase next to a positive class is a conf
   it("classifyMail passes the conflict on, and a model answer never has one", async () => {
     const out = await classifyMail({
       subject: "Update",
-      snippet: "Unfortunately you have not passed the assessment",
+      snippet: "Please do the coding challenge. Unfortunately it is due soon.",
       from: "hr@acme.com",
     })
     expect(out).toMatchObject({
@@ -115,6 +167,18 @@ describe("classifyByRules: a rejection phrase next to a positive class is a conf
     expect("conflict" in viaModel).toBe(false)
   })
 })
+
+const SUGGEST_ONLY = new Set([
+  "Complete this assessment",
+  "Your HackerRank test",
+  "A Codility invitation",
+  "Interview with the team",
+  "Please book a time",
+  "pick a slot on Calendly",
+  "Do you have time for a quick call?",
+  "An intro call on Monday",
+  "Let's have a chat with our recruiter",
+])
 
 describe("classifyByRules", () => {
   it.each([
@@ -147,6 +211,8 @@ describe("classifyByRules", () => {
     expect(classifyByRules(text, "", "hr@acme.com")).toEqual({
       class: cls,
       confidence: 0.9,
+      // The phrases that turn up in newsletters and signatures only suggest.
+      ...(SUGGEST_ONLY.has(text) ? { suggestOnly: true } : {}),
     })
     // The same phrase in the snippet counts too.
     expect(classifyByRules("Update", text, "hr@acme.com")?.class).toBe(cls)
@@ -179,7 +245,7 @@ describe("classifyByRules", () => {
     ).toBe("offer")
     expect(
       classifyByRules(
-        "Complete the assessment, then we will schedule an interview",
+        "Complete the coding challenge, then we will schedule an interview",
         "",
         "",
       )?.class,
@@ -188,9 +254,13 @@ describe("classifyByRules", () => {
       classifyByRules("Schedule an interview, then a quick call", "", "")
         ?.class,
     ).toBe("interview_invite")
+    // What a mail says by itself beats what only suggests.
     expect(
       classifyByRules("Quick call? Thanks for your interest", "", "")?.class,
-    ).toBe("recruiter_screen")
+    ).toBe("acknowledgement")
+    expect(
+      classifyByRules("An intro call, then a screening call", "", ""),
+    ).toEqual({ class: "recruiter_screen", confidence: 0.9 })
   })
 
   it("is null when nothing matches", () => {
@@ -245,11 +315,14 @@ describe("classifyByRules: a rejection phrase is not enough on its own", () => {
     expect(
       cls(
         "Unfortunately the slot changed",
-        "Interview with the team on Monday",
+        "We would like to schedule an interview on Monday",
       ),
     ).toBe("interview_invite")
     expect(
-      cls("Please book a time", "Unfortunately we had many other candidates"),
+      cls(
+        "We invite you to interview",
+        "Unfortunately we had many other candidates",
+      ),
     ).toBe("interview_invite")
     expect(
       cls(
@@ -258,7 +331,7 @@ describe("classifyByRules: a rejection phrase is not enough on its own", () => {
       ),
     ).toBe("assessment")
     expect(
-      cls("Unfortunately busy week", "Do you have time for a quick call?"),
+      cls("Unfortunately busy week", "Do you have time for a screening call?"),
     ).toBe("recruiter_screen")
   })
 

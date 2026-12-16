@@ -57,7 +57,6 @@ export const AUTOMATIC_CLASSES: readonly MailClass[] = [
   "recruiter_screen",
   "interview_invite",
   "assessment",
-  "info_request",
 ]
 
 export const isAutomatic = (cls: MailClass) => AUTOMATIC_CLASSES.includes(cls)
@@ -80,6 +79,8 @@ export function planStatusChange(input: {
   applied: boolean
   // The rule found a rejection phrase next to this class: never by itself.
   conflict?: boolean
+  // The class came from suggest-only phrases: never by itself.
+  suggestOnly?: boolean
 }): StatusPlan {
   const none: StatusPlan = { apply: null, suggest: null }
   if (!input.applied) return none
@@ -89,7 +90,8 @@ export function planStatusChange(input: {
     input.how === "alias" &&
     input.source === "rules" &&
     isAutomatic(input.cls) &&
-    !input.conflict
+    !input.conflict &&
+    !input.suggestOnly
   return byItself
     ? { apply: target, suggest: null }
     : { apply: null, suggest: target }

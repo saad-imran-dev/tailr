@@ -88,6 +88,7 @@ const { db, prismaMock } = vi.hoisted(() => {
 })
 vi.mock("@/lib/prisma", () => ({ prisma: prismaMock }))
 
+import { classifyMail as realClassify } from "../classify"
 import type { classifyMail } from "../classify"
 import {
   MAX_FIELD_CHARS,
@@ -190,18 +191,17 @@ describe("recordMail: an automatic effect, by alias and a rule", () => {
     expect(a.firstReplyAt).toBeNull()
   })
 
-  it("a screen, an assessment and an information request are replies, and only the first two change the status", async () => {
-    for (const [cls, status] of [
-      ["recruiter_screen", "screen"],
-      ["assessment", "assessment"],
-      ["info_request", "applied"],
+  it("a screen and an assessment are replies and change the status; an information request changes nothing", async () => {
+    for (const [cls, status, reply] of [
+      ["recruiter_screen", "screen", true],
+      ["assessment", "assessment", true],
+      ["info_request", "applied", false],
     ] as const) {
       db.apps.set(ID, app(ID))
       db.events.clear()
       const out = await run(mail(), classifier(cls))
       expect((db.apps.get(ID) as App).status, cls).toBe(status)
-      expect((db.apps.get(ID) as App).firstReplyAt, cls).not.toBeNull()
-      expect(out).toMatchObject({ firstReply: true })
+      expect(out, cls).toMatchObject({ firstReply: reply })
     }
   })
 
@@ -687,5 +687,156 @@ describe("markStale", () => {
     )
     // Still 'applied' with a reply (an info request): it is a live conversation.
     expect(await markStale(NOW)).toBe(0)
+  })
+})
+
+// Hawk's crafted mails (review-6.md, H5 to H12, H33, V1 to V4, and the clean
+// invite H1), through the REAL phrase rules and recordMail. A wrong automatic
+// change is one that shows progress the mail does not say; an acknowledgement
+// that mentions an assessment is an acknowledgement (applied to acknowledged is
+// right), and a rejection is only ever a suggestion.
+describe("Hawk's crafted mails: no wrong automatic change", () => {
+  const long = `${"Thank you for your time. ".repeat(13)} Unfortunately we will not continue.`
+  const rows: {
+    id: string
+    status: string
+    subject: string
+    text: string
+    status_after: string
+    suggested: string | null
+  }[] = [
+    {
+      id: "H1",
+      status: "applied",
+      subject: "We would like to schedule an interview",
+      text: "",
+      status_after: "interview",
+      suggested: null,
+    },
+    {
+      id: "H5",
+      status: "applied",
+      subject: "Thank you for applying to Northwind",
+      text: "We received your application. The assessment of applications usually takes two weeks.",
+      status_after: "acknowledged",
+      suggested: null,
+    },
+    {
+      id: "H6",
+      status: "applied",
+      subject: "Application received",
+      text: "Thank you for applying. Questions? Book a time with our careers help desk.",
+      status_after: "acknowledged",
+      suggested: null,
+    },
+    {
+      id: "H7",
+      status: "applied",
+      subject: "Thanks for your interest",
+      text: "Track your status or chat with our virtual assistant at any time.",
+      status_after: "acknowledged",
+      suggested: null,
+    },
+    {
+      id: "H8",
+      status: "applied",
+      subject: "We received your application",
+      text: "Best, Anna | Talent Partner | calendly.com/anna-talent",
+      status_after: "acknowledged",
+      suggested: null,
+    },
+    {
+      id: "H9",
+      status: "applied",
+      subject: "This month: an interview with our CTO",
+      text: "",
+      status_after: "applied",
+      suggested: "interview",
+    },
+    {
+      id: "H10",
+      status: "assessment",
+      subject: "Your HackerRank results",
+      text: "Thank you for completing the assessment. We have decided to move on with candidates whose scores were higher.",
+      status_after: "assessment",
+      suggested: "rejected",
+    },
+    {
+      id: "H11",
+      status: "applied",
+      subject: "Update on your application",
+      text: "Thanks for the chat with our team. The position has been filled.",
+      status_after: "applied",
+      suggested: "rejected",
+    },
+    {
+      id: "H12",
+      status: "screen",
+      subject: "After your interview with us",
+      text: "We have gone with another candidate whose experience is a closer match.",
+      status_after: "screen",
+      suggested: "rejected",
+    },
+    {
+      id: "H33",
+      status: "applied",
+      subject: "Following your interview with us",
+      text: long,
+      status_after: "applied",
+      suggested: "interview",
+    },
+    {
+      id: "V1",
+      status: "applied",
+      subject: "After your interview with us",
+      text: "we regret to inform you the role is closed",
+      status_after: "applied",
+      suggested: "rejected",
+    },
+    {
+      id: "V2",
+      status: "applied",
+      subject: "Thanks for the quick call",
+      text: "Sadly we will not progress your application",
+      status_after: "applied",
+      suggested: "rejected",
+    },
+    {
+      id: "V3",
+      status: "applied",
+      subject: "Your assessment results",
+      text: "we will be moving ahead with other applicants",
+      status_after: "applied",
+      suggested: "rejected",
+    },
+    {
+      id: "V4",
+      status: "applied",
+      subject: "Following your interview with the team",
+      text: "we have chosen another candidate",
+      status_after: "applied",
+      suggested: "rejected",
+    },
+  ]
+
+  it.each(rows)("$id", async (r) => {
+    db.apps.set(ID, app(ID, { status: r.status }))
+    const out = await run(
+      mail({ subject: r.subject, text: r.text }),
+      realClassify,
+    )
+    expect(out.kind).toBe("stored")
+    expect((db.apps.get(ID) as App).status).toBe(r.status_after)
+    if (out.kind === "stored") expect(out.suggested).toBe(r.suggested)
+  })
+
+  it("never moves any of the crafted mails to a status that shows progress they do not say", async () => {
+    const progress = new Set(["screen", "interview", "assessment"])
+    for (const r of rows.filter((r) => !["H1"].includes(r.id))) {
+      db.apps.set(ID, app(ID, { status: "applied" }))
+      db.events.clear()
+      await run(mail({ subject: r.subject, text: r.text }), realClassify)
+      expect(progress.has((db.apps.get(ID) as App).status), r.id).toBe(false)
+    }
   })
 })
