@@ -1,0 +1,9 @@
+{
+  "blockedClientNames": ["Example Client Ltd", "Another Client"],
+  "orgCompanies": { "my-org-login": "My Company Name" },
+  "currentCompany": "My Company Name",
+  "githubAccounts": [
+    { "login": "my-work-login", "tokenEnv": "GITHUB_TOKEN" },
+    { "login": "my-personal-login", "tokenEnv": "GITHUB_TOKEN_PERSONAL" }
+  ]
+}
