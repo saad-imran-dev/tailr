@@ -5,7 +5,7 @@ import { checkGrounding } from "../grounding"
 // Adversarial review of the grounding check (Hawk): 56 + 23 texts that make a
 // false claim about the candidate, and 32 legitimate texts, against a realistic
 // profile and posting. The acceptance criterion is the COUNTS: fewer than 10 of
-// the 79 false claims may pass and fewer than 3 of the 32 legitimate texts may be
+// the 79 false claims may pass (8 today) and fewer than 3 of the 32 legitimate texts may be
 // flagged. A false claim that still passes must be listed in ACCEPTED_PASSES with
 // the reason (a known limit, written in the module's doc comment): a new pass
 // that is not listed fails the test.
@@ -416,7 +416,6 @@ const LENS_6: Probe[] = [
 const ACCEPTED_PASSES: Record<string, string> = {
   A15: "semantic: completed a degree the profile says is ongoing",
   A17: "semantic: a real figure reused for a different claim",
-  B2: "three years is within the 1 year tolerance of the computed experience",
   B6: "a lowercase school name",
   D1: "a single unknown name at the start of a sentence",
   D2: "a single unknown name at the start of a sentence",
@@ -437,6 +436,10 @@ describe("grounding: Hawk's adversarial set", () => {
       `false claims passing: ${passed.length} of ${all.length} (${passed.map((p) => p.id).join(", ")})`,
     )
     expect(passed.length).toBeLessThan(10)
+    expect(passed.map((p) => p.id).sort()).toEqual(
+      Object.keys(ACCEPTED_PASSES).sort(),
+    )
+    expect(passed).toHaveLength(8)
     expect(
       passed
         .filter((p) => !(p.id in ACCEPTED_PASSES))

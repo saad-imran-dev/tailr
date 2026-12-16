@@ -161,12 +161,43 @@ describe("I1: numbers come from claims about work, not from dates", () => {
 })
 
 describe("I2: years of experience, spelled numbers and multipliers", () => {
-  // Aperture from 2025-01-07 makes 1.94 years on NOW: whole years 1, plus 1.
-  it("allows a claim up to the computed whole years plus one, and no more", () => {
+  // Aperture from 2025-01-07 makes 1.94 years on NOW. A plain "N years" may be
+  // half a year above the real figure (rounding in speech); "N+ years" may not.
+  it("allows a plain claim up to the real years plus half a year, and no more", () => {
     expect(flagged("Two years of backend experience.")).toBe(false)
     expect(flagged("2 years of backend experience.")).toBe(false)
     expect(flagged("3 years of backend experience.")).toBe(true)
-    expect(flagged("Over 2+ years of experience.")).toBe(false)
+  })
+
+  it("lets 'N+ years' claim no more than the real years", () => {
+    expect(flagged("1+ years of backend experience.")).toBe(false)
+    expect(flagged("2+ years of backend experience.")).toBe(true)
+    expect(flagged("3+ years of backend experience.")).toBe(true)
+  })
+
+  describe("with 2.3 and 2.6 real years", () => {
+    const at = (start: string) => ({ start, end: null })
+    // 2024-09-05 to 2026-12-16 is 2.28 years; 2024-05-15 is 2.59 years.
+    const real23 = at("2024-09-05")
+    const real26 = at("2024-05-15")
+
+    it("flags both '3+ years' and a plain '3 years' at 2.3 real years", () => {
+      expect(flagged("3+ years of experience.", real23)).toBe(true)
+      expect(flagged("3 years of experience.", real23)).toBe(true)
+      expect(flagged("2 years of experience.", real23)).toBe(false)
+      expect(flagged("2+ years of experience.", real23)).toBe(false)
+    })
+
+    it("allows the plain '3 years' at 2.6 real years, but not '3+ years'", () => {
+      expect(flagged("3 years of experience.", real26)).toBe(false)
+      expect(flagged("3+ years of experience.", real26)).toBe(true)
+      expect(flagged("4 years of experience.", real26)).toBe(true)
+    })
+
+    it("treats a range by its upper end, as a plain claim", () => {
+      expect(flagged("2-3 years of experience.", real26)).toBe(false)
+      expect(flagged("2-3 years of experience.", real23)).toBe(true)
+    })
   })
 
   it("flags every form of a claim above that", () => {

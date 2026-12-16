@@ -359,7 +359,7 @@ const normalizeUnit = (word: string) => {
 
 type Use =
   | { kind: "year"; raw: string; value: number }
-  | { kind: "years"; raw: string; value: number }
+  | { kind: "years"; raw: string; value: number; plus: boolean }
   | { kind: "multiplier"; raw: string; value: number }
   | {
       kind: "count"
@@ -417,6 +417,7 @@ function usesIn(text: string): Use[] {
         kind: "years",
         raw: `${raw} ${nextWord}`,
         value: Number(g.hi ?? number),
+        plus: suffix === "+",
       })
     } else if (
       plain &&
@@ -560,7 +561,7 @@ export const withText = (corpus: Corpus, extra: string): Corpus =>
 
 function numberIssues(text: string, corpus: Corpus, now: Date): string[] {
   const issues = new Set<string>()
-  const experience = Math.floor(totalExperienceYears(corpus.experiences, now))
+  const experience = totalExperienceYears(corpus.experiences, now)
 
   for (const use of usesIn(text)) {
     if (use.kind === "year") {
@@ -568,9 +569,12 @@ function numberIssues(text: string, corpus: Corpus, now: Date): string[] {
         issues.add(`The number "${use.raw}" is not in the profile`)
       }
     } else if (use.kind === "years") {
-      if (use.value > experience + 1 && !corpus.yearsClaims.has(use.value)) {
+      // "N+ years" needs the real total to reach N; a plain "N years" may be
+      // half a year above it (how people round).
+      const allowed = use.plus ? experience : experience + 0.5
+      if (use.value > allowed && !corpus.yearsClaims.has(use.value)) {
         issues.add(
-          `"${use.raw}" is more than the profile's work history (about ${experience} ${experience === 1 ? "year" : "years"})`,
+          `"${use.raw}" is more than the profile's work history (about ${experience.toFixed(1)} years)`,
         )
       }
     } else if (use.kind === "multiplier") {
