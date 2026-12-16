@@ -1,6 +1,7 @@
 import {
   PacketError,
   type PacketErrorCode,
+  isPreparing,
   prepareApplication,
 } from "@/lib/apply/packet"
 import { profileReadiness } from "@/lib/readiness"
@@ -47,6 +48,10 @@ export async function POST(req: Request) {
     const application = await prepareApplication(parsed.data.jobId, {
       cvVariantId: parsed.data.cvVariantId,
     })
+    // Another request is still writing this packet: nothing to show yet.
+    if (isPreparing(application)) {
+      return NextResponse.json({ preparing: true }, { status: 202 })
+    }
     return NextResponse.json(application)
   } catch (err) {
     if (err instanceof PacketError) {

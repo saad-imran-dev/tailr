@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import type { Application, SearchProfile } from "@prisma/client"
 import { totalExperienceYears } from "../jobs/fit"
@@ -42,6 +42,18 @@ export class PacketError extends Error {
 const MAX_PAIRS = 8
 const ID_SHAPE = /^[a-z0-9]{8,32}$/
 const PACKETS_DIR = path.join("saved", "applications")
+
+// A row is created before the texts are written (the writers take a while), and
+// its warnings hold this marker until the final update replaces them. So
+// "being prepared" means exactly "the final update has not happened yet": a
+// row without the marker is finished, whatever its texts say.
+export const PREPARING_MARKER = "Being prepared"
+// A marker older than this is a run that died (a restart, a crash, a request
+// that hit its time limit): the row is removed and prepared again.
+export const STALE_AFTER_MS = 5 * 60 * 1000
+
+export const isPreparing = (application: { warnings: string[] }) =>
+  application.warnings.includes(PREPARING_MARKER)
 
 // ------------------------------------------------------------------- alias
 
@@ -277,14 +289,37 @@ export type PrepareDeps = {
 const isUniqueViolation = (err: unknown) =>
   (err as { code?: string } | null)?.code === "P2002"
 
+// Removes a dead run: the row first (if that fails, stop and report: carrying
+// on would meet the same row again), then its folder.
+async function discard(id: string, packetsRoot: string): Promise<void> {
+  try {
+    await prisma.application.delete({ where: { id } })
+  } catch (err) {
+    // Someone else removed it already.
+    if ((err as { code?: string } | null)?.code !== "P2025") throw err
+  }
+  if (ID_SHAPE.test(id)) {
+    await rm(path.join(packetsRoot, id), { recursive: true, force: true })
+  }
+}
+
 export async function prepareApplication(
   jobId: string,
   opts: { cvVariantId?: string } = {},
   deps: PrepareDeps = {},
 ): Promise<Application> {
-  // A job has at most one application: preparing again returns it.
+  const clock = deps.now ?? (() => new Date())
+  const packetsRoot = deps.outRoot ?? path.join(process.cwd(), PACKETS_DIR)
+
+  // A job has at most one application: preparing again returns it. A fresh
+  // marker means another request is still writing it. A stale one is a dead
+  // run: it goes, with its folder, and the packet is prepared again.
   const existing = await prisma.application.findUnique({ where: { jobId } })
-  if (existing) return existing
+  if (existing) {
+    const age = clock().getTime() - existing.createdAt.getTime()
+    if (!isPreparing(existing) || !(age > STALE_AFTER_MS)) return existing
+    await discard(existing.id, packetsRoot)
+  }
 
   const job = await prisma.jobPosting.findUnique({
     where: { id: jobId },
@@ -354,6 +389,7 @@ export async function prepareApplication(
         searchProfileId: job.searchProfileId,
         cvVariantId: variant.id,
         score: job.score.score,
+        warnings: [PREPARING_MARKER],
       },
     })
   } catch (err) {
@@ -366,7 +402,7 @@ export async function prepareApplication(
   }
 
   try {
-    const now = (deps.now ?? (() => new Date()))()
+    const now = clock()
     const writing: WritingInput = {
       company: job.company,
       title: job.title,
@@ -376,12 +412,19 @@ export async function prepareApplication(
     }
     const warnings: string[] = []
 
-    const summary = await (deps.write ?? writeSummary)(writing, snapshot)
-    const letter = await (deps.letter ?? writeCoverLetter)(writing, snapshot)
-    const motivation = await (deps.motivation ?? writeMotivation)(
-      { company: job.company, title: job.title, description: job.description },
-      snapshot,
-    )
+    // The three texts do not depend on each other.
+    const [summary, letter, motivation] = await Promise.all([
+      (deps.write ?? writeSummary)(writing, snapshot),
+      (deps.letter ?? writeCoverLetter)(writing, snapshot),
+      (deps.motivation ?? writeMotivation)(
+        {
+          company: job.company,
+          title: job.title,
+          description: job.description,
+        },
+        snapshot,
+      ),
+    ])
 
     warnings.push(
       ...letterWarnings(
@@ -389,8 +432,11 @@ export async function prepareApplication(
       ),
     )
     if (summary.usedFallback) {
+      // The text is the plan's literal, so that anything matching it works; the
+      // reason is a separate entry.
       warnings.push(
-        `Summary used the variant fallback (${summary.reason ?? "checks_failed"})`,
+        "Summary used the variant fallback",
+        `Summary fallback reason: ${summary.reason ?? "checks_failed"}`,
       )
     }
     if (letter.reason === "model_error") {
@@ -402,10 +448,7 @@ export async function prepareApplication(
     }
 
     // Folder and file names come from the stored id only.
-    const dir = path.join(
-      deps.outRoot ?? path.join(process.cwd(), PACKETS_DIR),
-      id,
-    )
+    const dir = path.join(packetsRoot, id)
     const pdfOut = path.join(dir, "cv.pdf")
     let pdfPath: string | null = path.posix.join(
       PACKETS_DIR.replace(/\\/g, "/"),
@@ -448,12 +491,17 @@ export async function prepareApplication(
       },
     })
   } catch (err) {
-    // Nothing is half made: a retry starts clean.
+    // Nothing is half made: a retry starts clean. If the row cannot be removed
+    // either, its marker goes stale and the next call redoes it.
     try {
       await prisma.application.delete({ where: { id } })
     } catch {
       // The original error is the one to report.
     }
+    await rm(path.join(packetsRoot, id), {
+      recursive: true,
+      force: true,
+    }).catch(() => {})
     throw err
   }
 }

@@ -35,6 +35,7 @@ describe("POST /api/applications/prepare", () => {
       id: "a1",
       jobId: "j1",
       alias: "x+a1@y.com",
+      warnings: [],
     })
     const res = await post({ jobId: "j1", cvVariantId: "v1" })
     expect(res.status).toBe(200)
@@ -42,12 +43,28 @@ describe("POST /api/applications/prepare", () => {
       id: "a1",
       jobId: "j1",
       alias: "x+a1@y.com",
+      warnings: [],
     })
     expect(prepareApplication).toHaveBeenCalledWith("j1", { cvVariantId: "v1" })
   })
 
+  it("answers 202 {preparing: true} for a packet that another request is still writing", async () => {
+    prepareApplication.mockResolvedValue({
+      id: "a1",
+      warnings: ["Being prepared"],
+    })
+    const res = await post({ jobId: "j1" })
+    expect(res.status).toBe(202)
+    expect(await res.json()).toEqual({ preparing: true })
+  })
+
+  it("answers 200 with the application once the marker is gone", async () => {
+    prepareApplication.mockResolvedValue({ id: "a1", warnings: ["Style: x"] })
+    expect((await post({ jobId: "j1" })).status).toBe(200)
+  })
+
   it("passes no variant when none is given", async () => {
-    prepareApplication.mockResolvedValue({ id: "a1" })
+    prepareApplication.mockResolvedValue({ id: "a1", warnings: [] })
     await post({ jobId: "j1" })
     expect(prepareApplication).toHaveBeenCalledWith("j1", {
       cvVariantId: undefined,

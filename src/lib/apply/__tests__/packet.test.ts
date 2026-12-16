@@ -440,7 +440,13 @@ describe("prepareApplication", () => {
   })
 
   it("returns the existing application without writing anything again", async () => {
-    const existing = { id: "old", jobId: "job1", alias: "a" }
+    const existing = {
+      id: "old",
+      jobId: "job1",
+      alias: "a",
+      warnings: [],
+      createdAt: new Date("2026-01-01"),
+    }
     prismaMock.application.findUnique.mockResolvedValue(existing)
     const d = deps()
     const app = await prepareApplication("job1", {}, d)
@@ -460,7 +466,12 @@ describe("prepareApplication", () => {
         where,
         data,
       }: { where: { id: string }; data: Record<string, unknown> }) => {
-        stored = { id: where.id, jobId: "job1", ...data }
+        stored = {
+          id: where.id,
+          jobId: "job1",
+          createdAt: new Date(),
+          ...data,
+        }
         return stored
       },
     )
@@ -626,9 +637,7 @@ describe("prepareApplication", () => {
       await prepareApplication("job1", {}, d)
       const data = prismaMock.application.update.mock.calls[0][0].data
       expect(data.summaryText).toBe("VARIANT")
-      expect(data.warnings).toContain(
-        "Summary used the variant fallback (checks_failed)",
-      )
+      expect(data.warnings).toContain("Summary used the variant fallback")
     })
 
     it("records a model failure of every writer without any error text", async () => {
@@ -647,9 +656,7 @@ describe("prepareApplication", () => {
       })
       await prepareApplication("job1", {}, d)
       const data = prismaMock.application.update.mock.calls[0][0].data
-      expect(data.warnings).toContain(
-        "Summary used the variant fallback (model_error)",
-      )
+      expect(data.warnings).toContain("Summary used the variant fallback")
       expect(data.warnings).toContain(
         "Cover letter was not written (model_error)",
       )
