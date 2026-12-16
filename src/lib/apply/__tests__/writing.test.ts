@@ -849,3 +849,91 @@ describe("over-long model output is rejected before grounding", () => {
     expect(out).toBeNull()
   })
 })
+
+describe("a posting made of digits does not stall any writer", () => {
+  const digits = "7".repeat(100_000)
+  const posting = `Acme builds payment tools. ${digits}`
+  const longInput = { ...input, description: posting }
+  const timed = async <T>(run: () => Promise<T>) => {
+    const start = performance.now()
+    const result = await run()
+    return { result, ms: performance.now() - start }
+  }
+
+  it("writeSummary, with the retry path", async () => {
+    const bad = "Backend engineer. Cut errors by 73%."
+    const { result, ms } = await timed(() =>
+      writeSummary(
+        longInput,
+        snapshot,
+        fakeLlm({ text: bad }, { text: GOOD_SUMMARY }),
+      ),
+    )
+    expect(ms).toBeLessThan(5000)
+    expect(result.text).toBe(GOOD_SUMMARY)
+  })
+
+  it("writeCoverLetter, with the retry path", async () => {
+    const { result, ms } = await timed(() =>
+      writeCoverLetter(
+        longInput,
+        snapshot,
+        fakeLlm(
+          { text: goodLetter().replaceAll("Acme", "[Company]") },
+          { text: goodLetter() },
+        ),
+      ),
+    )
+    expect(ms).toBeLessThan(5000)
+    expect(result.text).toBe(goodLetter())
+  })
+
+  it("writeMotivation", async () => {
+    const { result, ms } = await timed(() =>
+      writeMotivation(
+        { company: "Acme", title: "Dev", description: posting },
+        snapshot,
+        fakeLlm({ text: "Acme builds payment tools. That fits my work." }),
+      ),
+    )
+    expect(ms).toBeLessThan(5000)
+    expect(result).toBe("Acme builds payment tools. That fits my work.")
+  })
+
+  // A place the posting names is known to the checks; one named past the first
+  // 6000 characters (what the prompt shows) is not, though it is under the
+  // 20,000 characters that groundingIssues reads.
+  const withFarPlace = {
+    ...input,
+    description: `${"Acme builds payment tools. ".repeat(300)} The office is in Milan.`,
+  }
+
+  it("writeSummary: the checks do not see a place named past the prompt's part of the posting", async () => {
+    expect(withFarPlace.description.length).toBeGreaterThan(8000)
+    const first = `${GOOD_SUMMARY} Based near Milan.`
+    const llm = fakeLlm({ text: first }, { text: GOOD_SUMMARY })
+    const out = await writeSummary(withFarPlace, snapshot, llm)
+    expect(llm).toHaveBeenCalledTimes(2)
+    expect(out.text).toBe(GOOD_SUMMARY)
+  })
+
+  it("writeCoverLetter: the same", async () => {
+    const first = `${goodLetter()} I would welcome a role in Milan.`
+    const llm = fakeLlm({ text: first }, { text: goodLetter() })
+    const out = await writeCoverLetter(withFarPlace, snapshot, llm)
+    expect(llm).toHaveBeenCalledTimes(2)
+    expect(out.text).toBe(goodLetter())
+  })
+
+  it("the checks see only the part of the posting that the prompt shows", async () => {
+    // A figure beyond the first 6000 characters is not in what the model was
+    // given, so it cannot make a text grounded.
+    const farOut = `${"Acme builds payment tools. ".repeat(300)} Kubernetes is used with 4242 engineers.`
+    const out = await writeMotivation(
+      { company: "Acme", title: "Dev", description: farOut },
+      snapshot,
+      fakeLlm({ text: "Acme uses Kubernetes with 4242 engineers." }),
+    )
+    expect(out).toBeNull()
+  })
+})

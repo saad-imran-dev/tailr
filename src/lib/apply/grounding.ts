@@ -333,11 +333,13 @@ export function normalizeText(text: string): string {
   t = t.replace(/(?<![\p{L}])(?:a|one) dozen(?![\p{L}])/giu, "12")
   t = t.replace(/(?<![\p{L}])(?:a|one) decade(?![\p{L}])/giu, "10 years")
   t = t.replace(
-    /(\d+)\s+decades?(?![\p{L}])/giu,
+    // A match can only start at the start of a run of digits: without the
+    // look-behind, a run of 100,000 digits is scanned from every digit.
+    /(?<!\d)(\d+)\s+decades?(?![\p{L}])/giu,
     (_m, n: string) => `${Number(n) * 10} years`,
   )
   t = t.replace(
-    /(\d+(?:\.\d+)?)\s+(?:percent|per cent|pct)(?![\p{L}])/giu,
+    /(?<![\d.])(\d+(?:\.\d+)?)\s+(?:percent|per cent|pct)(?![\p{L}])/giu,
     "$1%",
   )
   return t
@@ -961,7 +963,15 @@ export function groundingIssues(
       `input too long: ${rawText.length} characters, the limit is ${MAX_GROUNDING_CHARS}`,
     ]
   }
-  return scanGrounding(rawText, corpus, jobDescription, allowedWords, opts)
+  // The posting is context: only its first part is read, so a posting of any
+  // length costs no more than one at the cap. (Nothing is rejected for it.)
+  return scanGrounding(
+    rawText,
+    corpus,
+    jobDescription.slice(0, MAX_GROUNDING_CHARS),
+    allowedWords,
+    opts,
+  )
 }
 
 // The scan itself, without the cap. Exported only so a test can time it on

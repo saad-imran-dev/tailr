@@ -195,6 +195,9 @@ export async function writeSummary(
   llm: typeof completeJson = completeJson,
 ): Promise<{ text: string; usedFallback: boolean; reason?: FallbackReason }> {
   const allowed = [input.company, input.title]
+  // The checks see what the prompt shows, and no more: a posting can be 100,000
+  // characters long, and the checks run on every attempt.
+  const posting = input.description.slice(0, MAX_DESCRIPTION_CHARS)
   // An over-long answer is judged by its length alone: grounding never scans it.
   const issuesOf = (text: string) =>
     summaryTooLong(text)
@@ -203,7 +206,7 @@ export async function writeSummary(
         ]
       : [
           ...checkSummary(text),
-          ...checkGrounding(text, snapshot, input.description, allowed),
+          ...checkGrounding(text, snapshot, posting, allowed),
         ]
   const ask = async (user: string) =>
     (
@@ -242,12 +245,15 @@ export async function writeCoverLetter(
   llm: typeof completeJson = completeJson,
 ): Promise<{ text: string; warnings: string[]; reason?: FallbackReason }> {
   const allowed = [input.company, input.title]
+  // The checks see what the prompt shows, and no more: a posting can be 100,000
+  // characters long, and the checks run on every attempt.
+  const posting = input.description.slice(0, MAX_DESCRIPTION_CHARS)
   const issuesOf = (text: string) =>
     letterTooLong(text)
       ? [letterTooLongIssue(text)]
       : [
           ...checkCoverLetter(text, input),
-          ...checkGrounding(text, snapshot, input.description, allowed),
+          ...checkGrounding(text, snapshot, posting, allowed),
         ]
   const ask = async (user: string) =>
     (
@@ -325,8 +331,9 @@ export async function writeMotivation(
   const draft = text?.trim()
   if (!draft || draft.length > MOTIVATION_MAX_CHARS) return null
   // Numbers and names may come from the posting here, but not from nowhere.
-  const corpus = withText(profileCorpus(snapshot), input.description)
-  const issues = groundingIssues(draft, corpus, input.description, [
+  const posting = input.description.slice(0, MAX_DESCRIPTION_CHARS)
+  const corpus = withText(profileCorpus(snapshot), posting)
+  const issues = groundingIssues(draft, corpus, posting, [
     input.company,
     input.title,
   ])

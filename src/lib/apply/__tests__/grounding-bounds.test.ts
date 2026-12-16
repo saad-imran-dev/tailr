@@ -182,3 +182,72 @@ describe("the scan itself is linear", () => {
     expect(performance.now() - start).toBeLessThan(LIMIT_MS)
   })
 })
+
+describe("the scan is linear on every shape, and the posting is bounded too", () => {
+  const BIG = 300_000
+  const corpus = profileCorpus(snapshot)
+  const scan = (text: string, posting = POSTING) => {
+    const start = performance.now()
+    scanGrounding(text, corpus, posting, ["Moneta Labs"], { now: NOW })
+    return performance.now() - start
+  }
+
+  // A run of digits was quadratic (two normalising patterns started at every
+  // digit): 100,000 digits took 9.6 s and 300,000 took 88 s.
+  it("300,000 digits in a row, as the text and as the posting", () => {
+    expect(scan("1".repeat(BIG))).toBeLessThan(LIMIT_MS)
+    expect(scan("Cut errors.", "1".repeat(BIG))).toBeLessThan(LIMIT_MS)
+  })
+
+  // The other shapes that could make a scanner backtrack or re-read the text.
+  it.each([
+    ["digits and commas", "1,000,"],
+    ["a chain of decimals", "1.1."],
+    ["digits then a space", "12 "],
+    ["a chain of dashes", "-"],
+    ["one long capital word", "A"],
+    ["one long camelCase word", "aB"],
+    ["a dotted word", "a.b"],
+    ["plus signs", "C+"],
+    ["hash signs", "C#"],
+    ["currency signs", "$"],
+    ["spelled-out numbers", "twenty five "],
+    ["ranges", "1-2-"],
+    ["multipliers", "10x "],
+    ["years and plus years", "5 years 5+ years "],
+    ["decades and percent words", "2 decades 5 percent "],
+    ["combining marks", "e\u0301"],
+    ["two alphabets in one word", "a\u0431"],
+    ["zero-width characters", "\u200b"],
+  ])("%s", (_name, unit) => {
+    expect(scan(fill(unit, BIG))).toBeLessThan(LIMIT_MS)
+  })
+
+  it("reads only the first part of the posting: a place named beyond the cap does not count", () => {
+    const text = "I would welcome a role in Milan."
+    const far = `${"Acme builds things. ".repeat(1500)} The office is in Milan.`
+    expect(far.length).toBeGreaterThan(MAX_GROUNDING_CHARS)
+    // Named near the start, Milan is known; named past the cap, it is not seen.
+    expect(
+      checkGrounding(text, snapshot, "The office is in Milan. Acme.", [], {
+        now: NOW,
+      }),
+    ).toEqual([])
+    expect(
+      checkGrounding(text, snapshot, far, [], { now: NOW }).join(" "),
+    ).toContain("Milan")
+  })
+
+  it("scans only the first part of a posting that checkGrounding is given", () => {
+    const start = performance.now()
+    const issues = checkGrounding(
+      "Cut errors.",
+      snapshot,
+      "1".repeat(1_000_000),
+      [],
+      { now: NOW },
+    )
+    expect(performance.now() - start).toBeLessThan(LIMIT_MS)
+    expect(issues).toEqual([])
+  })
+})
