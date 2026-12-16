@@ -24,9 +24,10 @@ export async function markApplied(
   if (application.appliedAt) return { kind: "unchanged", application }
 
   const marked = await prisma.$transaction(async (tx) => {
+    const at = clock()
     const { count } = await tx.application.updateMany({
       where: { id, appliedAt: null },
-      data: { appliedAt: clock() },
+      data: { appliedAt: at },
     })
     if (count === 0) return false
     // Only a packet that is still "prepared" becomes "applied". One that mail or
@@ -40,6 +41,25 @@ export async function markApplied(
       where: { id: application.jobId },
       data: { status: "applied" },
     })
+    // A reply the alias found before the owner marked the packet applied was
+    // not counted (nothing moves a packet that was not applied to). It is a
+    // reply all the same: the first reply is dated the day applied is recorded,
+    // never before it.
+    const reply = await tx.emailEvent.findFirst({
+      where: {
+        applicationId: id,
+        matchedBy: "alias",
+        class: { notIn: ["acknowledgement", "other"] },
+      },
+      orderBy: { receivedAt: "asc" },
+      select: { receivedAt: true },
+    })
+    if (reply) {
+      await tx.application.updateMany({
+        where: { id, firstReplyAt: null },
+        data: { firstReplyAt: at },
+      })
+    }
     return true
   })
   const fresh =

@@ -4,6 +4,7 @@ const { prismaMock } = vi.hoisted(() => ({
   prismaMock: {
     application: { findUnique: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
     jobPosting: { update: vi.fn() },
+    emailEvent: { findFirst: vi.fn() },
     $transaction: vi.fn(),
   },
 }))
@@ -30,6 +31,7 @@ beforeEach(() => {
   )
   prismaMock.application.updateMany.mockResolvedValue({ count: 1 })
   prismaMock.jobPosting.update.mockResolvedValue({})
+  prismaMock.emailEvent.findFirst.mockResolvedValue(null)
 })
 
 describe("markApplied", () => {
@@ -76,6 +78,47 @@ describe("markApplied", () => {
     for (const call of prismaMock.application.updateMany.mock.calls) {
       expect(call[0].data).not.toHaveProperty("manualStatusAt")
     }
+  })
+
+  it("picks up the first reply from a reply that was already linked (a mail that came before the click): the date of the click, no earlier", async () => {
+    prismaMock.application.findUnique
+      .mockResolvedValueOnce(app())
+      .mockResolvedValueOnce(app({ status: "applied", appliedAt: NOW }))
+    prismaMock.emailEvent.findFirst.mockResolvedValue({
+      receivedAt: new Date("2026-12-10T09:00:00Z"),
+    })
+    await markApplied("a1", () => NOW)
+    // Only a reply the alias found (not an acknowledgement, not "other"), the
+    // earliest one.
+    expect(prismaMock.emailEvent.findFirst).toHaveBeenCalledWith({
+      where: {
+        applicationId: "a1",
+        matchedBy: "alias",
+        class: { notIn: ["acknowledgement", "other"] },
+      },
+      orderBy: { receivedAt: "asc" },
+      select: { receivedAt: true },
+    })
+    expect(prismaMock.application.updateMany).toHaveBeenCalledWith({
+      where: { id: "a1", firstReplyAt: null },
+      data: { firstReplyAt: NOW },
+    })
+  })
+
+  it("sets no first reply when no reply is linked, and not for a packet that was applied before", async () => {
+    prismaMock.application.findUnique
+      .mockResolvedValueOnce(app())
+      .mockResolvedValueOnce(app({ status: "applied", appliedAt: NOW }))
+    await markApplied("a1", () => NOW)
+    for (const call of prismaMock.application.updateMany.mock.calls) {
+      expect(call[0].data).not.toHaveProperty("firstReplyAt")
+    }
+    vi.clearAllMocks()
+    prismaMock.application.findUnique.mockResolvedValue(
+      app({ status: "interview", appliedAt: new Date("2026-12-01T09:00:00Z") }),
+    )
+    await markApplied("a1", () => NOW)
+    expect(prismaMock.emailEvent.findFirst).not.toHaveBeenCalled()
   })
 
   it("never moves a later status back to applied: the date is set, the status stays", async () => {

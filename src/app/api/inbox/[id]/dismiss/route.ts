@@ -1,0 +1,30 @@
+import { isPlainId } from "@/lib/inbox/ids"
+import { dismissSuggestion } from "@/lib/mail/effects"
+import { NextResponse } from "next/server"
+
+export const dynamic = "force-dynamic"
+
+type Ctx = { params: Promise<{ id: string }> }
+
+// The owner turns a pending suggestion down. Doing it again changes nothing.
+export async function POST(_req: Request, { params }: Ctx) {
+  const { id } = await params
+  if (!isPlainId(id)) {
+    return NextResponse.json({ error: "not_found" }, { status: 404 })
+  }
+  try {
+    const out = await dismissSuggestion(id)
+    switch (out.kind) {
+      case "dismissed":
+        return NextResponse.json({ dismissed: true })
+      case "already_resolved":
+        return NextResponse.json({ alreadyResolved: true })
+      case "not_found":
+        return NextResponse.json({ error: "not_found" }, { status: 404 })
+      default:
+        return NextResponse.json({ error: "no_suggestion" }, { status: 409 })
+    }
+  } catch {
+    return NextResponse.json({ error: "failed" }, { status: 500 })
+  }
+}
