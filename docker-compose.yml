@@ -17,5 +17,13 @@ services:
       timeout: 5s
       retries: 10
 
+  # Job-board scraper sidecar (python-jobspy). Bound to localhost only.
+  jobspy:
+    build: ./services/jobspy
+    container_name: tailr-jobspy
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8099:8099"
+
 volumes:
   tailr-pgdata:
