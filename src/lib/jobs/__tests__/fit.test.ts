@@ -1,0 +1,645 @@
+import { describe, expect, it, vi } from "vitest"
+import { sampleSnapshot } from "../../../__fixtures__/profile"
+import type { completeJson } from "../../llm"
+import type { ProfileSnapshot } from "../../types"
+import {
+  type MatchedRequirement,
+  computeScore,
+  matchRequirement,
+  requiredYears,
+  scoreJob,
+  totalExperienceYears,
+} from "../fit"
+
+const NOW = new Date("2026-06-01T00:00:00Z")
+
+const snapshot = (over: Partial<ProfileSnapshot> = {}): ProfileSnapshot => ({
+  profile: { ...sampleSnapshot.profile!, name: "Ada Lovelace" },
+  skills: [
+    {
+      id: "s1",
+      name: "TypeScript",
+      category: "L",
+      proficiency: 5,
+      yearsExperience: 6,
+      notes: null,
+    },
+    {
+      id: "s2",
+      name: "PostgreSQL",
+      category: "D",
+      proficiency: 4,
+      yearsExperience: 4,
+      notes: null,
+    },
+    {
+      id: "s3",
+      name: "Docker",
+      category: "T",
+      proficiency: 3,
+      yearsExperience: 2,
+      notes: null,
+    },
+    {
+      id: "s4",
+      name: "C++",
+      category: "L",
+      proficiency: 3,
+      yearsExperience: 2,
+      notes: null,
+    },
+    {
+      id: "s5",
+      name: "Java",
+      category: "L",
+      proficiency: 3,
+      yearsExperience: 2,
+      notes: null,
+    },
+  ],
+  experiences: [
+    {
+      id: "e1",
+      company: "Analytical Engines",
+      role: "Engineer",
+      location: null,
+      startDate: "2020-01-01",
+      endDate: null,
+      bullets: [
+        {
+          id: "b1",
+          text: "Designed PostgreSQL schemas and TypeScript services for billing",
+          skills: ["PostgreSQL", "TypeScript"],
+        },
+        {
+          id: "b2",
+          text: "Shipped a CI pipeline that cut deploy time",
+          skills: [],
+        },
+        { id: "b3", text: "Migrated the monolith to Kubernetes", skills: [] },
+      ],
+    },
+  ],
+  projects: [
+    {
+      id: "p1",
+      name: "Note G",
+      description: "",
+      techUsed: "",
+      link: null,
+      bullets: [
+        {
+          id: "pb1",
+          text: "Built a Rust compiler for a toy language",
+          skills: ["Rust"],
+        },
+      ],
+    },
+  ],
+  education: [],
+  ...over,
+})
+
+const empty: ProfileSnapshot = {
+  profile: null,
+  skills: [],
+  experiences: [],
+  projects: [],
+  education: [],
+}
+
+describe("matchRequirement", () => {
+  it("covers a requirement with the bullet that mentions both skills", () => {
+    const m = matchRequirement(
+      { text: "Experience with PostgreSQL and TypeScript", must: true },
+      snapshot(),
+    )
+    expect(m).toMatchObject({ covered: true, bulletId: "b1" })
+    expect(m.evidence).toContain("PostgreSQL schemas")
+    expect(m.must).toBe(true)
+  })
+
+  it("does not cover Kubernetes when there is no bullet, skill or mention", () => {
+    const s = snapshot()
+    s.experiences[0].bullets = s.experiences[0].bullets.filter(
+      (b) => b.id !== "b3",
+    )
+    expect(
+      matchRequirement({ text: "Kubernetes in production", must: true }, s),
+    ).toMatchObject({
+      covered: false,
+      bulletId: null,
+      evidence: null,
+    })
+  })
+
+  it("covers a listed skill that no bullet mentions with bulletId null", () => {
+    expect(
+      matchRequirement({ text: "Docker", must: true }, snapshot()),
+    ).toMatchObject({
+      covered: true,
+      bulletId: null,
+      evidence: "Skill: Docker",
+    })
+  })
+
+  it("prefers a bullet over the skill-only fallback when a bullet mentions the skill", () => {
+    expect(
+      matchRequirement({ text: "Strong TypeScript", must: false }, snapshot()),
+    ).toMatchObject({
+      covered: true,
+      bulletId: "b1",
+    })
+  })
+
+  it("picks the highest-overlap bullet", () => {
+    const s = snapshot()
+    s.experiences[0].bullets = [
+      { id: "low", text: "Wrote PostgreSQL queries", skills: [] },
+      {
+        id: "high",
+        text: "Tuned PostgreSQL replication and PostgreSQL backups for failover",
+        skills: [],
+      },
+    ]
+    const m = matchRequirement(
+      { text: "PostgreSQL replication failover", must: true },
+      s,
+    )
+    expect(m.bulletId).toBe("high")
+  })
+
+  it("covers by two shared tokens even when no skill is named", () => {
+    const m = matchRequirement(
+      { text: "Build CI pipelines to speed up deploys", must: true },
+      snapshot(),
+    )
+    expect(m).toMatchObject({ covered: true, bulletId: "b2" })
+  })
+
+  it("covers a one-keyword requirement when a bullet mentions that keyword", () => {
+    expect(
+      matchRequirement({ text: "Kubernetes", must: true }, snapshot()),
+    ).toMatchObject({
+      covered: true,
+      bulletId: "b3",
+    })
+  })
+
+  it("finds evidence in project bullets", () => {
+    expect(
+      matchRequirement(
+        { text: "Rust compiler experience", must: true },
+        snapshot(),
+      ),
+    ).toMatchObject({
+      covered: true,
+      bulletId: "pb1",
+    })
+  })
+
+  it("does not confuse Java with JavaScript or C with C++", () => {
+    const s = snapshot()
+    s.experiences[0].bullets = []
+    s.projects = []
+    expect(
+      matchRequirement({ text: "JavaScript framework", must: true }, s).covered,
+    ).toBe(false)
+    expect(
+      matchRequirement({ text: "C++ systems", must: true }, s),
+    ).toMatchObject({
+      covered: true,
+      evidence: "Skill: C++",
+    })
+    const noCpp = { ...s, skills: s.skills.filter((k) => k.name !== "C++") }
+    expect(
+      matchRequirement({ text: "Modern C++ systems", must: true }, noCpp)
+        .covered,
+    ).toBe(false)
+  })
+
+  it("ignores stop words and short tokens", () => {
+    const s = snapshot()
+    s.skills = []
+    s.projects = []
+    s.experiences[0].bullets = [
+      { id: "x", text: "Experience with the team and you", skills: [] },
+    ]
+    expect(
+      matchRequirement(
+        { text: "Experience with the team and you", must: true },
+        s,
+      ).covered,
+    ).toBe(false)
+  })
+
+  it("handles an empty snapshot and empty requirement text", () => {
+    expect(
+      matchRequirement({ text: "Anything at all", must: true }, empty),
+    ).toMatchObject({
+      covered: false,
+      bulletId: null,
+    })
+    expect(
+      matchRequirement({ text: "", must: false }, snapshot()).covered,
+    ).toBe(false)
+  })
+})
+
+describe("totalExperienceYears", () => {
+  const years = (ms: number) => ms / (365.25 * 86_400_000)
+
+  it("counts the union of overlapping roles once", () => {
+    const total = totalExperienceYears(
+      [
+        { startDate: "2018-01-01", endDate: "2020-01-01" },
+        { startDate: "2019-01-01", endDate: "2021-01-01" },
+      ],
+      NOW,
+    )
+    expect(total).toBeCloseTo(
+      years(Date.parse("2021-01-01") - Date.parse("2018-01-01")),
+      5,
+    )
+  })
+
+  it("counts a null end date up to now", () => {
+    expect(
+      totalExperienceYears([{ startDate: "2025-06-01", endDate: null }], NOW),
+    ).toBeCloseTo(years(NOW.getTime() - Date.parse("2025-06-01")), 5)
+  })
+
+  it("adds separate roles and ignores gaps", () => {
+    const total = totalExperienceYears(
+      [
+        { startDate: "2010-01-01", endDate: "2011-01-01" },
+        { startDate: "2015-01-01", endDate: "2017-01-01" },
+      ],
+      NOW,
+    )
+    expect(total).toBeCloseTo(3, 1)
+  })
+
+  it("gives 0 for an empty list, invalid dates and roles that end before they start", () => {
+    expect(totalExperienceYears([], NOW)).toBe(0)
+    expect(
+      totalExperienceYears([{ startDate: "garbage", endDate: null }], NOW),
+    ).toBe(0)
+    expect(
+      totalExperienceYears([{ startDate: "2020-01-01", endDate: "bad" }], NOW),
+    ).toBe(0)
+    expect(
+      totalExperienceYears(
+        [{ startDate: "2021-01-01", endDate: "2020-01-01" }],
+        NOW,
+      ),
+    ).toBe(0)
+  })
+
+  it("does not count time in the future", () => {
+    expect(
+      totalExperienceYears(
+        [{ startDate: "2030-01-01", endDate: "2032-01-01" }],
+        NOW,
+      ),
+    ).toBe(0)
+    expect(
+      totalExperienceYears(
+        [{ startDate: "2026-01-01", endDate: "2030-01-01" }],
+        NOW,
+      ),
+    ).toBeCloseTo(years(NOW.getTime() - Date.parse("2026-01-01")), 5)
+  })
+})
+
+describe("requiredYears", () => {
+  it.each([
+    ["5+ years of experience", 5],
+    ["3 years of Python", 3],
+    ["At least 7 years building APIs", 7],
+    ["minimum of 4 years", 4],
+    ["3-5 years of experience", 5],
+    ["2+ years and 6+ years of leadership", 6],
+    ["10 yrs experience", 10],
+    ["5 years experience in Go", 5],
+  ])("reads %j as %i", (text, n) => {
+    expect(requiredYears(text)).toBe(n)
+  })
+
+  it.each([
+    "no years mentioned",
+    "",
+    "Founded 5 years ago",
+    "In the last 5 years we grew",
+    "Salary 2025",
+  ])("gives null for %j", (text) => {
+    expect(requiredYears(text)).toBeNull()
+  })
+})
+
+const m = (covered: boolean, must = true): MatchedRequirement => ({
+  text: "r",
+  must,
+  covered,
+  bulletId: null,
+  evidence: null,
+})
+
+describe("computeScore", () => {
+  it("gives 4.0 when 3 of 4 must-haves are covered", () => {
+    expect(
+      computeScore({
+        matched: [m(true), m(true), m(true), m(false)],
+        requiredYears: null,
+        experienceYears: 5,
+        signals: [],
+      }),
+    ).toEqual({ score: 4, blockers: [] })
+  })
+
+  it("adds a years blocker and lowers the score by 1", () => {
+    const base = {
+      matched: [m(true), m(true), m(true), m(false)],
+      experienceYears: 2,
+      signals: [],
+    }
+    expect(computeScore({ ...base, requiredYears: null }).score).toBe(4)
+    const out = computeScore({ ...base, requiredYears: 5 })
+    expect(out.score).toBe(3)
+    expect(out.blockers).toEqual(["Requires 5+ years; you have 2.0"])
+  })
+
+  it("does not flag years within one year of the requirement", () => {
+    const out = computeScore({
+      matched: [m(true)],
+      requiredYears: 5,
+      experienceYears: 4,
+      signals: [],
+    })
+    expect(out).toEqual({ score: 5, blockers: [] })
+    expect(
+      computeScore({
+        matched: [m(true)],
+        requiredYears: 5,
+        experienceYears: 3.9,
+        signals: [],
+      }).blockers,
+    ).toHaveLength(1)
+  })
+
+  it("subtracts 0.5 once when there are signals", () => {
+    expect(
+      computeScore({
+        matched: [m(true)],
+        requiredYears: null,
+        experienceYears: 5,
+        signals: ["a", "b"],
+      }).score,
+    ).toBe(4.5)
+  })
+
+  it("scores 1.0 with a blocker when there are no requirements", () => {
+    expect(
+      computeScore({
+        matched: [],
+        requiredYears: null,
+        experienceYears: 5,
+        signals: [],
+      }),
+    ).toEqual({
+      score: 1,
+      blockers: ["No requirements could be extracted"],
+    })
+  })
+
+  it("uses all requirements when none is a must-have", () => {
+    expect(
+      computeScore({
+        matched: [m(true, false), m(false, false)],
+        requiredYears: null,
+        experienceYears: 5,
+        signals: [],
+      }).score,
+    ).toBe(3)
+  })
+
+  it("ignores nice-to-haves when there are must-haves", () => {
+    expect(
+      computeScore({
+        matched: [m(true, true), m(false, false), m(false, false)],
+        requiredYears: null,
+        experienceYears: 5,
+        signals: [],
+      }).score,
+    ).toBe(5)
+  })
+
+  it("clamps to 1..5 and rounds to one decimal", () => {
+    expect(
+      computeScore({
+        matched: [m(false)],
+        requiredYears: 20,
+        experienceYears: 0,
+        signals: ["x"],
+      }).score,
+    ).toBe(1)
+    expect(
+      computeScore({
+        matched: [m(true), m(true), m(false)],
+        requiredYears: null,
+        experienceYears: 5,
+        signals: [],
+      }).score,
+    ).toBe(3.7)
+  })
+
+  it("never returns NaN, whatever the numbers", () => {
+    const inputs = [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      -3,
+    ]
+    for (const experienceYears of inputs) {
+      for (const requiredYearsValue of [
+        null,
+        Number.NaN,
+        5,
+        Number.POSITIVE_INFINITY,
+      ]) {
+        const out = computeScore({
+          matched: [m(true), m(false)],
+          requiredYears: requiredYearsValue,
+          experienceYears,
+          signals: [],
+        })
+        expect(Number.isFinite(out.score)).toBe(true)
+        expect(out.score).toBeGreaterThanOrEqual(1)
+        expect(out.score).toBeLessThanOrEqual(5)
+      }
+    }
+  })
+})
+
+type Llm = typeof completeJson
+const fakeLlm = (out: unknown) =>
+  vi.fn(async () => out) as unknown as Llm & ReturnType<typeof vi.fn>
+
+const posting = {
+  title: "Backend Engineer",
+  company: "Acme Payments",
+  description: "We need PostgreSQL and TypeScript. 5+ years of experience.",
+}
+
+describe("scoreJob", () => {
+  it("sends only the posting text, never the profile", async () => {
+    const llm = fakeLlm({
+      requirements: [{ text: "PostgreSQL", must: true }],
+      summary: "s",
+    })
+    await scoreJob(posting, snapshot(), [], NOW, llm)
+    const call = llm.mock.calls[0][0]
+    const sent = `${call.system}\n${call.user}`
+    expect(call.user).toContain("Backend Engineer")
+    expect(call.user).toContain("Acme Payments")
+    expect(call.user).toContain("PostgreSQL and TypeScript")
+    expect(call.model).toBe("claude-haiku-5-5")
+    expect(sent).not.toContain("Ada Lovelace")
+    expect(sent).not.toContain("ada@example.com")
+    expect(sent).not.toContain("Analytical Engines")
+    for (const e of snapshot().experiences) {
+      for (const b of e.bullets) expect(sent).not.toContain(b.text)
+    }
+    for (const p of snapshot().projects) {
+      for (const b of p.bullets) expect(sent).not.toContain(b.text)
+    }
+  })
+
+  it("computes the score in code from the model's requirements", async () => {
+    const llm = fakeLlm({
+      requirements: [
+        { text: "PostgreSQL and TypeScript", must: true },
+        { text: "Kubernetes operators", must: true },
+        { text: "Haskell", must: false },
+      ],
+      summary: "Backend role at a payments company.",
+      score: 5, // a model-supplied score must be ignored
+    })
+    const out = await scoreJob(posting, snapshot(), [], NOW, llm)
+    expect(out.model).toBe("claude-haiku-5-5")
+    expect(out.summary).toBe("Backend role at a payments company.")
+    expect(out.requirements.map((r) => [r.text, r.covered])).toEqual([
+      ["PostgreSQL and TypeScript", true],
+      ["Kubernetes operators", false], // b3 shares only one token with it
+      ["Haskell", false],
+    ])
+    // one of two must-haves covered: 1 + 4 * 0.5
+    expect(out.score).toBe(3)
+    expect(out.blockers).toEqual([])
+  })
+
+  it("adds the years blocker from the description", async () => {
+    const llm = fakeLlm({
+      requirements: [{ text: "PostgreSQL", must: true }],
+      summary: "s",
+    })
+    const young = snapshot()
+    young.experiences[0].startDate = "2025-01-01"
+    const out = await scoreJob(posting, young, [], NOW, llm)
+    expect(out.blockers[0]).toMatch(/^Requires 5\+ years; you have 1\.\d$/)
+    expect(out.score).toBe(4)
+  })
+
+  it("applies the signals penalty", async () => {
+    const llm = fakeLlm({
+      requirements: [{ text: "PostgreSQL", must: true }],
+      summary: "s",
+    })
+    const out = await scoreJob(
+      { ...posting, description: "PostgreSQL" },
+      snapshot(),
+      ["Very short description"],
+      NOW,
+      llm,
+    )
+    expect(out.score).toBe(4.5)
+  })
+
+  it("scores 1.0 with a blocker when the model finds no requirements", async () => {
+    const out = await scoreJob(
+      posting,
+      snapshot(),
+      [],
+      NOW,
+      fakeLlm({ requirements: [], summary: "s" }),
+    )
+    expect(out.score).toBe(1)
+    expect(out.blockers).toContain("No requirements could be extracted")
+  })
+
+  it("scores 1.0 with a blocker for an empty snapshot", async () => {
+    const llm = fakeLlm({
+      requirements: [{ text: "PostgreSQL", must: true }],
+      summary: "s",
+    })
+    const out = await scoreJob(posting, empty, [], NOW, llm)
+    expect(out.score).toBe(1)
+    expect(Number.isNaN(out.score)).toBe(false)
+    expect(out.blockers.length).toBeGreaterThan(0)
+    expect(out.requirements[0].covered).toBe(false)
+  })
+
+  it("stays valid when no experience has usable dates", async () => {
+    const s = snapshot()
+    s.experiences[0].startDate = "n/a"
+    const llm = fakeLlm({
+      requirements: [{ text: "PostgreSQL", must: true }],
+      summary: "s",
+    })
+    const out = await scoreJob(posting, s, [], NOW, llm)
+    expect(Number.isFinite(out.score)).toBe(true)
+    expect(out.blockers[0]).toBe("Requires 5+ years; you have 0.0")
+  })
+
+  it("truncates a very long description before sending it", async () => {
+    const llm = fakeLlm({ requirements: [], summary: "s" })
+    await scoreJob(
+      { ...posting, description: "word ".repeat(20_000) },
+      snapshot(),
+      [],
+      NOW,
+      llm,
+    )
+    expect(llm.mock.calls[0][0].user.length).toBeLessThan(13_000)
+  })
+
+  it("passes the request schema: at most 15 requirements, must is boolean", async () => {
+    const llm = fakeLlm({ requirements: [], summary: "s" })
+    await scoreJob(posting, snapshot(), [], NOW, llm)
+    const { schema } = llm.mock.calls[0][0]
+    const req = { text: "x", must: true }
+    expect(
+      schema.safeParse({ requirements: Array(15).fill(req), summary: "s" })
+        .success,
+    ).toBe(true)
+    expect(
+      schema.safeParse({ requirements: Array(16).fill(req), summary: "s" })
+        .success,
+    ).toBe(false)
+    expect(
+      schema.safeParse({
+        requirements: [{ text: "x", must: "yes" }],
+        summary: "s",
+      }).success,
+    ).toBe(false)
+  })
+
+  it("lets a model failure reject, for the caller to handle", async () => {
+    const llm = vi.fn(async () => {
+      throw new Error("Model output failed schema validation at: summary")
+    }) as unknown as Llm
+    await expect(scoreJob(posting, snapshot(), [], NOW, llm)).rejects.toThrow(
+      /schema/,
+    )
+  })
+})
