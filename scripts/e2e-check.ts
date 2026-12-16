@@ -1571,6 +1571,144 @@ async function partMail() {
     },
   )
 
+  // ---- insights (Task 9), the real route on the real database
+  await step(
+    "insights: a reply before 'Mark applied', pending and dismissed suggestions, an accepted one, no_response, a packet never applied",
+    async () => {
+      const { GET: insights } = await import("../src/app/api/insights/route")
+      const { markApplied } = await import("../src/lib/apply/applied")
+      const SRC = "ins-e2e"
+      const insPacket = async (status: string, appliedAt: Date | null) => {
+        const a = await packet(status, appliedAt)
+        await prisma.jobPosting.update({
+          where: { id: a.jobId },
+          data: { source: SRC, ats: "ins-ats" },
+        })
+        return a
+      }
+      const reply = (
+        a: { id: string },
+        id: string,
+        subject: string,
+        at: Date,
+      ) => recordMail({ ...mail(a, id, subject), receivedAt: at }, deps)
+      const INVITE = "We would like to schedule an interview"
+      const REJECT = "We are not moving forward"
+
+      // P1: applied 20 days ago, an interview invitation 3 days after (applied by a rule).
+      const p1 = await insPacket("applied", day(20))
+      await reply(p1, "<ins-1@mail.example>", INVITE, day(17))
+      // P2: a reply BEFORE "Mark applied" (15 days ago), then marked applied 10 days ago.
+      const p2 = await insPacket("prepared", null)
+      await reply(p2, "<ins-2@mail.example>", INVITE, day(15))
+      await markApplied(p2.id, () => day(10))
+      // P3: a rejection that is only suggested (pending), 2 days after applying.
+      const p3 = await insPacket("applied", day(20))
+      await reply(p3, "<ins-3@mail.example>", REJECT, day(18))
+      // P4: a rejection the owner accepted.
+      const p4 = await insPacket("applied", day(20))
+      await reply(p4, "<ins-4@mail.example>", REJECT, day(18))
+      const ev4 = await prisma.emailEvent.findUniqueOrThrow({
+        where: { messageId: "<ins-4@mail.example>" },
+      })
+      await resolveMod.acceptSuggestion(ev4.id, () => NOW)
+      // P5: no reply, marked no_response by the owner.
+      const p5 = await insPacket("applied", day(20))
+      await prisma.application.update({
+        where: { id: p5.id },
+        data: { status: "no_response", manualStatusAt: NOW },
+      })
+      // P6: never applied to, but mail names it.
+      const p6 = await insPacket("prepared", null)
+      await reply(p6, "<ins-6@mail.example>", INVITE, day(5))
+      // P7: a rejection suggestion that was dismissed (4 days after applying).
+      const p7 = await insPacket("applied", day(20))
+      await reply(p7, "<ins-7@mail.example>", REJECT, day(16))
+      const ev7 = await prisma.emailEvent.findUniqueOrThrow({
+        where: { messageId: "<ins-7@mail.example>" },
+      })
+      await resolveMod.dismissSuggestion(ev7.id, () => NOW)
+
+      const res = await insights(
+        new Request("http://localhost/api/insights?dimension=source"),
+      )
+      const body = await res.json()
+      const row = body.dimensions.source.find(
+        (r: { key: string }) => r.key === SRC,
+      )
+      check(row, "no row for the source")
+      // P6 is not counted at all; the other six are applied.
+      check(row.applied === 6, `applied ${row.applied}`)
+      check(row.replied === 5, `replied ${row.replied} (P1, P2, P3, P4, P7)`)
+      check(
+        row.interviews === 1,
+        `interviews ${row.interviews} (only P1: P2's invitation came before it was applied)`,
+      )
+      check(
+        row.rejections === 1,
+        `rejections ${row.rejections} (only the accepted one)`,
+      )
+      check(row.offers === 0, `offers ${row.offers}`)
+      check(row.noResponse === 1, `noResponse ${row.noResponse}`)
+      // Days: P1 3, P3 2, P4 2, P7 4 (P2's reply was before the applied date: not measured).
+      check(row.daysSample === 4, `daysSample ${row.daysSample}`)
+      check(
+        row.medianDaysToFirstReply === 2.5,
+        `median ${row.medianDaysToFirstReply}`,
+      )
+      check(row.lowSample === true, "a group of 6 must be 'not enough data'")
+      return "applied 6, replied 5, interviews 1, rejections 1, no_response 1, median 2.5 days over 4"
+    },
+  )
+
+  await step(
+    "insights: every dimension, nothing divided by zero, no bare percentage, a bad dimension is 400",
+    async () => {
+      const { GET: insights } = await import("../src/app/api/insights/route")
+      const res = await insights(new Request("http://localhost/api/insights"))
+      check(res.status === 200, `status ${res.status}`)
+      const text = await res.text()
+      const body = JSON.parse(text)
+      check(
+        JSON.stringify(Object.keys(body.dimensions)) ===
+          JSON.stringify([
+            "cvVariant",
+            "searchProfile",
+            "source",
+            "ats",
+            "tier",
+            "country",
+            "jobType",
+          ]),
+        "dimensions",
+      )
+      check(!/NaN|Infinity/.test(text), "NaN or Infinity in the answer")
+      const applied = await prisma.application.count({
+        where: { appliedAt: { not: null } },
+      })
+      check(
+        body.overall.applied === applied,
+        `overall ${body.overall.applied} vs ${applied}`,
+      )
+      for (const rows of Object.values(body.dimensions) as {
+        applied: number
+        lowSample: boolean
+      }[][]) {
+        for (const r of rows)
+          check(r.lowSample === r.applied < 20, "lowSample is applied < 20")
+      }
+      check(
+        !("replyRate" in body.overall) && !text.includes("Rate"),
+        "a bare rate is in the answer",
+      )
+      const bad = await insights(
+        new Request("http://localhost/api/insights?dimension=password"),
+      )
+      check(bad.status === 400, `bad dimension ${bad.status}`)
+      return "all 7 dimensions, counts only"
+    },
+  )
+
   await step(
     "the migration applies on a database that already has data, and backfills NULL warnings",
     async () => {

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { describe, expect, it, vi } from "vitest"
 import { formatSummary } from "../lib/jobs/score-runner"
 
@@ -471,5 +471,126 @@ describe("README: mailbox advice (R-C9) and what is read", () => {
     const script = readFileSync("scripts/e2e-check.ts", "utf8")
     expect(script).toMatch(/older than/)
     expect(script).toMatch(/npm run build/)
+  })
+})
+
+// ----------------------------------------------------- the whole system (Task 9)
+
+const section = (title: string) => {
+  const start = readme.indexOf(`## ${title}`)
+  if (start === -1) return ""
+  const next = readme.indexOf("\n## ", start + 1)
+  return readme.slice(start, next === -1 ? undefined : next)
+}
+
+describe("README: the whole system as it is", () => {
+  it("lists every page the app has, and every page it lists exists", () => {
+    const listed = [
+      ...readme.matchAll(/^\| `(\/[a-z-]*(?:\/\[id\])?)` \|/gm),
+    ].map((m) => m[1])
+    for (const page of [
+      "/profile",
+      "/generate",
+      "/import",
+      "/candidates",
+      "/cv-variants",
+      "/search-profiles",
+      "/jobs",
+      "/applications",
+      "/applications/[id]",
+      "/inbox",
+      "/insights",
+    ]) {
+      expect(listed, page).toContain(page)
+    }
+    for (const page of listed) {
+      expect(
+        existsSync(`src/app${page}/page.tsx`),
+        `src/app${page}/page.tsx`,
+      ).toBe(true)
+    }
+  })
+
+  it("every npm script the README names exists in package.json", () => {
+    const named = [
+      ...new Set([...readme.matchAll(/`npm run ([a-z:]+)/g)].map((m) => m[1])),
+    ]
+    expect(named.length).toBeGreaterThan(8)
+    for (const name of named)
+      expect(pkg.scripts[name], `npm run ${name}`).toBeDefined()
+  })
+
+  it("says what runs, what is manual and what is never done", () => {
+    const s = section("What runs, what is manual, what is never done")
+    expect(s.length).toBeGreaterThan(300)
+    expect(s).toMatch(/sends nothing|never sends/i)
+    expect(s).toMatch(/read-only/i)
+    expect(s).toMatch(/Easy Apply/)
+    expect(s).toMatch(/Part 2/)
+    expect(s).toMatch(/not built/i)
+    expect(s).toMatch(/by hand/i)
+    expect(s).toMatch(
+      /no scheduler|nothing is scheduled|nothing runs by itself/i,
+    )
+  })
+
+  it("the first real run has a checklist for packets and mail", () => {
+    const s = section("First real run: packets and mail")
+    expect(s.length).toBeGreaterThan(300)
+    expect(
+      inOrder(s, [
+        "Prepare packet",
+        "alias",
+        "Mark applied",
+        "mail:sync",
+        "/inbox",
+        "/insights",
+      ]),
+    ).toBeNull()
+    expect(s).toMatch(/read every packet/i)
+    expect(s).toMatch(/placeholder/i)
+  })
+
+  it("states the limits plainly", () => {
+    const s = section("Limits")
+    expect(s).toMatch(/grounding check is a filter/i)
+    expect(s).toMatch(/you read every packet/i)
+    expect(s).toMatch(/heuristics/i)
+    expect(s).toMatch(/newest/i)
+    expect(s).toMatch(/not enough data|fewer than 20/i)
+  })
+
+  it("explains the insights and their rules", () => {
+    const s = section("Insights")
+    for (const word of [
+      "CV variant",
+      "search profile",
+      "source",
+      "ATS",
+      "tier",
+      "country",
+      "job type",
+    ]) {
+      expect(s, word).toContain(word)
+    }
+    expect(s).toMatch(/fewer than 20/)
+    expect(s).toMatch(/first reply/i)
+    expect(s).toMatch(/accepted/i)
+    expect(s).toMatch(/of \d+|counts? (?:and|with) (?:what|the denominator)/i)
+  })
+
+  it("the developer checks name the build, the e2e check and the generated client", () => {
+    const s = section("Developer checks")
+    expect(s).toMatch(/npm run check:build/)
+    expect(s).toMatch(/npm run build/)
+    expect(s).toMatch(/e2e-check/)
+    expect(s).toMatch(/npm run db:generate/)
+    expect(s).toMatch(/npx tsc --noEmit/)
+    expect(s).toMatch(/npx vitest run/)
+  })
+
+  it("does not still say the inbox or insights are unbuilt", () => {
+    expect(readme).not.toMatch(/Insights are not built yet/)
+    expect(readme).not.toMatch(/not built yet.*inbox/i)
   })
 })

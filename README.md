@@ -7,8 +7,15 @@ What is built:
 - **Profile and CV** (the original app): `/profile`, `/generate`.
 - **Profile slice**: LinkedIn import (`/import`), a candidate-bullet generator fed by Shortcut and GitHub (`npm run gen:candidates`) with a review page (`/candidates`), and named CV variants (`/cv-variants`).
 - **Search and shortlist**: search profiles (`/search-profiles`), job discovery, scoring and the shortlist page (`/jobs`). See "Job search and shortlist".
+- **Application packets and the tracker**: for a shortlisted job, "Prepare packet" makes a CV PDF with its own email address (the alias), a grounded summary, a cover letter and answers to the usual form questions; `/applications` lists them and `/applications/[id]` is where you read, copy and mark one applied. See "Applying: packets, the tracker and insights".
+- **Mail and insights**: `npm run mail:sync` reads the replies (read-only), the Inbox (`/inbox`) shows them and the status changes they suggest, and `/insights` counts what works. See "Mail tracking" and "Insights".
 
-Email tracking is read-only: `npm run mail:sync` reads your mailbox and `/api/mail/sync` does the same from this machine (see "Mail tracking" below); the **Inbox** page shows what came back. Insights are not built yet.
+## What runs, what is manual, what is never done
+
+- **Runs when you press a button or a command, and nowhere else.** Discovery, scoring, preparing a packet and the mail sync are started by you (`/jobs`, `/applications`, `/inbox`, or `npm run jobs:discover`, `npm run jobs:score`, `npm run mail:sync`). There is no scheduler and nothing runs by itself in the background.
+- **Manual, by design.** You read every packet before you use it. You apply by hand, on the company's own site, with the packet's email address (the alias), and you press "Mark applied" yourself. A rejection or an offer that a reply suggests waits for you to accept it in the Inbox. You decide every status that matters.
+- **Never done.** The app sends nothing: no email, no application, no form, no message to anyone (the code has no way to send mail, and a test fails if a sending package is ever added). Reading replies is read-only: the mailbox is opened read-only, nothing is marked as read, flagged, moved or deleted. LinkedIn Easy Apply is excluded (no scraping of LinkedIn apply flows, no automation of it). The scoring model never sees your profile, the profile snapshot (metrics, languages) is never sent to Gemini, and the mail model sees only the sender, subject and first 300 characters of a reply to a packet.
+- **Not built.** Part 2 of the plan, applying automatically (filling and submitting forms), is NOT built and nothing here prepares the ground for sending on your behalf.
 
 ## Stack
 
@@ -40,9 +47,10 @@ Do these in order. Nothing here is hard-coded to one person: your names, clients
 15. **Discover**: `npm run jobs:discover` (or "Discover now" on `/jobs`). Read the per-profile summary and its `errors`.
 16. **Score**: `npm run jobs:score` (or "Score new" on `/jobs`), then read the scoring summary (see "Reading the scoring summary").
 17. **Open `/jobs`**, check the shortlist on a handful of real jobs, then run discovery again and confirm no new duplicates.
-18. **Track replies (optional).** Create a separate Gmail account just for applications (see "Mail tracking": not your everyday one). In `.env` set `APPLICATION_MAILBOX` (the address the packets use, such as `you@your-domain`), `IMAP_HOST`, `IMAP_PORT` (993), `IMAP_USER`, `IMAP_PASSWORD` (an app password: Gmail needs 2-Step Verification on and IMAP enabled first) and `IMAP_FOLDERS`. Then run `npm run mail:sync` once by hand. It prints one line per folder with counts (`read`, `stored`, `already known`, `matched`, `not matched`, `status changed`, `suggested`, `late replies`, `skipped`, `unrelated`) and a line for packets marked no response; a code in square brackets, or `(not finished)`, means it stopped early (a slow server, a dropped connection): run it again and it carries on from where it was. A failure prints one code, such as `imap_auth_failed` (login refused) or `imap_env_missing` (it names the variable). Then open `/inbox`.
+18. **Prepare your first packet.** Open `/jobs`, press "Prepare packet" on one shortlisted job (it needs `ANTHROPIC_API_KEY`), open the packet and **read everything**: the PDF shows the alias address as the email and no placeholder text, the cover letter names the right company, and every warning is empty or explained. Apply by hand on the company's site using the alias address, then press "Mark applied" on the packet.
+19. **Track replies (optional).** Create a separate Gmail account just for applications (see "Mail tracking": not your everyday one). In `.env` set `APPLICATION_MAILBOX` (the address the packets use, such as `you@your-domain`), `IMAP_HOST`, `IMAP_PORT` (993), `IMAP_USER`, `IMAP_PASSWORD` (an app password: Gmail needs 2-Step Verification on and IMAP enabled first) and `IMAP_FOLDERS`. Then run `npm run mail:sync` once by hand. It prints one line per folder with counts (`read`, `stored`, `already known`, `matched`, `not matched`, `status changed`, `suggested`, `late replies`, `skipped`, `unrelated`) and a line for packets marked no response; a code in square brackets, or `(not finished)`, means it stopped early (a slow server, a dropped connection): run it again and it carries on from where it was. A failure prints one code, such as `imap_auth_failed` (login refused) or `imap_env_missing` (it names the variable). Then open `/inbox`.
 
-Before the first real run, read "Caveats" and "Calibrating the first real run".
+Before the first real run, read "Caveats", "Calibrating the first real run", "First real run: packets and mail" and "Limits".
 
 ## Pages
 
@@ -54,7 +62,11 @@ Before the first real run, read "Caveats" and "Calibrating the first real run".
 | `/candidates` | Review the generated bullet candidates; Accept, Reject, Hide; a failed save of the decision can be retried without creating a second bullet |
 | `/cv-variants` | Named CV variants (which skills and bullets each one shows) |
 | `/search-profiles` | Create, edit and delete search profiles; "Add starter profiles" adds four examples you then edit |
-| `/jobs` | Readiness checklist, "Discover now" and "Score new" buttons (the page polls the background run every 3 s), and the jobs by status with score, coverage evidence, ghost chips and liveness; Dismiss |
+| `/jobs` | Readiness checklist, "Discover now" and "Score new" buttons (the page polls the background run every 3 s), and the jobs by status with score, coverage evidence, ghost chips and liveness; Dismiss; "Prepare packet" on a shortlisted job |
+| `/applications` | The packets: status, score, CV variant, applied date, warnings; set the status of several at once (not "applied": that is done on the packet) |
+| `/applications/[id]` | One packet: the alias address and its copy button, the PDF, the grounded summary and cover letter, the answers to copy, the warnings, "Mark applied", "Prepare again" and "Re-render the PDF" |
+| `/inbox` | The replies the mail sync found: offers and rejections first, suggested status changes to accept or dismiss, replies to packets not marked applied, interviews and assessments, mail with no packet to assign, and the latest mail; a "Sync now" button |
+| `/insights` | What works: replies, interviews, offers and rejections by CV variant, search profile, source, ATS, score tier, country and job type, with the counts they come from |
 
 ## Environment variables
 
@@ -195,7 +207,7 @@ services/jobspy/          the optional job-board sidecar (python-jobspy)
 
 ## Developer checks
 
-Before a commit, all of these pass: `npx tsc --noEmit`, `npx vitest run`, `npm run check`, and `npm run check:build` (a production build). The build matters because Vitest does not run Next's compiler: for example, `react-dom/server` may not be imported statically anywhere a page or a route can reach it (the CV renderer loads it with Node's own `require`, see `src/lib/apply/render-cv.tsx`, and `src/lib/apply/__tests__/server-graph.test.ts` guards it).
+Before a commit, all of these pass: `npx tsc --noEmit`, `npx vitest run`, `npm run check` (biome), and `npm run check:build` (a production build, the same as `npm run build`). After a change to `prisma/schema.prisma`, run `npm run db:generate` first (and `npx prisma migrate deploy` on a database that has data). The end-to-end check `npx tsx --env-file=.env scripts/e2e-check.ts` (see "End-to-end check") needs a current `npm run build`. The build matters because Vitest does not run Next's compiler: for example, `react-dom/server` may not be imported statically anywhere a page or a route can reach it (the CV renderer loads it with Node's own `require`, see `src/lib/apply/render-cv.tsx`, and `src/lib/apply/__tests__/server-graph.test.ts` guards it).
 
 The CV PDF renderer has two environment requirements (a packet is still made without them, with the warning "The CV PDF could not be rendered" and a line in the server log that names the kind of failure):
 
@@ -222,6 +234,41 @@ The CV PDF renderer has two environment requirements (a packet is still made wit
 | `npx tsx --env-file=.env scripts/e2e-check.ts` | The end-to-end check above |
 
 Seeding wipes profile data, so on a non-empty database run `npx prisma db seed -- --force`.
+
+## Applying: packets, the tracker and insights
+
+1. **Prepare.** "Prepare packet" on `/jobs` makes, for that job only (one packet per job; preparing again opens the existing one), a CV PDF from the CV variant the search profile names, with an address of its own as the email (`you+<id>@your-domain`, from `APPLICATION_MAILBOX`), a summary, a cover letter and answers to common form questions. Everything written by the model is checked against your profile (the grounding check, see "Limits"); a problem is shown as a warning on the packet, never hidden.
+2. **Read.** Open `/applications/[id]`. Read the summary, the cover letter and the answers, check the PDF, and fix or discard anything you do not like. Nothing is sent anywhere.
+3. **Apply by hand** on the company's site with the packet's address, then press **Mark applied**. That records the date (once) and the job's status. The app never marks a packet applied by itself.
+4. **Replies.** `npm run mail:sync` (or "Sync now" in the Inbox) reads the replies. An acknowledgement, a screen, an interview invitation or an assessment that names the packet by its address moves the status forward by itself; a rejection, an offer, anything a model read, or anything unclear is only a suggestion for you to accept or dismiss in `/inbox`. A status only ever moves forward.
+
+## Insights
+
+`/insights` (`GET /api/insights`) counts what happened to the packets you marked applied, and groups the counts by CV variant, search profile, source, ATS, score tier (4 or more, 3 to 4, under 3), country (read from the job's location) and job type (from the search profile). The rules:
+
+- **Counts come with what they are counted over**: "5 of 25 (20%)". A percentage never appears alone, and a group of **fewer than 20 applications** is marked "Not enough data" and shows counts only, because a small group looks like a signal and is not.
+- **Replied** is a packet with a reply by its address (an automatic acknowledgement does not count). **Interviews** (a screen, an interview invitation or an assessment), **offers** and **rejections** count only what really happened: a status a rule applied, or a suggestion you accepted. A pending or dismissed suggestion, and a reply stored as "late", are not counted.
+- **Days to the first reply** are measured from the day you marked the packet applied to the earliest reply after it (a reply that arrived before you pressed "Mark applied" counts as a reply but is not measured, or it would say 0 days). It is a median, shown with how many replies it is over.
+- A packet never marked applied is not counted anywhere; an empty database shows an empty state, not zeros dressed up as results.
+
+## First real run: packets and mail
+
+A checklist for the first time, with real data (nothing here needs a second person):
+
+1. In `/jobs`, press **Prepare packet** on one job you would really apply to. Open `/applications/[id]`.
+2. **Read every packet.** The PDF has the alias as its email and no placeholder text ("[Company]", "Lorem"); the cover letter names the right company and role; the summary and answers say nothing you would not say; the warnings are empty or you understand each one. The grounding check only catches what it can see (see "Limits"): you are the check.
+3. Apply by hand using the packet's alias address, then **Mark applied**.
+4. Set up the mailbox (a separate account, see "Mail tracking"), run `npm run mail:sync` once and read its output line by line. Send yourself two test mails to the alias from another account, "Thank you for applying" and "We would like to schedule an interview", and run it again.
+5. Open `/inbox`: the packet should show as acknowledged and then interview, nothing is duplicated when you sync again, and an unrelated mail is not listed. Open `/insights`: the packet appears in each group with a "Not enough data" badge.
+6. Only then use it for real applications, and keep reading every packet.
+
+## Limits
+
+- **The grounding check is a filter, not a guarantee.** It compares the numbers, skills, technologies, degrees, titles and years in a generated summary or cover letter with your profile and flags what it cannot find. It cannot know whether a sentence is a good one or subtly misleading, so **you read every packet before applying**.
+- **The rules for mail are heuristics.** Phrases and headers recognise most acknowledgements, invitations, assessments and rejections, and anything uncertain is a suggestion, but real mail is varied: some replies will be missed (they stay in the inbox as "other" or are read by the model as a suggestion) and some will be misread. That is why a rejection or an offer is never applied by itself.
+- **The first mail sync only reads the newest messages** (the newest 25, up to the newest 100, of each folder); older replies are not backfilled. Mail from before you set up the separate mailbox is not there.
+- **Insights need data.** A group of fewer than 20 applications is marked "not enough data" and shows counts only. Days to first reply need a reply after "Mark applied".
+- **Single user, local only.** No login, listens on `127.0.0.1` only; see "Notes / constraints".
 
 ## Mail tracking
 
