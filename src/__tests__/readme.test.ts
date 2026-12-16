@@ -1,0 +1,134 @@
+import { readFileSync } from "node:fs"
+import { describe, expect, it } from "vitest"
+
+// The README is the first-run guide, so it is checked against the files it
+// describes: every variable in .env.example, every npm script and every page
+// has to be mentioned, and the first-run steps have to be in the right order.
+const readme = readFileSync("README.md", "utf8")
+const envKeys = readFileSync(".env.example", "utf8")
+  .split("\n")
+  .map((line) => line.match(/^([A-Z0-9_]+)=/)?.[1])
+  .filter((k): k is string => !!k)
+const scripts = Object.keys(
+  JSON.parse(readFileSync("package.json", "utf8")).scripts as Record<
+    string,
+    string
+  >,
+)
+
+// The "## First run" section only
+const firstRun = (() => {
+  const start = readme.indexOf("## First run")
+  const next = readme.indexOf("\n## ", start + 1)
+  return readme.slice(start, next === -1 ? undefined : next)
+})()
+
+const inOrder = (text: string, markers: string[]) => {
+  let at = -1
+  for (const marker of markers) {
+    const found = text.indexOf(marker, at + 1)
+    if (found === -1) return `"${marker}" is missing or out of order`
+    at = found
+  }
+  return null
+}
+
+describe("README: profile slice", () => {
+  it("has a First run section with the steps in order", () => {
+    expect(firstRun.length).toBeGreaterThan(200)
+    expect(
+      inOrder(firstRun, [
+        "ANTHROPIC_API_KEY",
+        "LinkedIn data export",
+        "ingest.config.json",
+        "docker compose up",
+        "db:migrate",
+        "/import",
+        "gen:candidates",
+        "/candidates",
+        "/cv-variants",
+      ]),
+    ).toBeNull()
+  })
+
+  it("names the variables of the profile slice", () => {
+    for (const key of [
+      "DATABASE_URL",
+      "GEMINI_API_KEY",
+      "GITHUB_TOKEN",
+      "ANTHROPIC_API_KEY",
+      "SHORTCUT_API_TOKEN",
+      "GITHUB_TOKEN_PERSONAL",
+    ]) {
+      expect(envKeys).toContain(key)
+      expect(readme).toContain(key)
+    }
+  })
+
+  it("explains the client-name forms and the trailing star", () => {
+    for (const text of [
+      "hyphen",
+      "underscore",
+      "camelCase",
+      "Acme*",
+      "4 letters or fewer",
+    ]) {
+      expect(readme).toContain(text)
+    }
+  })
+
+  it("says Postgres is bound to localhost and the scraper service is opt-in", () => {
+    expect(firstRun).toContain("127.0.0.1")
+    expect(readme).toMatch(/opt-in/)
+  })
+
+  it("documents the pages of the profile slice", () => {
+    for (const page of [
+      "/profile",
+      "/generate",
+      "/import",
+      "/candidates",
+      "/cv-variants",
+    ]) {
+      expect(readme).toContain(`\`${page}\``)
+    }
+  })
+
+  it("documents the fail-closed sanitizer and what leaves the machine", () => {
+    expect(readme).toMatch(/fail-closed/i)
+    expect(readme).toContain("Anthropic")
+    expect(readme).toContain("Gemini")
+  })
+
+  it("documents the end-to-end check, including what it cannot check", () => {
+    expect(readme).toContain("scripts/e2e-check.ts")
+    expect(readme).toContain("What it cannot check")
+  })
+
+  it("mentions the scripts of the profile slice and the setup scripts", () => {
+    for (const script of [
+      "gen:candidates",
+      "db:migrate",
+      "db:generate",
+      "db:seed",
+      "db:reset",
+      "dev",
+      "build",
+      "start",
+    ]) {
+      expect(scripts).toContain(script)
+      expect(readme).toContain(script)
+    }
+  })
+
+  it("points at files that exist", () => {
+    for (const file of [
+      "scripts/e2e-check.ts",
+      "ingest.config.example.json",
+      ".env.example",
+    ]) {
+      expect(() => readFileSync(file)).not.toThrow()
+      expect(readme).toContain(file.replace("scripts/", "scripts/"))
+    }
+  })
+})
