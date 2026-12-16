@@ -159,6 +159,8 @@ import {
   recordMail,
   snippetOf,
 } from "../effects"
+import { parseRawMessage } from "../imap"
+import { PERSONAL_MAILS } from "./personal-mails"
 
 const NOW = new Date("2026-12-16T12:00:00Z")
 const day = (n: number) => new Date(NOW.getTime() - n * 86_400_000)
@@ -356,7 +358,7 @@ describe("recordMail: what is only a suggestion", () => {
 
   it("a mail that names only the company is stored with that packet but changes nothing", async () => {
     const out = await run(
-      mail({ to: [], subject: "Acme: next steps" }),
+      mail({ to: [], subject: "Acme: we would like to schedule an interview" }),
       classifier("interview_invite"),
     )
     expect(out).toMatchObject({
@@ -1046,7 +1048,11 @@ describe("I3: what the mail did is stored with it, in the same transaction", () 
       suggestedStatus: "interview",
     })
     await run(
-      mail({ messageId: "<c@x>", to: [], subject: "Acme: next steps" }),
+      mail({
+        messageId: "<c@x>",
+        to: [],
+        subject: "Acme: we would like to schedule an interview",
+      }),
       classifier("interview_invite"),
     )
     expect(stored("<c@x>")).toMatchObject({
@@ -1300,7 +1306,10 @@ describe("I4: a reply is a reply, and no_response from the clock is not the owne
       [mail(), classifier("acknowledgement")],
       [mail(), classifier("other", 0, "none")],
       [
-        mail({ to: [], subject: "Acme: interview" }),
+        mail({
+          to: [],
+          subject: "Acme: we would like to schedule an interview",
+        }),
         classifier("interview_invite"),
       ],
     ] as const) {
@@ -1379,7 +1388,7 @@ describe("I4: a reply is a reply, and no_response from the clock is not the owne
         ...over,
       } as Event)
     ev("e1", "pend", {
-      class: "other",
+      class: "interview_invite",
       effect: "suggested",
       resolution: "pending",
     })
@@ -1547,7 +1556,7 @@ describe("m10: the alias is looked up directly", () => {
 
   it("the company fallback loads only applied packets, with no arbitrary limit", async () => {
     await run(
-      mail({ to: [], subject: "Acme: next steps" }),
+      mail({ to: [], subject: "Acme: we would like to schedule an interview" }),
       classifier("interview_invite"),
     )
     expect(prismaMock.application.findMany).toHaveBeenCalledTimes(1)
@@ -1627,10 +1636,25 @@ describe("P5: the model is asked only about mail that matched a packet", () => {
     expect(out).toMatchObject({ kind: "stored", source: "llm" })
   })
 
-  it("a mail that matched a packet only by its company name may be classified by the model too", async () => {
+  it("a mail that matched a packet only by its company name is never read by the model: a rule must call it job mail, or it is dropped", async () => {
     const model = spy()
-    await run(mail({ to: [], subject: "Acme: a colloquio" }), model)
-    expect(model).toHaveBeenCalledTimes(1)
+    expect(
+      (await run(mail({ to: [], subject: "Acme: a colloquio" }), model)).kind,
+    ).toBe("skipped")
+    const out = await run(
+      mail({
+        messageId: "<r@x>",
+        to: [],
+        subject: "Acme: we would like to schedule an interview",
+      }),
+      model,
+    )
+    expect(out).toMatchObject({
+      kind: "stored",
+      how: "company",
+      source: "rules",
+    })
+    expect(model).not.toHaveBeenCalled()
   })
 
   it("an alias for a packet that does not exist counts as unmatched: no model", async () => {
@@ -1925,7 +1949,7 @@ describe("m-h: a suggestion the packet has passed is dismissed, and an old compa
         id: n,
         messageId: n,
         applicationId,
-        class: "other",
+        class: "interview_invite",
         effect: "suggested",
         resolution: "pending",
         matchedBy: "company",
@@ -1962,5 +1986,403 @@ describe("m-k: a write conflict is a transient error, not a bad mail", () => {
     const err = Object.assign(new Error("write conflict"), { code: "P2034" })
     prismaMock.emailEvent.create.mockRejectedValueOnce(err)
     await expect(run(mail())).rejects.toBe(err)
+  })
+})
+
+// ---------------------------------------------------------------- fix round 2 (F1)
+
+let seq = 0
+const mime = (o: {
+  from: string
+  to: string
+  subject: string
+  body: string
+  headers?: string
+}) =>
+  Buffer.from(
+    `From: ${o.from}\r\nTo: ${o.to}\r\nSubject: ${o.subject}\r\nMessage-ID: <f1-${++seq}@x>\r\nDate: Mon, 14 Dec 2026 09:00:00 +0000\r\nMIME-Version: 1.0\r\n${o.headers ?? ""}Content-Type: text/plain; charset=utf-8\r\n\r\n${o.body}\r\n`,
+  )
+// Through the REAL parser, as the sync does.
+const through = async (buf: Buffer, model: typeof classifyMail) => {
+  const p = await parseRawMessage(buf)
+  return recordMail(
+    {
+      messageId: p.messageId,
+      folder: "INBOX",
+      receivedAt: day(1),
+      from: p.from,
+      to: p.to,
+      subject: p.subject,
+      text: p.text,
+      ...(p.auto ? { auto: true } : {}),
+    },
+    { classify: model, now: () => NOW, mailbox: MAILBOX },
+  )
+}
+const HEADERS: Record<string, string> = {
+  "": "",
+  BULK: "Precedence: bulk\r\n",
+  LU: "List-Unsubscribe: <mailto:u@x>\r\n",
+}
+
+describe("F1: a shared mailbox (Hawk's 40 personal mails)", () => {
+  beforeEach(() => {
+    // Packets for companies that also send everyday mail.
+    for (const [id, company] of [
+      ["amz0000000000001", "Amazon"],
+      ["rev0000000000002", "Revolut"],
+      ["git0000000000003", "GitHub"],
+    ]) {
+      db.apps.set(id, app(id, { job: { company } }))
+    }
+  })
+
+  it("no model call, and at most 2 rows (none, in fact)", async () => {
+    const model = spy("other", 0.6)
+    const stored: string[] = []
+    for (const [from, subject, body, header] of PERSONAL_MAILS) {
+      const out = await through(
+        mime({
+          from,
+          to: `Saad <${MAILBOX}>`,
+          subject,
+          body,
+          headers: HEADERS[header],
+        }),
+        model,
+      )
+      if (out.kind === "stored") stored.push(subject)
+    }
+    expect(PERSONAL_MAILS).toHaveLength(40)
+    expect(model).not.toHaveBeenCalled()
+    expect(stored).toEqual([])
+    expect(db.events.size).toBe(0)
+  })
+
+  it("the company-name mails that reached the model before (Amazon, Revolut, GitHub) are dropped, whatever they say", async () => {
+    const model = spy("other", 0.6)
+    for (const [from, subject, body] of [
+      [
+        "Revolut <no-reply@revolut.com>",
+        "Your December statement",
+        "Your Revolut statement for December is ready.",
+      ],
+      [
+        "Amazon.it <conferma-spedizione@amazon.it>",
+        "Your Amazon.it order has shipped",
+        "Your order has shipped.",
+      ],
+      [
+        "GitHub <noreply@github.com>",
+        "Your GitHub Actions workflow failed",
+        "Run failed: CI on main.",
+      ],
+    ]) {
+      const out = await through(
+        mime({ from, to: `Saad <${MAILBOX}>`, subject, body }),
+        model,
+      )
+      expect(out).toEqual({ kind: "skipped", reason: "skipped_unrelated" })
+    }
+    expect(model).not.toHaveBeenCalled()
+  })
+
+  it("10 realistic job mails are still stored (and only the alias one the rules cannot read reaches the model)", async () => {
+    const llm = vi.fn(async () => ({
+      class: "interview_invite",
+      confidence: 0.8,
+    }))
+    const model = ((m: { subject: string; snippet: string; from: string }) =>
+      realClassify(m, llm as never)) as unknown as typeof classifyMail
+    const alias = `saad+${ID}@x.com`
+    const cases: [string, Buffer, { how: string; cls: string }][] = [
+      [
+        "a true alias reply",
+        mime({
+          from: "Giulia <giulia@acme.example>",
+          to: alias,
+          subject: "Acme - Interview",
+          body: "We would like to schedule an interview with our team.",
+        }),
+        { how: "alias", cls: "interview_invite" },
+      ],
+      [
+        "an ATS acknowledgement to the alias (Auto-Submitted)",
+        mime({
+          from: "Acme <no-reply@greenhouse-mail.io>",
+          to: alias,
+          subject: "Thank you for applying to Acme",
+          body: "We have received your application.",
+          headers: "Auto-Submitted: auto-generated\r\n",
+        }),
+        { how: "alias", cls: "acknowledgement" },
+      ],
+      [
+        "a company rejection from a no-reply address that names the company and the role",
+        mime({
+          from: "Acme Careers <no-reply@acme.example>",
+          to: `Saad <${MAILBOX}>`,
+          subject: "Your application to Acme",
+          body: "Thank you for your interest in the Backend Engineer position at Acme. We have decided not to proceed with your application.",
+        }),
+        { how: "company", cls: "rejection" },
+      ],
+      [
+        "a company invitation",
+        mime({
+          from: "Marco <marco@acme.example>",
+          to: `Saad <${MAILBOX}>`,
+          subject: "Acme: we would like to schedule an interview",
+          body: "We would like to schedule an interview with you.",
+        }),
+        { how: "company", cls: "interview_invite" },
+      ],
+      [
+        "a company acknowledgement",
+        mime({
+          from: "Acme <no-reply@acme.example>",
+          to: `Saad <${MAILBOX}>`,
+          subject: "Thank you for applying to Acme",
+          body: "Your application received.",
+        }),
+        { how: "company", cls: "acknowledgement" },
+      ],
+      [
+        "an unmatched invitation",
+        mime({
+          from: "Anna <anna@sole.example>",
+          to: `Saad <${MAILBOX}>`,
+          subject: "Re: Your application",
+          body: "We would like to schedule an interview with you this week.",
+        }),
+        { how: "none", cls: "interview_invite" },
+      ],
+      [
+        "an unmatched rejection with a strong phrase",
+        mime({
+          from: "Sole HR <no-reply@sole.example>",
+          to: `Saad <${MAILBOX}>`,
+          subject: "Your application",
+          body: "After careful review we are not moving forward with your application.",
+        }),
+        { how: "none", cls: "rejection" },
+      ],
+      [
+        "an alias mail only the model can read",
+        mime({
+          from: "Chiara <chiara@faro.example>",
+          to: alias,
+          subject: "Colloquio Faro",
+          body: "Ci piacerebbe fissare un colloquio con te.",
+        }),
+        { how: "alias", cls: "interview_invite" },
+      ],
+      [
+        "an alias offer",
+        mime({
+          from: "HR <hr@acme.example>",
+          to: alias,
+          subject: "Offer",
+          body: "We are pleased to offer you the position of Backend Engineer.",
+        }),
+        { how: "alias", cls: "offer" },
+      ],
+      [
+        "an alias assessment",
+        mime({
+          from: "Tech <tech@acme.example>",
+          to: alias,
+          subject: "Next step",
+          body: "Please complete the coding challenge within 5 days.",
+        }),
+        { how: "alias", cls: "assessment" },
+      ],
+    ]
+    for (const [label, buf, want] of cases) {
+      const out = await through(buf, model)
+      expect(out.kind, label).toBe("stored")
+      if (out.kind === "stored") {
+        expect(out.how, label).toBe(want.how)
+        expect(out.class, label).toBe(want.cls)
+      }
+    }
+    expect(db.events.size).toBe(10)
+    expect(llm).toHaveBeenCalledTimes(1)
+  })
+
+  describe("what a company-name match needs", () => {
+    const company = (over: {
+      subject?: string
+      body?: string
+      headers?: string
+      from?: string
+    }) =>
+      mime({
+        from: over.from ?? "Acme <no-reply@acme.example>",
+        to: `Saad <${MAILBOX}>`,
+        subject: over.subject ?? "Acme",
+        body: over.body ?? "",
+        headers: over.headers,
+      })
+
+    it("a rule hit (an automatic phrase or a strong rejection phrase), or it is dropped; and the model is never asked", async () => {
+      const model = spy()
+      expect(
+        (await through(company({ body: "Your newsletter from Acme" }), model))
+          .kind,
+      ).toBe("skipped")
+      expect(
+        (
+          await through(
+            company({ body: "Unfortunately the office is closed" }),
+            model,
+          )
+        ).kind,
+      ).toBe("skipped")
+      expect(
+        (await through(company({ body: "Let's chat with the team" }), model))
+          .kind,
+      ).toBe("skipped")
+      expect(
+        (
+          await through(
+            company({ body: "We would like to schedule an interview" }),
+            model,
+          )
+        ).kind,
+      ).toBe("stored")
+      expect(model).not.toHaveBeenCalled()
+    })
+
+    it("and it must not be bulk: List-Unsubscribe, Precedence bulk, list or junk, Auto-Submitted, an auto-reply subject", async () => {
+      const model = spy()
+      for (const headers of [
+        "List-Unsubscribe: <mailto:u@x>\r\n",
+        "Precedence: bulk\r\n",
+        "Precedence: list\r\n",
+        "Precedence: junk\r\n",
+        "Auto-Submitted: auto-generated\r\n",
+      ]) {
+        const out = await through(
+          company({ body: "We would like to schedule an interview", headers }),
+          model,
+        )
+        expect(out, headers).toEqual({
+          kind: "skipped",
+          reason: "skipped_unrelated",
+        })
+      }
+      const out = await through(
+        company({
+          subject: "Automatic reply: Acme",
+          body: "We would like to schedule an interview",
+        }),
+        model,
+      )
+      expect(out.kind).toBe("skipped")
+      expect(db.events.size).toBe(0)
+    })
+  })
+
+  describe("what an unmatched mail needs", () => {
+    const loose = (body: string, headers = "", subject = "Hello") =>
+      mime({
+        from: "Someone <someone@else.example>",
+        to: `Saad <${MAILBOX}>`,
+        subject,
+        body,
+        headers,
+      })
+
+    it("only an automatic phrase or a strong rejection phrase: the soft words and the weak words alone are not enough", async () => {
+      const model = spy()
+      for (const body of [
+        "Let's chat with the team",
+        "A quick call tomorrow",
+        "Your health assessment results",
+        "An interview with the creator",
+        "Pick a slot on calendly",
+        "Let's schedule a call on Sunday?",
+        "Beta, unfortunately your uncle cannot come",
+        "Sadly the repair is delayed",
+        "We regret the delay",
+        "We went with other candidates for the trip",
+        "Thanks for your interest",
+        "Thank you for applying",
+      ]) {
+        expect((await through(loose(body), model)).kind, body).toBe("skipped")
+      }
+      expect(model).not.toHaveBeenCalled()
+      expect(db.events.size).toBe(0)
+    })
+
+    it("bulk mail that matched no packet by its ADDRESS is never stored, even with an automatic phrase", async () => {
+      const model = spy()
+      for (const headers of [
+        "List-Unsubscribe: <mailto:u@x>\r\n",
+        "Precedence: bulk\r\n",
+        "Auto-Submitted: auto-generated\r\n",
+      ]) {
+        expect(
+          (
+            await through(
+              loose("We would like to schedule an interview", headers),
+              model,
+            )
+          ).kind,
+          headers,
+        ).toBe("skipped")
+      }
+      expect(db.events.size).toBe(0)
+    })
+
+    it("a mail that matched by its ADDRESS keeps today's behaviour, bulk or not", async () => {
+      const out = await through(
+        mime({
+          from: "Acme <no-reply@x.example>",
+          to: `saad+${ID}@x.com`,
+          subject: "Thank you for applying",
+          body: "Application received.",
+          headers:
+            "Auto-Submitted: auto-generated\r\nList-Unsubscribe: <mailto:u@x>\r\n",
+        }),
+        ((m: { subject: string; snippet: string; from: string }) =>
+          realClassify(m, (async () => ({
+            class: "other",
+            confidence: 0,
+          })) as never)) as unknown as typeof classifyMail,
+      )
+      expect(out).toMatchObject({
+        kind: "stored",
+        how: "alias",
+        suggested: "acknowledged",
+        applied: null,
+      })
+    })
+  })
+})
+
+describe("m-3: an acknowledgement waiting in the inbox does not keep a packet alive", () => {
+  const pending = (id: string, applicationId: string, cls: string) =>
+    db.events.set(id, {
+      id,
+      messageId: id,
+      applicationId,
+      matchedBy: "alias",
+      class: cls,
+      effect: "suggested",
+      resolution: "pending",
+      receivedAt: day(1),
+    } as unknown as Event)
+
+  it("a pending acknowledgement suggestion no longer blocks markStale; a pending interview one still does", async () => {
+    db.apps.delete(ID)
+    db.apps.set("ack", app("ack", { appliedAt: day(60) }))
+    db.apps.set("inv", app("inv", { appliedAt: day(60) }))
+    pending("e1", "ack", "acknowledgement")
+    pending("e2", "inv", "interview_invite")
+    expect(await markStale(NOW)).toBe(1)
+    expect((db.apps.get("ack") as App).status).toBe("no_response")
+    expect((db.apps.get("inv") as App).status).toBe("applied")
   })
 })

@@ -121,6 +121,10 @@ const NO_INDIVIDUAL_REPLY = [
   "will be contacted",
 ]
 
+// "We'd love to have a quick call".
+const CALL_OFFER =
+  /(?:love|like) to have a (?:quick |short |brief )?(?:call|chat)/
+
 // A phrase, or several that must all be there.
 type Phrase = string | string[] | RegExp
 
@@ -153,7 +157,7 @@ const RULES: { cls: MailClass; auto: Phrase[]; soft: Phrase[] }[] = [
       "schedule an interview",
       "invite you to interview",
       // To an interview, a call or a chat: not a webinar or a talent community.
-      /would like to invite you to (?:\w+ ){0,3}(?:interview|call|chat)\b/,
+      /(?:would|'d) like to invite you to (?:\w+ ){0,3}(?:interview|call|chat)\b/,
     ],
     soft: ["interview with", "book a time", "calendly"],
   },
@@ -163,10 +167,16 @@ const RULES: { cls: MailClass; auto: Phrase[]; soft: Phrase[] }[] = [
       // Not "we'll reach out to schedule a call", "if ...", "once ...", "to ...".
       /(?<!(?:reach out to|if|once)(?: \w+){0,3} )(?<!\bto )schedule a call/,
       "screening call",
-      // "we'd love to have a quick call with you"
-      /(?:love|like) to have a (?:quick |short |brief )?(?:call|chat)/,
     ],
-    soft: ["schedule a call", "quick call", "intro call", "chat with"],
+    soft: [
+      "schedule a call",
+      "quick call",
+      "intro call",
+      "chat with",
+      // "we'd love to have a quick call with you": ordinary recruiter language,
+      // and cold mail sent to a CV that carries the address reads the same.
+      CALL_OFFER,
+    ],
   },
   {
     cls: "acknowledgement",
@@ -195,16 +205,50 @@ const DECISIVE: Phrase[] = [
   "congratulations",
 ]
 
-export function classifyByRules(
-  subject: string,
-  snippet: string,
-  from: string,
-): {
+type RuleResult = {
   class: MailClass
   confidence: number
   conflict?: true
   suggestOnly?: true
-} | null {
+}
+
+export function classifyByRules(
+  subject: string,
+  snippet: string,
+  from: string,
+): RuleResult | null {
+  return readRules(subject, snippet, from).result
+}
+
+// What the rules alone may call JOB MAIL, for a mail that matched no packet by its
+// address: only an AUTOMATIC phrase or a STRONG rejection phrase. The soft words
+// ("chat with", "quick call", "assessment", "interview with", "calendly",
+// "schedule a call") and the weak rejection words ("unfortunately", "sadly",
+// "regret", "other candidates") turn up in every inbox and are not enough.
+export function jobMailByRules(
+  subject: string,
+  snippet: string,
+  from: string,
+): RuleResult | null {
+  const { result, strong } = readRules(subject, snippet, from)
+  if (!result || result.suggestOnly) return null
+  if (result.class === "rejection" && !strong) return null
+  // "Let's schedule a call" is as common between friends as from a recruiter: for
+  // a mail nobody addressed to a packet only "screening call" is enough.
+  if (
+    result.class === "recruiter_screen" &&
+    !plain(`${clip(subject)}\n${clip(snippet)}`).includes("screening call")
+  ) {
+    return null
+  }
+  return result
+}
+
+function readRules(
+  subject: string,
+  snippet: string,
+  from: string,
+): { result: RuleResult | null; strong: boolean } {
   // What a mail quotes (the message it answers) is not what it says.
   const own = (t: string) =>
     t.split(/original message|\bon [^\n]{0,80} wrote:/i)[0]
@@ -227,31 +271,44 @@ export function classifyByRules(
   const rejection = strong
     ? !has(DECISIVE)
     : weakCounts && !has(NO_INDIVIDUAL_REPLY) && !has(POSITIVE)
-  if (rejection) return { class: "rejection", confidence: RULE_CONFIDENCE }
+  if (rejection) {
+    return {
+      result: { class: "rejection", confidence: RULE_CONFIDENCE },
+      strong,
+    }
+  }
 
   // Any rejection phrase next to another class: the class is returned, with a
   // flag, and the code that acts on it treats the mail as a suggestion only.
+  // (An acknowledgement that also offers a call says two things: a conflict.)
   const conflict = strong || weak
   for (const { cls, auto } of RULES) {
     if (has(auto)) {
-      return conflict
-        ? { class: cls, confidence: RULE_CONFIDENCE, conflict: true }
-        : { class: cls, confidence: RULE_CONFIDENCE }
+      const mixed = conflict || (cls === "acknowledgement" && has([CALL_OFFER]))
+      return {
+        result: mixed
+          ? { class: cls, confidence: RULE_CONFIDENCE, conflict: true }
+          : { class: cls, confidence: RULE_CONFIDENCE },
+        strong,
+      }
     }
   }
   for (const { cls, soft } of RULES) {
     if (has(soft)) {
-      return conflict
-        ? {
-            class: cls,
-            confidence: RULE_CONFIDENCE,
-            conflict: true,
-            suggestOnly: true,
-          }
-        : { class: cls, confidence: RULE_CONFIDENCE, suggestOnly: true }
+      return {
+        result: conflict
+          ? {
+              class: cls,
+              confidence: RULE_CONFIDENCE,
+              conflict: true,
+              suggestOnly: true,
+            }
+          : { class: cls, confidence: RULE_CONFIDENCE, suggestOnly: true },
+        strong,
+      }
     }
   }
-  return null
+  return { result: null, strong }
 }
 
 const answerSchema = z.object({

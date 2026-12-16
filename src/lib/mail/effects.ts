@@ -3,9 +3,9 @@ import { prisma } from "../prisma"
 import { applicationIdFromAddresses } from "./alias"
 import {
   type MailClass,
-  classifyByRules,
   classifyMail,
   hasAcknowledgementPhrase,
+  jobMailByRules,
 } from "./classify"
 import { matchApplication } from "./match"
 import {
@@ -224,12 +224,20 @@ async function record(mail: IncomingMail, deps: Deps): Promise<RecordResult> {
     }
   }
 
-  // The model is asked only about mail that matched a packet. Mail that matched
-  // none is read by the phrase rules alone, and is kept only when they say it is
-  // job mail: a bank, a doctor or a family mail is not read by a model and not
-  // stored.
+  // Who may be read, and by what (R-C9: the supported setup is a DEDICATED
+  // mailbox; on a shared one this is what keeps everyday mail out):
+  //  - a mail that names a packet by its ADDRESS is read by the rules and, when no
+  //    rule knows it, by the model (subject, sender and 300 characters);
+  //  - a mail that matches only a company NAME, and a mail that matches nothing,
+  //    is read by the phrase rules alone, never by the model, and is kept only if
+  //    a rule calls it job mail (an automatic phrase or a strong rejection
+  //    phrase, never the soft or weak words), it is not bulk (headers or an
+  //    auto-reply subject), and, when it matched nothing, it is not just an
+  //    acknowledgement. Anything else is dropped: not read, not stored.
+  // An automatic reply or bulk mail is never acted on by itself.
+  const autoMail = mail.auto === true || AUTO_SUBJECT.test(subject)
   let classification: Awaited<ReturnType<typeof classifyMail>>
-  if (applicationId) {
+  if (how === "alias") {
     // The classifier never throws, but a replacement might: a failure is "other".
     try {
       classification = await (deps.classify ?? classifyMail)({
@@ -241,14 +249,14 @@ async function record(mail: IncomingMail, deps: Deps): Promise<RecordResult> {
       classification = { class: "other", confidence: 0, source: "none" }
     }
   } else {
-    const byRules = classifyByRules(subject, snippet, from)
-    if (!byRules) return { kind: "skipped", reason: "skipped_unrelated" }
-    classification = { ...byRules, source: "rules" }
+    const hit = autoMail ? null : jobMailByRules(subject, snippet, from)
+    if (!hit || (how === "none" && hit.class === "acknowledgement")) {
+      return { kind: "skipped", reason: "skipped_unrelated" }
+    }
+    classification = { ...hit, source: "rules" }
   }
   const { class: cls, confidence, source } = classification
   const conflict = classification.conflict === true
-  // An automatic reply or bulk mail is never acted on by itself.
-  const autoMail = mail.auto === true || AUTO_SUBJECT.test(subject)
   const suggestOnly = classification.suggestOnly === true || autoMail
 
   try {
@@ -555,6 +563,8 @@ export async function markStale(now: Date, days = 30): Promise<number> {
             {
               effect: "suggested",
               resolution: "pending",
+              // (An acknowledgement waiting in the inbox is not a conversation.)
+              class: { notIn: ["acknowledgement", "other"] },
               OR: [
                 { matchedBy: "alias" },
                 { receivedAt: { gte: new Date(now.getTime() - 30 * DAY_MS) } },

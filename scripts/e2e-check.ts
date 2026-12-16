@@ -1285,7 +1285,7 @@ async function partMail() {
           fromAddr: "x",
           subject: "x",
           snippet: "x",
-          class: "other",
+          class: "interview_invite",
           confidence: 0.8,
           matchedBy: "company",
           effect: "suggested",

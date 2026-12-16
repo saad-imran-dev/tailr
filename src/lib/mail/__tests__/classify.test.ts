@@ -5,6 +5,7 @@ import {
   classifyByRules,
   classifyMail,
   hasAcknowledgementPhrase,
+  jobMailByRules,
 } from "../classify"
 
 type Req = {
@@ -825,13 +826,35 @@ describe("Hawk's N-set through the rules", () => {
     ).toEqual({ class: "interview_invite", confidence: 0.9 })
   })
 
-  it("N28 (an acknowledgement that offers a call) is a screen, by itself", () => {
+  it("N28 (an acknowledgement that offers a call) is an acknowledgement with a conflict: a suggestion, never by itself", () => {
     expect(
       rules(
         "Thank you for applying!",
         "Thank you for applying! Your profile looks great and we'd love to have a quick call with you next week.",
       ),
-    ).toEqual({ class: "recruiter_screen", confidence: 0.9 })
+    ).toEqual({ class: "acknowledgement", confidence: 0.9, conflict: true })
+  })
+
+  it("'love to have a quick call' alone is a suggestion for a screen, never automatic", () => {
+    expect(rules("Hello", "We'd love to have a quick call with you.")).toEqual({
+      class: "recruiter_screen",
+      confidence: 0.9,
+      suggestOnly: true,
+    })
+  })
+
+  it('"we\'d like to invite you to" (the contraction) is the anchored automatic phrase too', () => {
+    expect(
+      rules(
+        "Re: Your application",
+        "We'd like to invite you to an interview with our CTO.",
+      ),
+    ).toEqual({ class: "interview_invite", confidence: 0.9 })
+    expect(
+      rules("Re: Your application", "We\u2019d like to invite you to a call.")
+        ?.class,
+    ).toBe("interview_invite")
+    expect(rules("Hello", "We'd like to invite you to our webinar.")).toBeNull()
   })
 
   it("N7, N10 and N35 (clear rejections with wording the rules did not know) are rejections", () => {
@@ -895,5 +918,68 @@ describe("Hawk's N-set through the rules", () => {
       true,
     )
     expect(hasAcknowledgementPhrase("We are not moving forward.")).toBe(false)
+  })
+})
+
+describe("jobMailByRules: what a rule may call job mail on its own (for mail that matched no packet by its address)", () => {
+  const job = (subject: string, text: string) =>
+    jobMailByRules(subject, text, "x@y.example")
+
+  it("an AUTOMATIC phrase is job mail", () => {
+    expect(
+      job("Next step", "We would like to schedule an interview.")?.class,
+    ).toBe("interview_invite")
+    expect(
+      job("Next step", "Please complete the coding challenge.")?.class,
+    ).toBe("assessment")
+    expect(
+      job("Offer", "We are pleased to offer you the position.")?.class,
+    ).toBe("offer")
+    expect(job("Thank you for applying", "")?.class).toBe("acknowledgement")
+    expect(
+      job("Next step", "We would like a screening call with you.")?.class,
+    ).toBe("recruiter_screen")
+  })
+
+  it("a STRONG rejection phrase is job mail", () => {
+    expect(
+      job("Update", "We are not moving forward with your application.")?.class,
+    ).toBe("rejection")
+    expect(job("Update", "We have decided not to proceed.")?.class).toBe(
+      "rejection",
+    )
+    expect(job("Update", "The position has been filled.")?.class).toBe(
+      "rejection",
+    )
+  })
+
+  it("the soft words alone are not: chat with, quick call, assessment, interview with, calendly, schedule a call", () => {
+    for (const t of [
+      "Let's chat with the team",
+      "A quick call tomorrow",
+      "Your health assessment results",
+      "An interview with the creator of Postgres",
+      "Pick a slot on calendly",
+      "Let's schedule a call on Sunday?",
+      "We'd love to have a quick call",
+    ]) {
+      expect(job("Hello", t), t).toBeNull()
+    }
+  })
+
+  it("the weak rejection words alone are not: unfortunately, sadly, regret, other candidates", () => {
+    for (const t of [
+      "Beta, unfortunately your uncle cannot come",
+      "Sadly the heating repair is delayed",
+      "We regret that the shop is closed",
+      "We went with other candidates for the party",
+      "Unfortunately the market is slow",
+    ]) {
+      expect(job("Hello", t), t).toBeNull()
+    }
+  })
+
+  it("nothing matched is null", () => {
+    expect(job("Your statement", "Your balance is 1200")).toBeNull()
   })
 })
