@@ -1,0 +1,188 @@
+import { prisma } from "@/lib/prisma"
+import { loadProfileSnapshot } from "@/lib/profile-snapshot"
+import { assertReady } from "@/lib/readiness"
+import type { AtsName } from "./detect"
+import { scoreJob } from "./fit"
+import { ghostSignals } from "./ghost"
+import { checkLive } from "./live"
+
+export type ScoreRunSummary = {
+  scored: number
+  shortlisted: number
+  closed: number
+  // Descriptions under 300 characters among the scored jobs: a source that
+  // returns only snippets would be penalised, and hidden, all at once.
+  shortDescriptions: number
+  errors: string[]
+}
+
+const DEFAULT_LIMIT = 40
+// The schema default of SearchProfile.minScore, for a job whose profile is gone.
+const DEFAULT_MIN_SCORE = 3
+const SHORT_DESCRIPTION = 300
+const MAX_ERROR_CHARS = 160
+
+export class ScoreBusyError extends Error {
+  constructor() {
+    super("A scoring run is already in progress")
+    this.name = "ScoreBusyError"
+  }
+}
+
+let running = false
+
+// Takes the new jobs, newest first. Each posting is scored once: only "new" jobs
+// are read and every write is guarded on the job still being "new", so a job
+// that was dismissed (or scored by another run) meanwhile is left alone, and
+// scored, shortlisted and dismissed jobs are never scored again.
+export async function scoreNewJobs(
+  opts: { limit?: number } = {},
+  deps: {
+    live?: typeof checkLive
+    score?: typeof scoreJob
+    now?: () => Date
+  } = {},
+): Promise<ScoreRunSummary> {
+  const limit = opts.limit ?? DEFAULT_LIMIT
+  if (!Number.isInteger(limit) || limit < 1) {
+    throw new Error("limit must be a positive whole number")
+  }
+  if (running) throw new ScoreBusyError()
+  running = true
+  try {
+    return await run(limit, deps)
+  } finally {
+    running = false
+  }
+}
+
+async function run(
+  limit: number,
+  deps: {
+    live?: typeof checkLive
+    score?: typeof scoreJob
+    now?: () => Date
+  },
+): Promise<ScoreRunSummary> {
+  const live = deps.live ?? checkLive
+  const score = deps.score ?? scoreJob
+  const now = deps.now ?? (() => new Date())
+
+  const summary: ScoreRunSummary = {
+    scored: 0,
+    shortlisted: 0,
+    closed: 0,
+    shortDescriptions: 0,
+    errors: [],
+  }
+
+  const jobs = await prisma.jobPosting.findMany({
+    where: { status: "new" },
+    orderBy: { fetchedAt: "desc" },
+    take: limit,
+    include: { searchProfile: { select: { minScore: true } } },
+  })
+  if (jobs.length === 0) return summary
+  const snapshot = await loadProfileSnapshot()
+
+  for (const job of jobs) {
+    try {
+      const checkedAt = now()
+      const liveStatus = await live({
+        url: job.url,
+        applyUrl: job.applyUrl,
+        ats: job.ats as AtsName,
+      })
+
+      if (liveStatus === "closed") {
+        const { count } = await prisma.jobPosting.updateMany({
+          where: { id: job.id, status: "new" },
+          data: {
+            status: "filtered_out",
+            filterReason: "closed",
+            liveStatus,
+            liveCheckedAt: checkedAt,
+          },
+        })
+        if (count === 1) summary.closed++
+        continue
+      }
+
+      const signals = ghostSignals(job, checkedAt)
+      const result = await score(
+        {
+          title: job.title,
+          company: job.company,
+          description: job.description,
+        },
+        snapshot,
+        signals,
+        checkedAt,
+      )
+
+      await prisma.jobScore.upsert({
+        where: { jobId: job.id },
+        create: {
+          jobId: job.id,
+          score: result.score,
+          requirements: result.requirements,
+          blockers: result.blockers,
+          signals,
+          summary: result.summary,
+          model: result.model,
+        },
+        update: {
+          score: result.score,
+          requirements: result.requirements,
+          blockers: result.blockers,
+          signals,
+          summary: result.summary,
+          model: result.model,
+        },
+      })
+
+      const minScore = job.searchProfile?.minScore ?? DEFAULT_MIN_SCORE
+      const shortlisted =
+        result.score >= minScore && result.blockers.length === 0
+      const { count } = await prisma.jobPosting.updateMany({
+        where: { id: job.id, status: "new" },
+        data: {
+          status: shortlisted ? "shortlisted" : "scored",
+          liveStatus,
+          liveCheckedAt: checkedAt,
+        },
+      })
+      if (count === 1) {
+        summary.scored++
+        if (shortlisted) summary.shortlisted++
+        if (job.description.trim().length < SHORT_DESCRIPTION) {
+          summary.shortDescriptions++
+        }
+      }
+    } catch (err) {
+      // The job stays "new" for the next run. Only the job id and the error's
+      // own (fixed-form) message: never the posting or the model's output.
+      const reason = (err instanceof Error ? err.message : "unknown error")
+        .replace(/\s+/g, " ")
+        .slice(0, MAX_ERROR_CHARS)
+      summary.errors.push(`Scoring failed for job ${job.id}: ${reason}`)
+    }
+  }
+  return summary
+}
+
+// The readiness gate, then a run: what the route and the script call.
+export async function runScoring(opts: { limit?: number } = {}) {
+  await assertReady()
+  return scoreNewJobs(opts)
+}
+
+export function formatSummary(s: ScoreRunSummary): string[] {
+  return [
+    `Scored: ${s.scored} (shortlisted: ${s.shortlisted})`,
+    `Closed: ${s.closed}`,
+    `Short descriptions (under ${SHORT_DESCRIPTION} characters): ${s.shortDescriptions}`,
+    `Errors: ${s.errors.length}`,
+    ...s.errors.map((e) => `  ${e}`),
+  ]
+}
