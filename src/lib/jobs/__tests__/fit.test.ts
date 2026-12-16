@@ -582,7 +582,7 @@ describe("computeScore", () => {
     ).toEqual({ score: 4, blockers: [] })
   })
 
-  it("adds a years blocker and lowers the score by 1", () => {
+  it("adds a years blocker and lowers the score by the scaled penalty", () => {
     const base = {
       matched: [m(true), m(true), m(true), m(false)],
       experienceYears: 2,
@@ -590,7 +590,8 @@ describe("computeScore", () => {
     }
     expect(computeScore({ ...base, requiredYears: null }).score).toBe(4)
     const out = computeScore({ ...base, requiredYears: 5 })
-    expect(out.score).toBe(3)
+    // gap 3: penalty 1 + 0.5 * 2 = 2, so 4 - 2
+    expect(out.score).toBe(2)
     expect(out.blockers).toEqual(["Requires 5+ years; you have 2.0"])
   })
 
@@ -775,8 +776,9 @@ describe("scoreJob", () => {
     young.experiences[0].startDate = "2025-01-01"
     const out = await scoreJob(posting, young, [], NOW, llm)
     expect(out.blockers[0]).toMatch(/^Requires 5\+ years; you have 1\.\d$/)
-    // one of two must-haves covered (3.0) minus the years blocker (1)
-    expect(out.score).toBe(2)
+    // one of two must-haves covered (3.0) minus the scaled penalty (gap 3.6 is
+    // 2.3), clamped at 1
+    expect(out.score).toBe(1)
   })
 
   it("ignores years mentioned only in the posting text", async () => {

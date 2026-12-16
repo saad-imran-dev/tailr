@@ -36,17 +36,17 @@ describe("fit score on twelve realistic postings", () => {
     for (const p of postings) scores[p.id] = (await score(p.id)).score
     expect(scores).toEqual({
       J1: 5,
-      J2: 1.7,
+      J2: 1,
       J3: 2.6,
       J4: 3.4,
       J5: 1.7,
       J6: 5,
-      J7: 1.1,
+      J7: 1,
       J8: 1.8,
       J9: 1.6,
       J10: 4.3,
-      J11: 3.4,
-      J12: 4,
+      J11: 2.9,
+      J12: 3.1,
     })
   })
 
@@ -98,30 +98,26 @@ describe("fit score on twelve realistic postings", () => {
     })
   })
 
-  // Targets from the deep review that the specified rules cannot meet honestly.
-  // Each is marked as expected to fail, so the suite says so out loud and turns
-  // red the day a rule change makes one of them pass.
-  describe("targets not met", () => {
-    // Python and SQL are real skills of the profile and cover "R or Python"
-    // (core, double weight) and "SQL": 3 of 5 weight is 3.4.
+  describe("rulings R26 to R28", () => {
+    // J4 is NOT met: its core item "R or Python" is covered by the Python skill
+    // (a real skill of the profile), so the core cap (R26) does not apply, and
+    // "R or Python" (core, double) plus "SQL" are 3 of 5 weight: 3.4.
     it.fails("J4 scores under 3.0", async () => {
       expect((await score("J4")).score).toBeLessThan(3)
     })
 
-    // Core is weighed double, not capped: the Java/Spring core is missed (blocker
-    // shown) but three plain must-haves the profile really meets give 3 of 5.
-    it.fails("J11 scores under 3.0", async () => {
+    // J11: the Java/Spring core is missed, so the score is capped at 2.9 (R26).
+    it("J11 scores under 3.0 (core cap)", async () => {
       expect((await score("J11")).score).toBeLessThan(3)
     })
 
-    // MongoDB is a real gap in a four-line posting: 5 of 6 weight is 4.3.
-    it.fails("J10 scores 4.5 or more", async () => {
-      expect((await score("J10")).score).toBeGreaterThanOrEqual(4.5)
+    // J10: relaxed from 4.5 to 4.0 (R28): MongoDB is a genuine miss.
+    it("J10 scores 4.0 or more", async () => {
+      expect((await score("J10")).score).toBeGreaterThanOrEqual(4)
     })
 
-    // All three skill-side must-haves are met; the only penalty is the single
-    // flat -1 of the years blocker (5 asked, 2.27 held), which leaves 4.0.
-    it.fails("J12 scores between 2.5 and 3.5", async () => {
+    // J12: the years penalty scales with the gap (R27).
+    it("J12 scores between 2.5 and 3.5", async () => {
       const { score: s } = await score("J12")
       expect(s).toBeGreaterThanOrEqual(2.5)
       expect(s).toBeLessThanOrEqual(3.5)

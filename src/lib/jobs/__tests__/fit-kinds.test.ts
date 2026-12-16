@@ -247,9 +247,10 @@ describe("computeScore leaves years and soft requirements out of the coverage ba
     ).toBe(3)
   })
 
-  it("charges the years once: a years line plus the blocker costs 1, not 2", () => {
+  it("charges the years once: a years line plus the blocker costs the penalty only", () => {
     const out = score([m({}), m({ kind: "years", covered: false })], 6)
-    expect(out.score).toBe(4)
+    // gap 4: penalty 1 + 0.5 * 3 = 2.5 once, and the years line is not a miss
+    expect(out.score).toBe(2.5)
     expect(out.blockers).toEqual(["Requires 6+ years; you have 2.0"])
   })
 })
@@ -357,7 +358,7 @@ describe("scoreJob with kinds", () => {
     const out = await scoreJob(posting, profile, [], NOW, llm)
     expect(out.requirements[1].covered).toBe(false)
     expect(out.blockers).toEqual(["Requires 6+ years; you have 1.9"])
-    expect(out.score).toBe(4) // 5.0 for the one skill, minus the blocker
+    expect(out.score).toBe(2.5) // 5.0 for the one skill, minus the penalty (gap 4.06: 2.53)
   })
 
   it("treats a requirement without a kind as a skill", async () => {

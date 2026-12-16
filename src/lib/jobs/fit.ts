@@ -523,6 +523,10 @@ export function requiredYears(text: string): number | null {
   return largest
 }
 
+// 1 at the edge of the one-year grace, then half a point per further year of
+// gap, at most 3.
+const yearsPenalty = (gap: number) => Math.min(3, 1 + 0.5 * (gap - 1))
+
 export function computeScore(input: {
   matched: MatchedRequirement[]
   requiredYears: number | null
@@ -579,8 +583,16 @@ export function computeScore(input: {
     1 +
     4 * coverage -
     (input.signals.length >= 2 ? 0.5 : 0) -
-    (yearsBlocker ? 1 : 0)
-  const score = Math.round(Math.min(5, Math.max(1, raw)) * 10) / 10
+    (yearsBlocker && required !== null
+      ? yearsPenalty(required - experience)
+      : 0)
+  const clamped = Math.min(5, Math.max(1, raw))
+  // The main language or framework is a gate: without it the job is never
+  // above "weak", whatever else is covered.
+  const score =
+    Math.round(
+      (missingCore.length > 0 ? Math.min(clamped, 2.9) : clamped) * 10,
+    ) / 10
   return { score, blockers }
 }
 

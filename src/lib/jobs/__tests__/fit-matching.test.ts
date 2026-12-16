@@ -175,8 +175,11 @@ describe("computeScore: core stack", () => {
   it("weighs a core requirement double", () => {
     // core covered (2) + one covered (1) of 4 weight: 1 + 4 * 3/4
     expect(run([m({ core: true }), m({}), m({ covered: false })]).score).toBe(4)
-    // core missed (0 of 2) + two covered (2) of 4 weight: 1 + 4 * 2/4
-    expect(run([m({ core: true, covered: false }), m({}), m({})]).score).toBe(3)
+    // core missed (0 of 2) + two covered (2) of 4 weight: 1 + 4 * 2/4 = 3, then
+    // capped at 2.9 because the core is missing
+    expect(run([m({ core: true, covered: false }), m({}), m({})]).score).toBe(
+      2.9,
+    )
   })
 
   it("adds a blocker naming each uncovered core requirement", () => {
@@ -224,5 +227,89 @@ describe("computeScore: ghost signals", () => {
   it("charges two or more ghost signals 0.5, once", () => {
     expect(run([m({})], ["a", "b"]).score).toBe(4.5)
     expect(run([m({})], ["a", "b", "c", "d"]).score).toBe(4.5)
+  })
+})
+
+describe("computeScore: core cap (R26)", () => {
+  it("caps at 2.9 when a core item is uncovered, even if everything else is covered", () => {
+    const out = run([
+      m({ text: "Java", core: true, covered: false }),
+      m({}),
+      m({}),
+      m({}),
+      m({}),
+      m({}),
+      m({}),
+      m({}),
+    ])
+    // uncapped: 1 + 4 * 7/9 = 4.1
+    expect(out.score).toBe(2.9)
+    expect(out.blockers).toEqual(["Missing core stack: Java"])
+  })
+
+  it("does not lift a score that is already lower", () => {
+    const out = run([
+      m({ core: true, covered: false }),
+      m({ covered: false }),
+      m({ covered: false }),
+    ])
+    expect(out.score).toBe(1)
+  })
+
+  it("does not apply when no core item is flagged", () => {
+    expect(run([m({ covered: false }), m({}), m({}), m({}), m({})]).score).toBe(
+      4.2,
+    )
+  })
+
+  it("does not apply when every core item is covered", () => {
+    expect(run([m({ core: true }), m({}), m({ covered: false })]).score).toBe(4)
+  })
+
+  it("does not apply for a core flag that is not in the basis", () => {
+    expect(
+      run([m({}), m({ must: false, core: true, covered: false })]).score,
+    ).toBe(5)
+  })
+})
+
+describe("computeScore: years penalty scales with the gap (R27)", () => {
+  const years = (requiredYears: number, experienceYears = 2) =>
+    computeScore({
+      matched: [m({})],
+      requiredYears,
+      experienceYears,
+      signals: [],
+    })
+
+  it.each([
+    [1.0, 4], // exactly 1: unchanged
+    [1.5, 3.8], // 1 + 0.5 * 0.5 = 1.25
+    [2.73, 3.1], // 1 + 0.5 * 1.73 = 1.865
+    [7.0, 2], // capped at 3
+  ])("a gap of %s leaves %s", (gap, score) => {
+    // experience 2, so required = 2 + gap; a hair over 1 is still "1"
+    expect(years(2 + gap + (gap === 1 ? 1e-9 : 0)).score).toBe(score)
+  })
+
+  it("is exactly 1 at the edge of the grace, then grows by 0.5 per year", () => {
+    expect(years(3.01).score).toBe(4)
+    expect(years(4).score).toBe(3.5)
+    expect(years(5).score).toBe(3)
+  })
+
+  it("is capped at 3", () => {
+    expect(years(9).score).toBe(2)
+    expect(years(50).score).toBe(2)
+  })
+
+  it("gives no blocker and no penalty within the grace (gap 0.9, 1.0)", () => {
+    for (const req of [2.9, 3]) {
+      expect(years(req)).toEqual({ score: 5, blockers: [] })
+    }
+  })
+
+  it("keeps the blocker text", () => {
+    expect(years(5).blockers).toEqual(["Requires 5+ years; you have 2.0"])
   })
 })
