@@ -157,3 +157,182 @@ describe("checkLive", () => {
     expect(await checkLive(job(), f)).toBe("open")
   })
 })
+
+// A routed fake: each URL maps to a response, anything else is a 500 so a
+// stray request is visible as a failure rather than silently "open".
+function routedFetch(routes: Record<string, () => Response>) {
+  const calls: { url: string; init?: RequestInit }[] = []
+  const f = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    calls.push({ url, init })
+    return routes[url]?.() ?? new Response("unrouted", { status: 500 })
+  })
+  return { f: f as unknown as typeof fetch, calls }
+}
+
+const redirect =
+  (to: string, status = 302) =>
+  () =>
+    new Response(null, { status, headers: { location: to } })
+
+describe("checkLive redirects", () => {
+  const START = "https://boards.greenhouse.io/acme/jobs/1"
+
+  it("requests with redirect: manual", async () => {
+    const { f, calls } = routedFetch({ [START]: () => new Response("ok") })
+    await checkLive(job(), f)
+    expect(calls[0].init?.redirect).toBe("manual")
+  })
+
+  it.each([
+    "http://127.0.0.1/admin",
+    "http://localhost/admin",
+    "http://localhost./admin",
+    "http://127.0.0.1./admin",
+    "http://10.0.0.5/x",
+    "http://169.254.169.254/latest/meta-data",
+    "http://[::1]/x",
+    "http://[::ffff:127.0.0.1]/x",
+    "http://printer.local./x",
+    "http://db.internal/x",
+    "file:///etc/passwd",
+    "http://user:pass@example.com/x",
+  ])("never fetches a redirect target of %s", async (target) => {
+    const { f, calls } = routedFetch({ [START]: redirect(target) })
+    expect(await checkLive(job(), f)).toBe("unknown")
+    expect(calls.map((c) => c.url)).toEqual([START])
+  })
+
+  it("blocks a redirect to an internal host in the middle of a chain", async () => {
+    const { f, calls } = routedFetch({
+      [START]: redirect("https://jobs.example.com/a"),
+      "https://jobs.example.com/a": redirect("http://127.0.0.1/secret"),
+    })
+    expect(await checkLive(job(), f)).toBe("unknown")
+    expect(calls.map((c) => c.url)).toEqual([
+      START,
+      "https://jobs.example.com/a",
+    ])
+  })
+
+  it.each([
+    "http://localhost./",
+    "http://localhost.:8080/x",
+    "http://127.0.0.1./x",
+    "http://printer.local./x",
+  ])("blocks the first URL %s", async (url) => {
+    const { f, calls } = routedFetch({})
+    expect(await checkLive(job({ url }), f)).toBe("unknown")
+    expect(calls).toHaveLength(0)
+  })
+
+  it("gives unknown after more than 5 hops", async () => {
+    const routes: Record<string, () => Response> = {}
+    for (let i = 0; i < 10; i++) {
+      routes[`https://jobs.example.com/${i}`] = redirect(
+        `https://jobs.example.com/${i + 1}`,
+      )
+    }
+    const { f, calls } = routedFetch(routes)
+    expect(await checkLive(job({ url: "https://jobs.example.com/0" }), f)).toBe(
+      "unknown",
+    )
+    // the first request plus 5 followed redirects, and no more
+    expect(calls).toHaveLength(6)
+  })
+
+  it("gives unknown for a redirect loop", async () => {
+    const { f } = routedFetch({ [START]: redirect(START) })
+    expect(await checkLive(job(), f)).toBe("unknown")
+  })
+
+  it("follows exactly 5 hops to a final page", async () => {
+    const routes: Record<string, () => Response> = {}
+    for (let i = 0; i < 5; i++) {
+      routes[`https://jobs.example.com/${i}`] = redirect(
+        `https://jobs.example.com/${i + 1}`,
+      )
+    }
+    routes["https://jobs.example.com/5"] = () =>
+      new Response("", { status: 404 })
+    const { f, calls } = routedFetch(routes)
+    expect(await checkLive(job({ url: "https://jobs.example.com/0" }), f)).toBe(
+      "closed",
+    )
+    expect(calls).toHaveLength(6)
+  })
+
+  it("gives closed when a public chain ends in a 404", async () => {
+    const { f, calls } = routedFetch({
+      [START]: redirect("https://careers.acme.com/jobs/1", 301),
+      "https://careers.acme.com/jobs/1": redirect(
+        "https://careers.acme.com/jobs/gone",
+        307,
+      ),
+      "https://careers.acme.com/jobs/gone": () =>
+        new Response("", { status: 404 }),
+    })
+    expect(await checkLive(job(), f)).toBe("closed")
+    expect(calls).toHaveLength(3)
+  })
+
+  it("gives open when a public chain ends in a normal page", async () => {
+    const { f } = routedFetch({
+      [START]: redirect("https://careers.acme.com/jobs/1", 308),
+      "https://careers.acme.com/jobs/1": () =>
+        new Response("<h1>Engineer</h1>"),
+    })
+    expect(await checkLive(job(), f)).toBe("open")
+  })
+
+  it("resolves a relative Location against the current URL", async () => {
+    const { f, calls } = routedFetch({
+      [START]: redirect("/acme/jobs/1?gh_jid=1"),
+      "https://boards.greenhouse.io/acme/jobs/1?gh_jid=1":
+        redirect("../open/2"),
+      "https://boards.greenhouse.io/acme/open/2": () => new Response("fine"),
+    })
+    expect(await checkLive(job(), f)).toBe("open")
+    expect(calls.map((c) => c.url)).toEqual([
+      START,
+      "https://boards.greenhouse.io/acme/jobs/1?gh_jid=1",
+      "https://boards.greenhouse.io/acme/open/2",
+    ])
+  })
+
+  it("resolves a protocol-relative Location and still checks the host", async () => {
+    const ok = routedFetch({
+      [START]: redirect("//careers.acme.com/jobs/1"),
+      "https://careers.acme.com/jobs/1": () => new Response("fine"),
+    })
+    expect(await checkLive(job(), ok.f)).toBe("open")
+    const bad = routedFetch({ [START]: redirect("//127.0.0.1/x") })
+    expect(await checkLive(job(), bad.f)).toBe("unknown")
+    expect(bad.calls).toHaveLength(1)
+  })
+
+  it("gives unknown for a redirect without a Location", async () => {
+    const { f } = routedFetch({
+      [START]: () => new Response(null, { status: 302 }),
+    })
+    expect(await checkLive(job(), f)).toBe("unknown")
+  })
+
+  it("does not treat a redirect page's body or a 304 as closed", async () => {
+    const { f } = routedFetch({
+      [START]: () => new Response("page not found", { status: 304 }),
+    })
+    expect(await checkLive(job(), f)).toBe("unknown")
+  })
+
+  it("gives unknown when a later hop fails with a 403, 429 or 500", async () => {
+    for (const status of [403, 429, 500]) {
+      const { f } = routedFetch({
+        [START]: redirect("https://careers.acme.com/jobs/1"),
+        "https://careers.acme.com/jobs/1": () =>
+          new Response("page not found", { status }),
+      })
+      expect(await checkLive(job(), f)).toBe("unknown")
+    }
+  })
+})

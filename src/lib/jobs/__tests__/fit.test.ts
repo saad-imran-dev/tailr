@@ -218,6 +218,143 @@ describe("matchRequirement", () => {
     ).toBe(false)
   })
 
+  describe("skill names that are short or ordinary words", () => {
+    const withSkills = (...names: string[]): ProfileSnapshot => ({
+      ...empty,
+      skills: names.map((name, i) => ({
+        id: `s${i}`,
+        name,
+        category: "L",
+        proficiency: 3,
+        yearsExperience: 1,
+        notes: null,
+      })),
+    })
+
+    it("does not cover the skill Go from the English word 'go'", () => {
+      const s = withSkills("Go")
+      expect(
+        matchRequirement({ text: "we go above and beyond", must: true }, s)
+          .covered,
+      ).toBe(false)
+      expect(
+        matchRequirement({ text: "ready to go the extra mile", must: true }, s)
+          .covered,
+      ).toBe(false)
+      expect(
+        matchRequirement({ text: "Go-to-market strategy", must: true }, s)
+          .covered,
+      ).toBe(false)
+    })
+
+    it("covers the skill Go when written as a name", () => {
+      const out = matchRequirement(
+        { text: "Go and Kubernetes", must: true },
+        withSkills("Go"),
+      )
+      expect(out).toMatchObject({
+        covered: true,
+        bulletId: null,
+        evidence: "Skill: Go",
+      })
+      expect(
+        matchRequirement(
+          { text: "Services in Go.", must: true },
+          withSkills("Go"),
+        ).covered,
+      ).toBe(true)
+      expect(
+        matchRequirement(
+          { text: "Python, Go, Rust", must: true },
+          withSkills("Go"),
+        ).covered,
+      ).toBe(true)
+    })
+
+    it("matches R only as the capital letter on its own", () => {
+      const s = withSkills("R")
+      expect(
+        matchRequirement({ text: "R&D budget ownership", must: true }, s)
+          .covered,
+      ).toBe(false)
+      expect(
+        matchRequirement({ text: "Statistics in R or Python", must: true }, s)
+          .covered,
+      ).toBe(true)
+      expect(
+        matchRequirement({ text: "rust and ruby", must: true }, s).covered,
+      ).toBe(false)
+    })
+
+    it("matches Spring and Swift only in their capitalised form", () => {
+      expect(
+        matchRequirement(
+          { text: "spring break hiring", must: true },
+          withSkills("Spring"),
+        ).covered,
+      ).toBe(false)
+      expect(
+        matchRequirement(
+          { text: "Spring Boot services", must: true },
+          withSkills("Spring"),
+        ).covered,
+      ).toBe(true)
+      expect(
+        matchRequirement(
+          { text: "swift response times", must: true },
+          withSkills("Swift"),
+        ).covered,
+      ).toBe(false)
+      expect(
+        matchRequirement(
+          { text: "iOS apps in Swift", must: true },
+          withSkills("Swift"),
+        ).covered,
+      ).toBe(true)
+    })
+
+    it("matches a 3-character name only with the exact case", () => {
+      const s = withSkills("SQL")
+      expect(
+        matchRequirement({ text: "Strong SQL skills", must: true }, s).covered,
+      ).toBe(true)
+      expect(
+        matchRequirement({ text: "sql databases", must: true }, s).covered,
+      ).toBe(false)
+    })
+
+    it("still matches longer names case-insensitively", () => {
+      expect(
+        matchRequirement(
+          { text: "postgresql and typescript", must: true },
+          snapshot(),
+        ).covered,
+      ).toBe(true)
+    })
+
+    it("does not let a bullet cover Go through the lowercase word", () => {
+      const s = withSkills("Go")
+      s.experiences = [
+        {
+          id: "e",
+          company: "A",
+          role: "B",
+          location: null,
+          startDate: "2020-01-01",
+          endDate: null,
+          bullets: [{ id: "g", text: "Let teams go faster", skills: [] }],
+        },
+      ]
+      expect(
+        matchRequirement({ text: "Experience with Go", must: true }, s),
+      ).toMatchObject({
+        covered: true,
+        bulletId: null,
+        evidence: "Skill: Go",
+      })
+    })
+  })
+
   it("ignores stop words and short tokens", () => {
     const s = snapshot()
     s.skills = []
@@ -322,6 +459,12 @@ describe("requiredYears", () => {
     ["2+ years and 6+ years of leadership", 6],
     ["10 yrs experience", 10],
     ["5 years experience in Go", 5],
+    ["3-5 years", 5],
+    ["3 to 5 years", 5],
+    ["3\u20135 yrs", 5],
+    ["Minimum 2 - 4 years in sales", 4],
+    ["3-5+ years", 5],
+    ["10 to 12 years of experience", 12],
   ])("reads %j as %i", (text, n) => {
     expect(requiredYears(text)).toBe(n)
   })
@@ -538,16 +681,40 @@ describe("scoreJob", () => {
     expect(out.blockers).toEqual([])
   })
 
-  it("adds the years blocker from the description", async () => {
+  it("adds the years blocker from a requirement text", async () => {
     const llm = fakeLlm({
-      requirements: [{ text: "PostgreSQL", must: true }],
+      requirements: [
+        { text: "PostgreSQL", must: true },
+        { text: "5+ years of backend experience", must: true },
+      ],
       summary: "s",
     })
     const young = snapshot()
     young.experiences[0].startDate = "2025-01-01"
     const out = await scoreJob(posting, young, [], NOW, llm)
     expect(out.blockers[0]).toMatch(/^Requires 5\+ years; you have 1\.\d$/)
-    expect(out.score).toBe(4)
+    // one of two must-haves covered (3.0) minus the years blocker (1)
+    expect(out.score).toBe(2)
+  })
+
+  it("ignores years mentioned only in the posting text", async () => {
+    const llm = fakeLlm({
+      requirements: [{ text: "PostgreSQL", must: true }],
+      summary: "s",
+    })
+    const out = await scoreJob(
+      {
+        ...posting,
+        description:
+          "We have 15 years of experience serving customers. 10+ years of growth.",
+      },
+      snapshot(),
+      [],
+      NOW,
+      llm,
+    )
+    expect(out.blockers).toEqual([])
+    expect(out.score).toBe(5)
   })
 
   it("applies the signals penalty", async () => {
@@ -593,7 +760,10 @@ describe("scoreJob", () => {
     const s = snapshot()
     s.experiences[0].startDate = "n/a"
     const llm = fakeLlm({
-      requirements: [{ text: "PostgreSQL", must: true }],
+      requirements: [
+        { text: "PostgreSQL", must: true },
+        { text: "5+ years of experience", must: false },
+      ],
       summary: "s",
     })
     const out = await scoreJob(posting, s, [], NOW, llm)
@@ -613,25 +783,45 @@ describe("scoreJob", () => {
     expect(llm.mock.calls[0][0].user.length).toBeLessThan(13_000)
   })
 
-  it("passes the request schema: at most 15 requirements, must is boolean", async () => {
+  it("cuts more than 15 requirements to the first 15 instead of rejecting", async () => {
+    const many = Array.from({ length: 20 }, (_, i) => ({
+      text: `Requirement number ${i}`,
+      must: false,
+    }))
+    // Behave like completeJson: validate the raw answer with the request's schema.
+    const llm = vi.fn(
+      async (req: { schema: { parse: (v: unknown) => unknown } }) =>
+        req.schema.parse({ requirements: many, summary: "s" }),
+    ) as unknown as Llm
+    const out = await scoreJob(posting, snapshot(), [], NOW, llm)
+    expect(out.requirements).toHaveLength(15)
+    expect(out.requirements.map((r) => r.text)).toEqual(
+      many.slice(0, 15).map((r) => r.text),
+    )
+  })
+
+  it("keeps the request schema strict about shape", async () => {
     const llm = fakeLlm({ requirements: [], summary: "s" })
     await scoreJob(posting, snapshot(), [], NOW, llm)
     const { schema } = llm.mock.calls[0][0]
-    const req = { text: "x", must: true }
-    expect(
-      schema.safeParse({ requirements: Array(15).fill(req), summary: "s" })
-        .success,
-    ).toBe(true)
-    expect(
-      schema.safeParse({ requirements: Array(16).fill(req), summary: "s" })
-        .success,
-    ).toBe(false)
     expect(
       schema.safeParse({
         requirements: [{ text: "x", must: "yes" }],
         summary: "s",
       }).success,
     ).toBe(false)
+    expect(
+      schema.safeParse({
+        requirements: [{ text: "", must: true }],
+        summary: "s",
+      }).success,
+    ).toBe(false)
+    expect(schema.safeParse({ requirements: [], summary: 3 }).success).toBe(
+      false,
+    )
+    expect(schema.safeParse({ requirements: [], summary: "s" }).success).toBe(
+      true,
+    )
   })
 
   it("lets a model failure reject, for the caller to handle", async () => {

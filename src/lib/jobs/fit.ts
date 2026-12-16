@@ -24,6 +24,7 @@ const STOP_WORDS = new Set(
 
 const MODEL = "claude-haiku-5-5"
 const MAX_DESCRIPTION_CHARS = 12_000
+const MAX_REQUIREMENTS = 15
 const YEAR_MS = 365.25 * 86_400_000
 
 function tokens(text: string): Set<string> {
@@ -39,29 +40,55 @@ function tokens(text: string): Set<string> {
   return out
 }
 
-// Whole-name match: "Java" is not in "JavaScript", "C" is not in "C++".
-function mentionPattern(name: string): RegExp | null {
-  const clean = name.trim().toLowerCase()
+// Skill names that are also everyday words ("Go", "Spring", "Swift"). Like names of
+// 3 characters or fewer, they only match with the exact case, as whole tokens.
+const COMMON_WORD_SKILLS = new Set([
+  "go",
+  "spring",
+  "swift",
+  "express",
+  "rust",
+  "ruby",
+  "react",
+  "flask",
+  "ember",
+  "rails",
+  "dart",
+  "julia",
+  "nest",
+])
+
+const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+// Whole-name match: "Java" is not in "JavaScript", "C" is not in "C++". A strict
+// name also refuses a neighbouring "-", "&" or "/" ("go-to-market", "R&D").
+function skillMatcher(name: string): ((text: string) => boolean) | null {
+  const clean = name.trim()
   if (!clean) return null
-  const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}+#])`, "u")
+  const strict =
+    clean.length <= 3 || COMMON_WORD_SKILLS.has(clean.toLowerCase())
+  const escaped = escapeRegex(clean)
+  const pattern = strict
+    ? new RegExp(
+        `(?<![\\p{L}\\p{N}\\-&/])${escaped}(?![\\p{L}\\p{N}+#\\-&])`,
+        "u",
+      )
+    : new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}+#])`, "iu")
+  return (text) => pattern.test(text)
 }
 
 export function matchRequirement(
   req: Requirement,
   snapshot: ProfileSnapshot,
 ): MatchedRequirement {
-  const reqText = req.text.toLowerCase()
   const reqTokens = tokens(req.text)
   // One keyword (e.g. "Kubernetes") can only ever share one token.
   const needed = Math.min(2, reqTokens.size)
 
-  const named = snapshot.skills
-    .map((skill) => ({ skill, pattern: mentionPattern(skill.name) }))
-    .filter(
-      (s): s is { skill: (typeof snapshot.skills)[number]; pattern: RegExp } =>
-        Boolean(s.pattern?.test(reqText)),
-    )
+  const named = snapshot.skills.flatMap((skill) => {
+    const mentions = skillMatcher(skill.name)
+    return mentions?.(req.text) ? [{ skill, mentions }] : []
+  })
 
   const bullets = [
     ...snapshot.experiences.flatMap((e) => e.bullets),
@@ -73,12 +100,11 @@ export function matchRequirement(
     const bulletTokens = tokens(`${bullet.text} ${bullet.skills.join(" ")}`)
     let overlap = 0
     for (const t of reqTokens) if (bulletTokens.has(t)) overlap++
-    const bulletText = bullet.text.toLowerCase()
     const bulletSkills = bullet.skills.map((s) => s.trim().toLowerCase())
     const skillHits = named.filter(
-      ({ skill, pattern }) =>
+      ({ skill, mentions }) =>
         bulletSkills.includes(skill.name.trim().toLowerCase()) ||
-        pattern.test(bulletText),
+        mentions(bullet.text),
     ).length
     const covers = (needed > 0 && overlap >= needed) || skillHits > 0
     if (covers && (!best || overlap + skillHits > best.rank)) {
@@ -140,6 +166,8 @@ const YEARS_PATTERNS = [
   /(\d{1,2})\s*\+\s*(?:years?|yrs?)\b/gi,
   /(\d{1,2})(?:\s*(?:-|–|to)\s*(\d{1,2}))?\s*\+?\s*(?:years?|yrs?)\s+(?:of|in|with|experience)\b/gi,
   /(?:at least|minimum(?: of)?)\s*(\d{1,2})\s*(?:years?|yrs?)\b/gi,
+  // A bare range: "3-5 years", "3 to 5 years" (the larger number wins).
+  /(\d{1,2})\s*(?:-|\u2013|to)\s*(\d{1,2})\s*\+?\s*(?:years?|yrs?)\b/gi,
 ]
 
 export function requiredYears(text: string): number | null {
@@ -196,9 +224,10 @@ export function computeScore(input: {
 }
 
 const requirementsSchema = z.object({
+  // More than 15 are cut to the first 15 rather than rejecting the whole answer.
   requirements: z
     .array(z.object({ text: z.string().min(1), must: z.boolean() }))
-    .max(15),
+    .transform((list) => list.slice(0, MAX_REQUIREMENTS)),
   summary: z.string(),
 })
 
@@ -237,7 +266,9 @@ export async function scoreJob(
   )
   const { score, blockers } = computeScore({
     matched: requirements,
-    requiredYears: requiredYears(job.description),
+    // Only the extracted requirements: a posting's blurb ("15 years of serving
+    // customers") is not a years requirement.
+    requiredYears: requiredYears(requirements.map((r) => r.text).join("\n")),
     experienceYears: totalExperienceYears(snapshot.experiences, now),
     signals,
   })
