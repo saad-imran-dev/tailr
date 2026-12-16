@@ -78,6 +78,7 @@ Before the first real run, read "Caveats", "Calibrating the first real run", "Fi
 | `SHORTCUT_API_TOKEN` | Shortcut collector (`gen:candidates`) |
 | `GITHUB_TOKEN`, `GITHUB_TOKEN_PERSONAL` | GitHub collector; each account in `ingest.config.json` names its token variable in `tokenEnv` |
 | `JOBSPY_URL` | the job-board sidecar (default `http://127.0.0.1:8099`) |
+| `TAILR_ALLOWED_HOSTS` | extra host names Tailr answers to, comma separated (see "Notes / constraints"); empty by default |
 | `JOBSPY_SITES` | which boards the sidecar is asked for, comma-separated from `indeed,linkedin,glassdoor`; **default `indeed`** (commented out in `.env.example`; uncomment it only when you opt in) |
 
 ## Client names (`ingest.config.json`)
@@ -103,6 +104,7 @@ Before work data is sent to a model, `sanitizeText` replaces secrets and your cl
 - **The sanitizer is fail-closed.** A missing or invalid `ingest.config.json`, or a missing model key, aborts the run before anything is collected or sent. It is a replacement step, not a guarantee: write every client name and spelling you can think of.
 - **What leaves your machine.** Sanitised Shortcut and GitHub text goes to Anthropic for drafting. `/generate` sends your whole structured profile and the job description to Google Gemini (that is the original app and is unchanged). The database, the LinkedIn ZIP and `saved/` stay local.
 - **Single local user.** There is no authentication. Do not expose the app or the database to a network.
+- **What the localhost protection covers.** Tailr refuses requests from web pages in your browser (a form or script on another site, a name made to point at 127.0.0.1) and from other devices. It does not protect against software running as you on the same machine: such a program can read the database, `saved/` and `.env` directly.
 
 ## End-to-end check
 
@@ -315,5 +317,6 @@ What it will and will not do:
 ## Notes / constraints
 
 - Single local user, no auth. **Tailr listens on `127.0.0.1` only**: `npm run dev` and `npm run start` pass `-H 127.0.0.1` to Next (whose default is every network interface). Without that, anyone on the same Wi-Fi (a café, a university) could open your profile, packets and CVs and read your mailbox through the sync route. Do not change it. If you ever run Tailr on another host or in a container that publishes the port, you must first add authentication in front of every page and API route (and TLS if it crosses a network): Host, Origin and proxy headers cannot prove where a caller is. The database and the sidecar are bound to `127.0.0.1` too.
+- **Web pages cannot talk to Tailr.** A page you visit can send requests to `localhost`: a form or a script could change your profile or mark a packet applied, and a page on a name that is made to point at `127.0.0.1` (DNS rebinding) could read your profile, packets and mail snippets. A middleware (`src/middleware.ts`, rules in `src/lib/request-guard.ts`) therefore refuses, for every page and route: a `Host` that is not `localhost`, `127.0.0.1` or `[::1]` (with or without a port); and, for POST, PUT, PATCH and DELETE, a request whose `Origin` is not the page's own host, whose `Origin` is `null`, or whose `Sec-Fetch-Site` is `cross-site` or `same-site` (a page on another local port is refused too). A request with neither header (curl, `npm run mail:sync`, the end-to-end check) is allowed: a web page cannot send one without them. The answer is a plain 403. To open Tailr under another name (a reverse proxy or a `/etc/hosts` entry), list it in `TAILR_ALLOWED_HOSTS` (comma separated host names, no ports) and restart. The `x-tailr-action` header on the sync and inbox actions stays as a second layer.
 - API keys are read on the server only; the client never sees them.
 - Packet PDFs are rendered by headless Chromium (Puppeteer) on this machine; the older `/generate` export uses the browser print dialog. If Chromium is missing, the packet is still made with the warning "The CV PDF could not be rendered" and a "Render the PDF again" button on the packet (run `npx puppeteer browsers install chrome`, then press it).

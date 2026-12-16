@@ -22,6 +22,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs"
+import { request as httpRequest } from "node:http"
 import { createServer } from "node:net"
 import { networkInterfaces, tmpdir } from "node:os"
 import { join } from "node:path"
@@ -2547,6 +2548,7 @@ async function partServer() {
   await step(
     "the real server (next start -H 127.0.0.1): the sync route refuses a request without its header or from another origin, answers a coded error when no mailbox is set, and is not reachable from another interface",
     async () => {
+      const { prisma } = await import("../src/lib/prisma")
       const buildId = join(REPO, ".next", "BUILD_ID")
       if (!existsSync(buildId)) {
         throw new Error("no build: run npm run build first")
@@ -2557,14 +2559,16 @@ async function partServer() {
           "the build is older than src: run npm run build first (an old build would test old code)",
         )
       }
-      const port = await new Promise<number>((resolve, reject) => {
-        const probe = createServer()
-        probe.once("error", reject)
-        probe.listen(0, "127.0.0.1", () => {
-          const addr = probe.address()
-          probe.close(() => resolve((addr as { port: number }).port))
+      const freePort = () =>
+        new Promise<number>((resolve, reject) => {
+          const probe = createServer()
+          probe.once("error", reject)
+          probe.listen(0, "127.0.0.1", () => {
+            const addr = probe.address()
+            probe.close(() => resolve((addr as { port: number }).port))
+          })
         })
-      })
+      const port = await freePort()
       const log: string[] = []
       const child = spawn(
         join(REPO, "node_modules/.bin/next"),
@@ -2611,9 +2615,10 @@ async function partServer() {
           origin: "https://evil.example",
         })
         check(foreign.status === 403, `foreign origin: ${foreign.status}`)
+        // The global middleware answers before the route does.
         check(
-          (await foreign.json()).error === "local_only",
-          "foreign origin: not local_only",
+          (await foreign.json()).error === "forbidden_origin",
+          "foreign origin: not refused by the middleware",
         )
         // A same-origin browser request (what the page sends): through Next's
         // own x-forwarded-* headers, it must reach the sync, which says the
@@ -2632,6 +2637,114 @@ async function partServer() {
           !JSON.stringify(body).includes("hunter") && !("folders" in body),
           "the answer holds more than a code",
         )
+        // The global middleware (src/middleware.ts), on the real server. Node's
+        // fetch cannot set Host, so these use node:http.
+        const raw = (
+          path: string,
+          method: string,
+          headers: Record<string, string>,
+          body?: string,
+        ) =>
+          new Promise<{ status: number; text: string }>((resolve, reject) => {
+            const req = httpRequest(
+              { host: "127.0.0.1", port, path, method, headers },
+              (res) => {
+                let text = ""
+                res.on("data", (c) => {
+                  text += c
+                })
+                res.on("end", () =>
+                  resolve({ status: res.statusCode ?? 0, text }),
+                )
+              },
+            )
+            req.on("error", reject)
+            req.end(body)
+          })
+        const own = `127.0.0.1:${port}`
+        const evil = { origin: "https://evil.example" }
+        // A foreign Host (DNS rebinding) reads nothing, on a page or an API route.
+        const rebind = await raw("/api/applications", "GET", {
+          host: "evil.example",
+        })
+        check(
+          rebind.status === 403 && !rebind.text.includes("["),
+          `foreign Host GET: ${rebind.status} ${rebind.text.slice(0, 80)}`,
+        )
+        const rebindPage = await raw("/inbox", "GET", {
+          host: `evil.example:${port}`,
+        })
+        check(
+          rebindPage.status === 403,
+          `foreign Host page: ${rebindPage.status}`,
+        )
+        // The same GET with the real Host works.
+        const goodGet = await raw("/api/applications", "GET", { host: own })
+        check(
+          goodGet.status === 200,
+          `GET with the real Host: ${goodGet.status}`,
+        )
+        // Cross-site writes: refused, before any route runs (and nothing is created).
+        const before = await prisma.skill.count()
+        const writes: [string, string, string][] = [
+          ["POST", "/api/skills", JSON.stringify({ name: "COBOL (10 years)" })],
+          [
+            "PUT",
+            "/api/applications/none",
+            JSON.stringify({ status: "offer" }),
+          ],
+          ["POST", "/api/search-profiles/starters", "{}"],
+          ["POST", "/api/jobs/discover", "{}"],
+          ["POST", "/api/jobs/score", "{}"],
+          ["POST", "/api/applications/bulk-status", "{}"],
+        ]
+        for (const [method, path, body] of writes) {
+          const refused = await raw(
+            path,
+            method,
+            { host: own, "content-type": "text/plain", ...evil },
+            body,
+          )
+          check(
+            refused.status === 403 && refused.text.includes("forbidden_origin"),
+            `${method} ${path} from a foreign Origin: ${refused.status}`,
+          )
+          const crossSite = await raw(
+            path,
+            method,
+            { host: own, "sec-fetch-site": "cross-site" },
+            body,
+          )
+          check(
+            crossSite.status === 403,
+            `${method} ${path} cross-site: ${crossSite.status}`,
+          )
+        }
+        check(
+          (await prisma.skill.count()) === before,
+          "a refused write created a skill",
+        )
+        // The same requests with no Origin (curl, the scripts) get through to the
+        // route: a validation answer or 404, never the middleware's 403.
+        const viaCurl = await raw(
+          "/api/applications/bulk-status",
+          "POST",
+          { host: own, "content-type": "application/json" },
+          "{}",
+        )
+        check(viaCurl.status === 400, `no Origin: ${viaCurl.status}`)
+        const viaPage = await raw(
+          "/api/applications/bulk-status",
+          "POST",
+          {
+            host: own,
+            "content-type": "application/json",
+            origin: `http://${own}`,
+            "sec-fetch-site": "same-origin",
+          },
+          "{}",
+        )
+        check(viaPage.status === 400, `same origin: ${viaPage.status}`)
         // The server listens on loopback only: another interface of this machine
         // does not answer.
         const others = Object.values(networkInterfaces())
@@ -2648,7 +2761,57 @@ async function partServer() {
           } catch {}
           check(!reached, `reachable on ${addr}`)
         }
-        return `403, 403, 400 mailbox_env_missing; not reachable on ${others.length} other interface(s)`
+        // TAILR_ALLOWED_HOSTS reaches the middleware of a running server: a second
+        // server with one extra name answers it, and still refuses another.
+        const port2 = await freePort()
+        const second = spawn(
+          join(REPO, "node_modules/.bin/next"),
+          ["start", "-H", "127.0.0.1", "-p", String(port2)],
+          {
+            cwd: REPO,
+            env: { ...process.env, TAILR_ALLOWED_HOSTS: "tailr.test" },
+            stdio: ["ignore", "pipe", "pipe"],
+          },
+        )
+        try {
+          let up2 = false
+          for (let i = 0; i < 100 && !up2; i++) {
+            try {
+              await fetch(`http://127.0.0.1:${port2}/api/inbox`)
+              up2 = true
+            } catch {
+              await new Promise((r) => setTimeout(r, 300))
+            }
+          }
+          check(up2, "the second server did not start")
+          const viaPort2 = (host: string) =>
+            new Promise<number>((resolve, reject) => {
+              const req = httpRequest(
+                {
+                  host: "127.0.0.1",
+                  port: port2,
+                  path: "/api/applications",
+                  method: "GET",
+                  headers: { host },
+                },
+                (res) => {
+                  res.resume()
+                  resolve(res.statusCode ?? 0)
+                },
+              )
+              req.on("error", reject)
+              req.end()
+            })
+          const named = await viaPort2("tailr.test")
+          check(named === 200, `an allowed extra host: ${named}`)
+          const other = await viaPort2("evil.example")
+          check(other === 403, `another host with the setting: ${other}`)
+        } finally {
+          second.kill("SIGTERM")
+          await new Promise((r) => setTimeout(r, 500))
+          if (second.exitCode === null) second.kill("SIGKILL")
+        }
+        return `403, 403, 400 mailbox_env_missing; TAILR_ALLOWED_HOSTS honoured; foreign Host and foreign-Origin writes 403, no-Origin writes reach the route; not reachable on ${others.length} other interface(s)`
       } finally {
         child.kill("SIGTERM")
         await new Promise((r) => setTimeout(r, 500))
