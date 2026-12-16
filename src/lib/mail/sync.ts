@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto"
 import { prisma } from "../prisma"
 import type { classifyMail } from "./classify"
 import { markStale, recordMail } from "./effects"
-import { MailError, type MailSource, imapSource } from "./imap"
+import {
+  MailError,
+  type MailSource,
+  checkImapSettings,
+  imapSource,
+} from "./imap"
 
 // One pass over the mailbox: for each folder, read what is new since the cursor
 // (through a MailSource, which can only read), hand each message to recordMail,
@@ -11,8 +16,9 @@ import { MailError, type MailSource, imapSource } from "./imap"
 export const SYNC_LIMITS = {
   // The whole run, checked between messages.
   overallMs: 180_000,
-  // How long a lock holds if its run dies without releasing it.
-  lockTtlMs: 300_000,
+  // How long a lock holds if its run dies without releasing it. A live run
+  // renews it before every message, so this only has to cover one message.
+  lockTtlMs: 600_000,
 }
 
 // One row of MailSync holds the lock, so the CLI and the route (two processes)
@@ -57,29 +63,51 @@ export type SyncDeps = {
 const isUniqueViolation = (err: unknown) =>
   (err as { code?: string } | null)?.code === "P2002"
 
-async function acquireLock(now: Date, ttlMs: number): Promise<string | null> {
-  const token = `${new Date(now.getTime() + ttlMs).toISOString()}|${randomUUID()}`
+type HeldLock = { token: string; uuid: string }
+
+const lockToken = (now: Date, ttlMs: number, uuid: string) =>
+  `${new Date(now.getTime() + ttlMs).toISOString()}|${uuid}`
+
+async function acquireLock(now: Date, ttlMs: number): Promise<HeldLock | null> {
+  const uuid = randomUUID()
+  const token = lockToken(now, ttlMs, uuid)
   // An expired lock is taken over in one statement; otherwise the row is
   // created, and a unique violation means someone holds it.
   const taken = await prisma.mailSync.updateMany({
     where: { folder: LOCK_FOLDER, uidValidity: { lt: now.toISOString() } },
     data: { uidValidity: token },
   })
-  if (taken.count === 1) return token
+  if (taken.count === 1) return { token, uuid }
   try {
     await prisma.mailSync.create({
       data: { folder: LOCK_FOLDER, uidValidity: token, lastUid: 0 },
     })
-    return token
+    return { token, uuid }
   } catch (err) {
     if (isUniqueViolation(err)) return null
     throw err
   }
 }
 
-const releaseLock = (token: string) =>
+// Renews the lock while it is still ours (the row still holds our token). False
+// means someone else holds it now.
+async function refreshLock(
+  held: HeldLock,
+  now: Date,
+  ttlMs: number,
+): Promise<boolean> {
+  const next = lockToken(now, ttlMs, held.uuid)
+  const { count } = await prisma.mailSync.updateMany({
+    where: { folder: LOCK_FOLDER, uidValidity: held.token },
+    data: { uidValidity: next },
+  })
+  if (count === 1) held.token = next
+  return count === 1
+}
+
+const releaseLock = (held: HeldLock) =>
   prisma.mailSync
-    .deleteMany({ where: { folder: LOCK_FOLDER, uidValidity: token } })
+    .deleteMany({ where: { folder: LOCK_FOLDER, uidValidity: held.token } })
     .catch(() => {})
 
 const empty = (folder: string): FolderSummary => ({
@@ -114,17 +142,22 @@ export async function syncMailbox(deps: SyncDeps = {}): Promise<SyncSummary> {
       'Set IMAP_HOST, IMAP_USER and IMAP_PASSWORD in .env (see the README, "Mail tracking")',
     )
   }
+  // The settings are checked before the lock is taken: a missing one must not
+  // touch the database.
+  if (!deps.source) checkImapSettings(deps.env as NodeJS.ProcessEnv)
   const source = deps.source ?? imapSource(deps.env as NodeJS.ProcessEnv)
 
-  const token = await acquireLock(now(), limits.lockTtlMs)
-  if (!token) throw new MailError("sync_busy", "Another mail sync is running")
+  const lock = await acquireLock(now(), limits.lockTtlMs)
+  if (!lock) throw new MailError("sync_busy", "Another mail sync is running")
   try {
-    return await run(source, { ...deps, mailbox }, now, limits.overallMs)
+    return await run(source, { ...deps, mailbox }, now, limits.overallMs, () =>
+      refreshLock(lock, now(), limits.lockTtlMs),
+    )
   } catch (err) {
     // Never the text of whatever failed: it can carry connection details.
     throw err instanceof MailError ? err : new MailError("sync_failed")
   } finally {
-    await releaseLock(token)
+    await releaseLock(lock)
   }
 }
 
@@ -133,11 +166,14 @@ async function run(
   deps: SyncDeps & { mailbox: string },
   now: () => Date,
   overallMs: number,
+  // Renews the lock: false when it is no longer ours.
+  refresh: () => Promise<boolean>,
 ): Promise<SyncSummary> {
   const startedAt = now().getTime()
   const overtime = () => now().getTime() - startedAt > overallMs
   const folders: FolderSummary[] = []
   let timedOut = false
+  let lost = false
 
   for (const folder of source.folders()) {
     const sum = empty(folder)
@@ -145,9 +181,20 @@ async function run(
     const warn = (code: string) => {
       if (!sum.warnings.includes(code)) sum.warnings.push(code)
     }
+    if (lost) {
+      warn("lock_lost")
+      sum.complete = false
+      continue
+    }
     if (timedOut || overtime()) {
       timedOut = true
       warn("sync_deadline")
+      sum.complete = false
+      continue
+    }
+    if (!(await refresh())) {
+      lost = true
+      warn("lock_lost")
       sum.complete = false
       continue
     }
@@ -164,6 +211,13 @@ async function run(
         continue
       }
       sum.fetched = found.mails.length
+      // The read stopped early (a timeout, a dropped connection): what it got is
+      // stored below, the cursor goes to the last message dealt with, and the
+      // rest waits for the next run.
+      if (found.warning) {
+        warn(found.warning)
+        sum.complete = false
+      }
 
       const items = [
         ...found.mails.map((mail) => ({ uid: mail.uid, mail })),
@@ -175,6 +229,14 @@ async function run(
         if (overtime()) {
           timedOut = true
           warn("sync_deadline")
+          sum.complete = false
+          break
+        }
+        // Renewed before every message: a long run keeps its lock, and a run that
+        // lost it stops at once.
+        if (!(await refresh())) {
+          lost = true
+          warn("lock_lost")
           sum.complete = false
           break
         }
@@ -196,6 +258,7 @@ async function run(
               to: mail.to,
               subject: mail.subject,
               text: mail.text,
+              ...(mail.auto ? { auto: true } : {}),
             },
             { classify: deps.classify, now, mailbox: deps.mailbox },
           )
@@ -240,7 +303,8 @@ async function run(
       throw err
     }
   }
-  return { folders, staleMarked: await markStale(now()) }
+  // A run that lost its lock does nothing more.
+  return { folders, staleMarked: lost ? 0 : await markStale(now()) }
 }
 
 // The lines the command prints: counts and codes, never mail text.

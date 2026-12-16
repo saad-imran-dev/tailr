@@ -434,6 +434,30 @@ describe("syncLines and syncErrorText: counts and coded text only", () => {
     ).not.toContain("<script>")
   })
 
+  it("the new codes have plain words too, and the new count is shown", () => {
+    const f = {
+      ...summary.folders[0],
+      unrelated: 3,
+      warnings: [
+        "message_fetch_failed",
+        "imap_connection_lost",
+        "imap_timeout",
+        "lock_lost",
+      ],
+    }
+    const text = syncLines({ folders: [f], staleMarked: 0 }).join("\n")
+    expect(text).toContain("a message could not be fetched")
+    expect(text).toContain("the connection dropped")
+    expect(text).toContain("the server was slow")
+    expect(text).toContain("another sync took over")
+    expect(syncErrorText("imap_tls_failed", "x")).toMatch(
+      /certificate was not accepted/,
+    )
+    expect(syncErrorText("imap_tls_failed", "LOGIN saad@x pw")).not.toContain(
+      "saad@",
+    )
+  })
+
   it("an answer that is not a summary shows nothing and does not throw", () => {
     expect(syncLines(null)).toEqual([])
     expect(syncLines({ folders: "x" })).toEqual([])

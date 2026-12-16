@@ -21,8 +21,15 @@ export const IMAP_LIMITS = {
   connectionTimeoutMs: 15_000,
   greetingTimeoutMs: 15_000,
   socketTimeoutMs: 30_000,
-  // One folder read, from connecting to logging out.
+  // One folder read, from connecting to logging out. What was fetched before it
+  // runs out is kept (see fetchSince).
   operationTimeoutMs: 60_000,
+  // One message: a longer one ends the run there, with what came before it.
+  messageTimeoutMs: 15_000,
+  // A read starts with this many messages and goes on to maxMessages when that
+  // first batch was quick (under quickBatchMs).
+  firstBatch: 25,
+  quickBatchMs: 10_000,
 }
 
 export class MailError extends Error {
@@ -44,6 +51,10 @@ export type RawMail = {
   to: string[]
   subject: string
   text: string
+  // The message was longer than the limit: only its first part was read.
+  truncated?: true
+  // The headers say it is an automatic reply or bulk mail.
+  auto?: true
 }
 
 export type FetchResult = {
@@ -55,6 +66,9 @@ export type FetchResult = {
   lastUid: number
   // More messages were waiting than one run takes.
   more: boolean
+  // Set when the read stopped early (a timeout, a dropped connection): what came
+  // before is returned, and this says why, as a code.
+  warning?: string
 }
 
 export interface MailSource {
@@ -126,6 +140,7 @@ export type ParsedMessage = {
   subject: string
   date: Date | undefined
   text: string
+  auto: boolean
 }
 
 type AddressLike = { value?: { address?: string }[] }
@@ -163,11 +178,13 @@ export async function parseRawMessage(
     plain ||
     (typeof parsed.html === "string" ? htmlToText(parsed.html, limits) : "")
   ).slice(0, limits.maxTextChars)
+  // Delivered-To and X-Original-To carry the address the mail really came to
+  // (the alias): first, so a long To or Cc list cannot push them out.
   const to = [
-    ...addressesOf(parsed.to),
-    ...addressesOf(parsed.cc),
     ...addressesOf(parsed.headers.get("delivered-to")),
     ...addressesOf(parsed.headers.get("x-original-to")),
+    ...addressesOf(parsed.to),
+    ...addressesOf(parsed.cc),
   ].slice(0, limits.maxAddresses)
   return {
     messageId: (parsed.messageId ?? "").slice(0, 512),
@@ -176,7 +193,27 @@ export async function parseRawMessage(
     subject: (parsed.subject ?? "").slice(0, 500),
     date: parsed.date instanceof Date ? parsed.date : undefined,
     text,
+    auto: isAutomatic(parsed),
   }
+}
+
+// An automatic reply or bulk mail says so in its headers.
+function isAutomatic(parsed: ParsedMail): boolean {
+  const h = (name: string) => parsed.headers.get(name)
+  const word = (v: unknown) =>
+    typeof v === "string" ? v.trim().toLowerCase() : ""
+  const submitted = word(h("auto-submitted"))
+  return (
+    (submitted !== "" && submitted !== "no") ||
+    word(h("x-autoreply")) !== "" ||
+    word(h("x-autorespond")) !== "" ||
+    ["bulk", "list", "junk"].includes(word(h("precedence"))) ||
+    // mailparser gathers the List-* headers under "list".
+    h("list-unsubscribe") !== undefined ||
+    (typeof h("list") === "object" &&
+      h("list") !== null &&
+      "unsubscribe" in (h("list") as object))
+  )
 }
 
 // ------------------------------------------------------------ the source
@@ -188,6 +225,7 @@ type ImapClient = Pick<
   | "close"
   | "getMailboxLock"
   | "search"
+  | "fetchAll"
   | "fetchOne"
   | "on"
 > & { mailbox: ImapFlow["mailbox"] }
@@ -201,7 +239,9 @@ export type ImapSourceOptions = {
 }
 
 // INBOX and one spam folder, by name: nothing else is ever opened.
-const SPAM_FOLDER = /^(?:\[(?:gmail|google mail)\]\/)?(?:spam|junk)$/i
+// (Localised names such as "Posta indesiderata" are not accepted.)
+const SPAM_FOLDER =
+  /^(?:\[(?:gmail|google mail)\]\/)?(?:spam|junk|junk e-?mail|bulk)$/i
 
 function allowedFolders(env: NodeJS.ProcessEnv): string[] {
   const names = (env.IMAP_FOLDERS?.trim() || "INBOX,[Gmail]/Spam")
@@ -245,6 +285,39 @@ function readConfig(env: NodeJS.ProcessEnv) {
   }
 }
 
+// The settings are valid, or the coded error says which is not: checked before
+// the lock is taken and before any connection.
+export function checkImapSettings(env: NodeJS.ProcessEnv): void {
+  allowedFolders(env)
+  readConfig(env)
+}
+
+// Certificate problems (the server's certificate was not accepted).
+const TLS_CODES = new Set([
+  "ERR_TLS_CERT_ALTNAME_INVALID",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "CERT_HAS_EXPIRED",
+  "CERT_NOT_YET_VALID",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+])
+const CONNECTION_LOST = new Set([
+  "NoConnection",
+  "ECONNRESET",
+  "EPIPE",
+  "ETIMEDOUT",
+  "ECONNABORTED",
+  "ENOTCONN",
+])
+// A read that stopped early keeps what it has for these.
+const PARTIAL_CODES = new Set([
+  "imap_timeout",
+  "imap_connection_lost",
+  "imap_read_failed",
+])
+
 const sleepLimit = <T>(work: Promise<T>, ms: number): Promise<T> =>
   new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new MailError("imap_timeout")), ms)
@@ -285,10 +358,12 @@ export function imapSource(
     const client = createClient({
       host: cfg.host,
       port: cfg.port,
-      // TLS from the first byte, with the certificate and host name checked:
-      // there is no setting that turns the check off.
+      // TLS from the first byte, with the certificate and host name checked.
+      // rejectUnauthorized is passed explicitly: an explicit option wins over
+      // NODE_TLS_REJECT_UNAUTHORIZED in the environment. (STARTTLS-only servers,
+      // port 143, are not supported.)
       secure: true,
-      tls: { minVersion: "TLSv1.2" },
+      tls: { rejectUnauthorized: true, minVersion: "TLSv1.2" },
       auth: { user: cfg.user, pass: cfg.pass },
       logger: false,
       disableAutoIdle: true,
@@ -318,10 +393,13 @@ export function imapSource(
       if (stage === "open") throw new MailError("imap_folder_unavailable")
       if (stage === "connect") {
         const e = err as { authenticationFailed?: boolean; code?: string }
+        const code = typeof e?.code === "string" ? e.code : ""
         throw new MailError(
-          e?.authenticationFailed === true || e?.code === "AUTHENTICATIONFAILED"
+          e?.authenticationFailed === true || code === "AUTHENTICATIONFAILED"
             ? "imap_auth_failed"
-            : "imap_connect_failed",
+            : TLS_CODES.has(code) || code.startsWith("ERR_TLS_CERT")
+              ? "imap_tls_failed"
+              : "imap_connect_failed",
         )
       }
       throw new MailError("imap_read_failed")
@@ -347,73 +425,169 @@ export function imapSource(
         return box ? String(box.uidValidity) : ""
       }),
 
-    fetchSince: (folder, lastUid) =>
-      session(folder, async (client) => {
-        const box = client.mailbox
-        const found =
-          (await client.search({ uid: `${lastUid + 1}:*` }, { uid: true })) ||
-          []
-        // "n:*" always includes the newest message, even below n.
-        const uids = [...new Set(found)]
-          .filter((u) => u > lastUid)
-          .sort((a, b) => a - b)
-        // The first read of a folder (or after UIDVALIDITY changed) takes the
-        // newest messages; after that the oldest first, so none is missed.
-        const first = lastUid === 0
-        const take = first
-          ? uids.slice(-limits.maxMessages)
-          : uids.slice(0, limits.maxMessages)
-        const result: FetchResult = {
-          uidValidity: box ? String(box.uidValidity) : "",
-          mails: [],
-          skipped: [],
-          lastUid: take.length > 0 ? take[take.length - 1] : lastUid,
-          more: !first && uids.length > limits.maxMessages,
+    // Reads what is new since the cursor, as it goes: when the time runs out, the
+    // connection drops or one message cannot be fetched, what was read before is
+    // kept (the result says why and that more is waiting), and the cursor is
+    // after the last message that was dealt with. A message the server cannot give
+    // is skipped with a code and the read goes on.
+    fetchSince: async (folder, lastUid) => {
+      const result: FetchResult = {
+        uidValidity: "",
+        mails: [],
+        skipped: [],
+        lastUid,
+        more: false,
+      }
+      // Set when this call has given up: a read that is still running in the
+      // background (a timeout cannot cancel it) must add nothing afterwards.
+      const state = { stopped: false }
+      try {
+        await session(folder, async (client) => {
+          const box = client.mailbox
+          result.uidValidity = box ? String(box.uidValidity) : ""
+          const found =
+            (await client.search({ uid: `${lastUid + 1}:*` }, { uid: true })) ||
+            []
+          if (state.stopped) return
+          // "n:*" always includes the newest message, even below n.
+          const uids = [...new Set(found)]
+            .filter((u) => u > lastUid)
+            .sort((a, b) => a - b)
+          // The first read of a folder (or after UIDVALIDITY changed) takes the
+          // newest messages; after that the oldest first, so none is missed.
+          const first = lastUid === 0
+          const take = first
+            ? uids.slice(-limits.maxMessages)
+            : uids.slice(0, limits.maxMessages)
+          result.more = !first && uids.length > take.length
+
+          let batch = limits.firstBatch
+          for (let i = 0; i < take.length && !state.stopped; ) {
+            const chunk = take.slice(i, i + batch)
+            const started = Date.now()
+            // The sizes first, for the whole batch, with no body: a failure here
+            // only means they are not known.
+            const sizes = new Map<number, { size?: number; date?: Date }>()
+            try {
+              const rows = await sleepLimit(
+                client.fetchAll(
+                  chunk.join(","),
+                  { uid: true, size: true, internalDate: true },
+                  { uid: true },
+                ),
+                limits.messageTimeoutMs,
+              )
+              for (const r of rows) {
+                sizes.set(r.uid, {
+                  size: r.size,
+                  date:
+                    r.internalDate instanceof Date ? r.internalDate : undefined,
+                })
+              }
+            } catch {}
+            for (const uid of chunk) {
+              if (state.stopped) return
+              await readOne(client, folder, uid, sizes.get(uid), result, state)
+            }
+            i += chunk.length
+            if (i < take.length && Date.now() - started > limits.quickBatchMs) {
+              // A slow batch: stop here, the rest is for the next run.
+              result.more = true
+              return
+            }
+            batch = limits.maxMessages
+          }
+        })
+      } catch (err) {
+        state.stopped = true
+        const done = result.mails.length + result.skipped.length
+        if (
+          done > 0 &&
+          err instanceof MailError &&
+          PARTIAL_CODES.has(err.code)
+        ) {
+          return {
+            ...result,
+            mails: [...result.mails],
+            skipped: [...result.skipped],
+            more: true,
+            warning: err.code,
+          }
         }
-        for (const uid of take) {
-          const message = await client.fetchOne(
-            String(uid),
-            {
-              uid: true,
-              size: true,
-              internalDate: true,
-              // Cut at the limit by the server: a bigger message is never read
-              // in full. (The fetch is BODY.PEEK: nothing is marked as seen.)
-              source: { maxLength: limits.maxMessageBytes },
-            },
-            { uid: true },
-          )
-          if (!message || !Buffer.isBuffer(message.source)) {
-            result.skipped.push({ uid, code: "message_unreadable" })
-            continue
-          }
-          if ((message.size ?? 0) > limits.maxMessageBytes) {
-            result.skipped.push({ uid, code: "message_too_large" })
-            continue
-          }
-          try {
-            const p = await parse(message.source)
-            const internal =
-              message.internalDate instanceof Date
-                ? message.internalDate
-                : undefined
-            result.mails.push({
-              uid,
-              // A message with no id gets a key of its own (never a shared one),
-              // so it is stored once and a rescan does not store it again.
-              messageId:
-                p.messageId || `no-id:${folder}:${result.uidValidity}:${uid}`,
-              receivedAt: internal ?? p.date ?? new Date(Number.NaN),
-              from: p.from,
-              to: p.to,
-              subject: p.subject,
-              text: p.text,
-            })
-          } catch {
-            result.skipped.push({ uid, code: "message_unparsable" })
-          }
-        }
-        return result
-      }),
+        throw err
+      }
+      return result
+    },
+  }
+
+  // One message: the first part of it (never more than the limit, and read with
+  // BODY.PEEK, so nothing is marked as seen), parsed, or skipped with a code.
+  async function readOne(
+    client: ImapClient,
+    folder: string,
+    uid: number,
+    info: { size?: number; date?: Date } | undefined,
+    result: FetchResult,
+    state: { stopped: boolean },
+  ): Promise<void> {
+    let message: Awaited<ReturnType<ImapClient["fetchOne"]>>
+    try {
+      message = await sleepLimit(
+        client.fetchOne(
+          String(uid),
+          { uid: true, source: { maxLength: limits.maxMessageBytes } },
+          { uid: true },
+        ),
+        limits.messageTimeoutMs,
+      )
+    } catch (err) {
+      if (state.stopped) return
+      // A stuck or dropped connection ends the read; anything else is one
+      // message the server cannot give.
+      if (err instanceof MailError) throw err
+      const code = (err as { code?: unknown } | null)?.code
+      if (typeof code === "string" && CONNECTION_LOST.has(code)) {
+        throw new MailError("imap_connection_lost")
+      }
+      result.skipped.push({ uid, code: "message_fetch_failed" })
+      result.lastUid = uid
+      return
+    }
+    if (state.stopped) return
+    if (!message || !Buffer.isBuffer(message.source)) {
+      result.skipped.push({ uid, code: "message_unreadable" })
+      result.lastUid = uid
+      return
+    }
+    const truncated =
+      (info?.size ?? 0) > limits.maxMessageBytes ||
+      message.source.length >= limits.maxMessageBytes
+    try {
+      const p = await parse(message.source)
+      if (state.stopped) return
+      const internal =
+        info?.date ??
+        (message.internalDate instanceof Date
+          ? message.internalDate
+          : undefined)
+      result.mails.push({
+        uid,
+        // A message with no id gets a key of its own (never a shared one), so it
+        // is stored once and a rescan does not store it again.
+        messageId:
+          p.messageId || `no-id:${folder}:${result.uidValidity}:${uid}`,
+        receivedAt: internal ?? p.date ?? new Date(Number.NaN),
+        from: p.from,
+        to: p.to,
+        subject: p.subject,
+        text: p.text,
+        ...(truncated ? { truncated: true as const } : {}),
+        ...(p.auto ? { auto: true as const } : {}),
+      })
+    } catch {
+      if (state.stopped) return
+      result.skipped.push({ uid, code: "message_unreadable" })
+    }
+    result.lastUid = uid
   }
 }

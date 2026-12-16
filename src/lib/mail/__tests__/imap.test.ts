@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   IMAP_LIMITS,
   MailError,
+  checkImapSettings,
   htmlToText,
   imapSource,
   parseRawMessage,
@@ -49,17 +50,42 @@ type Raw = {
   internalDate?: Date
 }
 
+// The only things the code may touch on a client. A Proxy records every property
+// it reads and refuses anything else, so a new call (a flag, a move, a delete)
+// fails the tests even if nobody thought to list it as forbidden.
+const ALLOWED_PROPERTIES = new Set([
+  "on",
+  "connect",
+  "logout",
+  "close",
+  "getMailboxLock",
+  "search",
+  "fetchOne",
+  "fetchAll",
+  "mailbox",
+])
+
 function fakeClient(opts: {
   uidValidity?: bigint
   messages?: Raw[]
   connectError?: unknown
   lockError?: unknown
   hang?: "connect" | "search"
+  // fetchOne throws for these UIDs (a server-side error on one message), always.
+  poison?: number[]
+  // The connection drops on the Nth fetchOne call (1 = the first).
+  dropOnFetch?: number
+  // fetchAll (the sizes) fails.
+  sizesFail?: boolean
+  // Milliseconds each fetchOne takes, by UID (the default is none).
+  latency?: (uid: number) => number
 }) {
   const calls: { name: string; args: unknown[] }[] = []
+  const accessed: string[] = []
   const rec = (name: string, args: unknown[]) => calls.push({ name, args })
   const messages = opts.messages ?? []
-  const client: Record<string, unknown> = {
+  let fetches = 0
+  const target: Record<string, unknown> = {
     mailbox: false,
     on: (...a: unknown[]) => rec("on", a),
     connect: async (...a: unknown[]) => {
@@ -72,7 +98,7 @@ function fakeClient(opts: {
     getMailboxLock: async (...a: unknown[]) => {
       rec("getMailboxLock", a)
       if (opts.lockError) throw opts.lockError
-      client.mailbox = { uidValidity: opts.uidValidity ?? 7n, exists: 1 }
+      target.mailbox = { uidValidity: opts.uidValidity ?? 7n, exists: 1 }
       return { release: () => rec("release", []) }
     },
     search: async (...a: unknown[]) => {
@@ -84,19 +110,63 @@ function fakeClient(opts: {
       const hits = messages.filter((m) => m.uid >= from).map((m) => m.uid)
       return hits.length > 0 ? hits : messages.slice(-1).map((m) => m.uid)
     },
+    fetchAll: async (...a: unknown[]) => {
+      rec("fetchAll", a)
+      if (opts.sizesFail) throw new Error("Some messages could not be FETCHed")
+      const wanted = String(a[0]).split(",").map(Number)
+      return messages
+        .filter((m) => wanted.includes(m.uid))
+        .map((m) => ({
+          uid: m.uid,
+          size: m.size,
+          internalDate: m.internalDate,
+        }))
+    },
     fetchOne: async (...a: unknown[]) => {
       rec("fetchOne", a)
+      fetches++
       const uid = Number.parseInt(String(a[0]), 10)
-      return messages.find((m) => m.uid === uid) ?? false
+      const wait = opts.latency?.(uid) ?? 0
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+      if (opts.dropOnFetch !== undefined && fetches >= opts.dropOnFetch) {
+        throw Object.assign(new Error("Connection not available"), {
+          code: "NoConnection",
+        })
+      }
+      if (opts.poison?.includes(uid)) {
+        throw Object.assign(
+          new Error(`Command failed: UID ${uid} (user ${USER})`),
+          { code: "ServerBug" },
+        )
+      }
+      const m = messages.find((c) => c.uid === uid)
+      if (!m) return false
+      // The server cuts the part at maxLength, as BODY.PEEK[]<0.N> does.
+      const max = (a[1] as { source?: { maxLength?: number } }).source
+        ?.maxLength
+      const source =
+        m.source && max !== undefined ? m.source.subarray(0, max) : m.source
+      return { uid: m.uid, source, size: m.size, internalDate: m.internalDate }
     },
   }
   for (const m of MUTATORS) {
-    client[m] = (...a: unknown[]) => {
+    target[m] = (...a: unknown[]) => {
       rec(m, a)
       throw new Error(`mutating call ${m}`)
     }
   }
-  return { client, calls }
+  const client = new Proxy(target, {
+    get(t, prop) {
+      if (typeof prop === "string") {
+        accessed.push(prop)
+        if (!ALLOWED_PROPERTIES.has(prop)) {
+          throw new Error(`the code used client.${prop}, which is not allowed`)
+        }
+      }
+      return Reflect.get(t, prop)
+    },
+  })
+  return { client, calls, accessed }
 }
 
 const mime = (over: { [k: string]: string } = {}, body = "Hello there") =>
@@ -175,6 +245,7 @@ describe("read-only", () => {
             "getMailboxLock",
             "release",
             "search",
+            "fetchAll",
             "fetchOne",
             "logout",
             "close",
@@ -196,6 +267,15 @@ describe("read-only", () => {
     expect(query.flags).toBeUndefined()
     expect(query.source).toEqual({ maxLength: IMAP_LIMITS.maxMessageBytes })
     expect(fetchCalls[0].args[2]).toEqual({ uid: true })
+    // The sizes come first, by themselves: no flags, no body.
+    const sizes = f.calls.filter((c) => c.name === "fetchAll")
+    expect(sizes).toHaveLength(1)
+    expect(sizes[0].args[1]).toEqual({
+      uid: true,
+      size: true,
+      internalDate: true,
+    })
+    expect(sizes[0].args[2]).toEqual({ uid: true })
   })
 
   it("the search names a UID range after the cursor, never a flag", async () => {
@@ -278,9 +358,9 @@ describe("credentials", () => {
     expect(o.port).toBe(993)
     expect(o.secure).toBe(true)
     expect(o.auth).toEqual({ user: USER, pass: PASSWORD })
-    // Verification is never switched off, and there is no setting that does.
-    expect(o.tls?.rejectUnauthorized).not.toBe(false)
-    expect(JSON.stringify(o)).not.toMatch(/rejectUnauthorized/)
+    // Verification is asked for explicitly (an explicit option wins over the
+    // environment), with TLS 1.2 or later.
+    expect(o.tls).toEqual({ rejectUnauthorized: true, minVersion: "TLSv1.2" })
     expect(o.logger).toBe(false)
     expect(o.emitLogs).not.toBe(true)
     expect(o.disableAutoIdle).toBe(true)
@@ -289,18 +369,72 @@ describe("credentials", () => {
     }
   })
 
-  it("has no environment setting that could turn verification off", async () => {
-    const env = {
-      ...ENV,
-      IMAP_TLS_REJECT_UNAUTHORIZED: "0",
-      IMAP_INSECURE: "1",
-      NODE_TLS_REJECT_UNAUTHORIZED: "0",
-    } as NodeJS.ProcessEnv
-    const f = fakeClient({})
-    await source(f, env).uidValidity("INBOX")
-    const o = created[0] as { secure: boolean; tls?: Record<string, unknown> }
-    expect(o.secure).toBe(true)
-    expect(o.tls?.rejectUnauthorized).not.toBe(false)
+  it("NODE_TLS_REJECT_UNAUTHORIZED=0 in the environment does not switch verification off: the options still say true", async () => {
+    const before = process.env.NODE_TLS_REJECT_UNAUTHORIZED
+    process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0"
+    try {
+      const env = {
+        ...ENV,
+        IMAP_TLS_REJECT_UNAUTHORIZED: "0",
+        IMAP_INSECURE: "1",
+        NODE_TLS_REJECT_UNAUTHORIZED: "0",
+      } as NodeJS.ProcessEnv
+      const f = fakeClient({})
+      await source(f, env).uidValidity("INBOX")
+      const o = created[0] as {
+        secure: boolean
+        tls?: { rejectUnauthorized?: unknown }
+      }
+      expect(o.secure).toBe(true)
+      expect(o.tls?.rejectUnauthorized).toBe(true)
+    } finally {
+      if (before === undefined)
+        process.env.NODE_TLS_REJECT_UNAUTHORIZED =
+          undefined as unknown as string
+      else process.env.NODE_TLS_REJECT_UNAUTHORIZED = before
+    }
+  })
+
+  it.each([
+    "ERR_TLS_CERT_ALTNAME_INVALID",
+    "DEPTH_ZERO_SELF_SIGNED_CERT",
+    "SELF_SIGNED_CERT_IN_CHAIN",
+    "CERT_HAS_EXPIRED",
+    "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+    "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  ])(
+    "a certificate error (%s) is imap_tls_failed, with a fixed message and none of the server's text",
+    async (code) => {
+      const f = fakeClient({
+        connectError: Object.assign(
+          new Error(
+            `Hostname/IP does not match certificate's altnames for ${USER}`,
+          ),
+          { code },
+        ),
+      })
+      let caught: unknown
+      try {
+        await source(f).uidValidity("INBOX")
+      } catch (err) {
+        caught = err
+      }
+      expect(caught).toMatchObject({
+        code: "imap_tls_failed",
+        message: "imap_tls_failed",
+      })
+      expect(String((caught as Error).message)).not.toContain(USER)
+      expect(names(f)).toContain("close")
+    },
+  )
+
+  it("an ordinary connection error stays imap_connect_failed", async () => {
+    const f = fakeClient({
+      connectError: Object.assign(new Error("x"), { code: "ECONNREFUSED" }),
+    })
+    await expect(source(f).uidValidity("INBOX")).rejects.toMatchObject({
+      code: "imap_connect_failed",
+    })
   })
 
   it("a failing connection is a coded error with no text from the server, and nothing is logged", async () => {
@@ -410,17 +544,27 @@ describe("bounded", () => {
     expect(f.calls.some((c) => c.name === "fetchOne")).toBe(false)
   })
 
-  it("skips a message over the size limit with a coded warning, and never parses it", async () => {
+  it("a message over the size limit is NOT dropped: its first part is read and it is marked truncated", async () => {
     const f = fakeClient({
       messages: [
         ...many(2),
-        { uid: 3, size: IMAP_LIMITS.maxMessageBytes + 1, source: mime() },
+        {
+          uid: 3,
+          size: IMAP_LIMITS.maxMessageBytes + 1,
+          source: mime({ messageId: "<m3@x>" }),
+        },
         { uid: 4, size: 300, source: mime({ messageId: "<m4@x>" }) },
       ],
     })
     const out = await source(f).fetchSince("INBOX", 0)
-    expect(out.mails.map((m) => m.uid)).toEqual([1, 2, 4])
-    expect(out.skipped).toEqual([{ uid: 3, code: "message_too_large" }])
+    expect(out.mails.map((m) => m.uid)).toEqual([1, 2, 3, 4])
+    expect(out.mails[2]).toMatchObject({
+      uid: 3,
+      messageId: "<m3@x>",
+      truncated: true,
+    })
+    expect(out.mails[0]).not.toHaveProperty("truncated")
+    expect(out.skipped).toEqual([])
     expect(out.lastUid).toBe(4)
   })
 
@@ -453,7 +597,7 @@ describe("bounded", () => {
       },
     })
     const out = await s.fetchSince("INBOX", 0)
-    expect(out.skipped).toEqual([{ uid: 1, code: "message_unparsable" }])
+    expect(out.skipped).toEqual([{ uid: 1, code: "message_unreadable" }])
     expect(out.mails.map((m) => m.uid)).toEqual([2])
   })
 
@@ -541,7 +685,7 @@ describe("untrusted parsing", () => {
     expect(p.text).toBe("Body text only")
     expect(JSON.stringify(p)).not.toContain("SECRET-ATTACHMENT-CONTENT")
     expect(Object.keys(p).sort()).toEqual(
-      ["date", "from", "messageId", "subject", "text", "to"].sort(),
+      ["auto", "date", "from", "messageId", "subject", "text", "to"].sort(),
     )
   })
 
@@ -654,5 +798,429 @@ describe("what comes back", () => {
         "INBOX",
       ),
     ).toBe("12345678901234")
+  })
+})
+
+// ---------------------------------------------------------------- fix round 1
+
+const ok = (uid: number, over: Partial<Raw> = {}): Raw => ({
+  uid,
+  size: 300,
+  source: mime({ messageId: `<m${uid}@x>`, subject: `Subject ${uid}` }),
+  internalDate: new Date("2026-12-15T09:00:00Z"),
+  ...over,
+})
+
+describe("one message the server cannot give does not stop the folder (P2)", () => {
+  it("fetchOne throwing for UID 3 of 5: the other 4 come back, 3 is skipped with a code, the cursor is past it", async () => {
+    const f = fakeClient({
+      messages: [1, 2, 3, 4, 5].map((u) => ok(u)),
+      poison: [3],
+    })
+    const out = await source(f).fetchSince("INBOX", 0)
+    expect(out.mails.map((m) => m.uid)).toEqual([1, 2, 4, 5])
+    expect(out.skipped).toEqual([{ uid: 3, code: "message_fetch_failed" }])
+    expect(out.lastUid).toBe(5)
+    expect(out.warning).toBeUndefined()
+    // The server's words (they can echo the user name) are nowhere in the result.
+    expect(JSON.stringify(out)).not.toContain(USER)
+  })
+
+  it("the same poison UID twice in a row: the second run is not stuck, it goes on past it", async () => {
+    const messages = [1, 2, 3, 4, 5, 6].map((u) => ok(u))
+    const f = fakeClient({ messages, poison: [3] })
+    const s = source(f)
+    const first = await s.fetchSince("INBOX", 0)
+    expect(first.lastUid).toBe(6)
+    const second = await s.fetchSince("INBOX", first.lastUid)
+    expect(second.mails).toEqual([])
+    expect(second.skipped).toEqual([])
+    // And from the middle, as after a partial run: UID 3 is met again and skipped again.
+    const again = await s.fetchSince("INBOX", 2)
+    expect(again.mails.map((m) => m.uid)).toEqual([4, 5, 6])
+    expect(again.skipped).toEqual([{ uid: 3, code: "message_fetch_failed" }])
+  })
+
+  it("a failure in the sizes is not fatal: the messages are fetched one by one, without sizes", async () => {
+    const f = fakeClient({
+      messages: [1, 2, 3].map((u) => ok(u)),
+      sizesFail: true,
+    })
+    const out = await source(f).fetchSince("INBOX", 0)
+    expect(out.mails.map((m) => m.uid)).toEqual([1, 2, 3])
+    expect(out.mails.every((m) => m.truncated === undefined)).toBe(true)
+  })
+})
+
+describe("what was fetched before a failure is kept (partial results)", () => {
+  it("a connection that drops after 2 messages: those 2 come back with more and a coded warning, and the cursor is after them", async () => {
+    const f = fakeClient({
+      messages: [1, 2, 3, 4, 5].map((u) => ok(u)),
+      dropOnFetch: 3,
+    })
+    const out = await source(f).fetchSince("INBOX", 0)
+    expect(out.mails.map((m) => m.uid)).toEqual([1, 2])
+    expect(out.more).toBe(true)
+    expect(out.warning).toBe("imap_connection_lost")
+    expect(out.lastUid).toBe(2)
+    // Cleaned up all the same.
+    expect(names(f)).toContain("release")
+    expect(names(f)).toContain("close")
+  })
+
+  it("a drop before anything was fetched is still the coded error (nothing to keep)", async () => {
+    const f = fakeClient({ messages: [1, 2].map((u) => ok(u)), dropOnFetch: 1 })
+    await expect(source(f).fetchSince("INBOX", 0)).rejects.toMatchObject({
+      code: "imap_connection_lost",
+    })
+  })
+
+  it("a message that takes longer than the per-message limit ends the run there, with what came before it", async () => {
+    const f = fakeClient({
+      messages: [1, 2, 3, 4].map((u) => ok(u)),
+      latency: (u) => (u === 3 ? 400 : 0),
+    })
+    const out = await source(f, ENV, { messageTimeoutMs: 40 }).fetchSince(
+      "INBOX",
+      0,
+    )
+    expect(out.mails.map((m) => m.uid)).toEqual([1, 2])
+    expect(out.warning).toBe("imap_timeout")
+    expect(out.more).toBe(true)
+    expect(out.lastUid).toBe(2)
+  })
+
+  it("the whole-read limit also keeps what it has", async () => {
+    const f = fakeClient({
+      messages: [1, 2, 3, 4].map((u) => ok(u)),
+      latency: () => 30,
+    })
+    const out = await source(f, ENV, {
+      operationTimeoutMs: 100,
+      messageTimeoutMs: 1000,
+    }).fetchSince("INBOX", 0)
+    expect(out.mails.length).toBeGreaterThanOrEqual(1)
+    expect(out.mails.length).toBeLessThan(4)
+    expect(out.warning).toBe("imap_timeout")
+    expect(out.lastUid).toBe(out.mails[out.mails.length - 1].uid)
+    // Nothing is added to the returned result after it was returned, and the
+    // abandoned read does no more work (no more fetches).
+    const seen = out.mails.length
+    const fetched = f.calls.filter((c) => c.name === "fetchOne").length
+    await new Promise((r) => setTimeout(r, 300))
+    expect(out.mails.length).toBe(seen)
+    expect(f.calls.filter((c) => c.name === "fetchOne").length).toBe(fetched)
+  })
+
+  it("a message that comes back after the read was given up on is not added to anything", async () => {
+    const f = fakeClient({
+      messages: [ok(1), { uid: 2, size: 10, source: undefined }, ok(3)],
+      latency: (u) => (u === 2 ? 200 : 0),
+    })
+    const out = await source(f, ENV, {
+      operationTimeoutMs: 60,
+      messageTimeoutMs: 1000,
+    }).fetchSince("INBOX", 0)
+    expect(out.mails.map((m) => m.uid)).toEqual([1])
+    expect(out.warning).toBe("imap_timeout")
+    await new Promise((r) => setTimeout(r, 350))
+    expect(out.skipped).toEqual([])
+    expect(out.lastUid).toBe(1)
+    expect(f.calls.filter((c) => c.name === "fetchOne")).toHaveLength(2)
+  })
+
+  it("a search that fails or hangs with nothing fetched is still the coded error", async () => {
+    const f = fakeClient({ hang: "search" })
+    await expect(
+      source(f, ENV, { operationTimeoutMs: 30 }).fetchSince("INBOX", 0),
+    ).rejects.toMatchObject({ code: "imap_timeout" })
+  })
+})
+
+describe("a large message is read as far as the limit (P3)", () => {
+  it("the server cuts at maxLength: the prefix is parsed, the headers survive, and it is marked truncated", async () => {
+    const big = Buffer.concat([
+      mime(
+        {
+          messageId: "<offer@x>",
+          subject: "Offer letter",
+          from: "HR <hr@acme.example>",
+        },
+        "We are pleased to offer you the position. ",
+      ),
+      Buffer.alloc(40_000, "A"),
+    ])
+    const f = fakeClient({
+      messages: [
+        {
+          uid: 7,
+          size: 5_000_000,
+          source: big,
+          internalDate: new Date("2026-12-15T09:00:00Z"),
+        },
+      ],
+    })
+    const out = await source(f, ENV, { maxMessageBytes: 2_000 }).fetchSince(
+      "INBOX",
+      0,
+    )
+    const fetchArg = f.calls.find((c) => c.name === "fetchOne")?.args[1] as {
+      source: { maxLength: number }
+    }
+    expect(fetchArg.source.maxLength).toBe(2_000)
+    expect(out.mails).toHaveLength(1)
+    expect(out.mails[0]).toMatchObject({
+      uid: 7,
+      messageId: "<offer@x>",
+      subject: "Offer letter",
+      truncated: true,
+      receivedAt: new Date("2026-12-15T09:00:00Z"),
+    })
+    expect(out.mails[0].from).toContain("hr@acme.example")
+    expect(out.mails[0].text).toContain("pleased to offer")
+    expect(out.skipped).toEqual([])
+  })
+
+  it("an offer letter with a PDF over the limit is stored with its headers even when no text survives", async () => {
+    const withPdf = Buffer.from(
+      [
+        "From: HR <hr@acme.example>",
+        "To: saad+abc123@example.com",
+        "Message-ID: <pdf-offer@x>",
+        "Subject: Offer of employment",
+        "MIME-Version: 1.0",
+        'Content-Type: multipart/mixed; boundary="B"',
+        "",
+        "--B",
+        'Content-Type: application/pdf; name="offer.pdf"',
+        'Content-Disposition: attachment; filename="offer.pdf"',
+        "Content-Transfer-Encoding: base64",
+        "",
+        Buffer.alloc(30_000, "x").toString("base64"),
+        "--B",
+        "Content-Type: text/plain",
+        "",
+        "TEXT-AFTER-THE-PDF",
+        "--B--",
+        "",
+      ].join("\r\n"),
+    )
+    const f = fakeClient({
+      messages: [
+        {
+          uid: 1,
+          size: 1_600_000,
+          source: withPdf,
+          internalDate: new Date("2026-12-15T09:00:00Z"),
+        },
+      ],
+    })
+    const out = await source(f, ENV, { maxMessageBytes: 5_000 }).fetchSince(
+      "INBOX",
+      0,
+    )
+    expect(out.skipped).toEqual([])
+    expect(out.mails).toHaveLength(1)
+    expect(out.mails[0]).toMatchObject({
+      messageId: "<pdf-offer@x>",
+      subject: "Offer of employment",
+      truncated: true,
+    })
+    expect(out.mails[0].from).toContain("hr@acme.example")
+    expect(out.mails[0].text).not.toContain("TEXT-AFTER-THE-PDF")
+    expect(JSON.stringify(out)).not.toMatch(/eHh4/)
+  })
+
+  it("only a prefix that cannot be parsed at all is skipped, with a code", async () => {
+    const f = fakeClient({
+      messages: [{ uid: 1, size: 9_000_000, source: mime() }, ok(2)],
+    })
+    const s = imapSource(ENV, {
+      createClient: (() => f.client) as never,
+      limits: { maxMessageBytes: 2_000 },
+      parse: async (buf: Buffer) => {
+        if (buf.toString().includes("m1@acme")) throw new Error("cannot parse")
+        return parseRawMessage(buf)
+      },
+    })
+    const out = await s.fetchSince("INBOX", 0)
+    expect(out.skipped).toEqual([{ uid: 1, code: "message_unreadable" }])
+    expect(out.mails.map((m) => m.uid)).toEqual([2])
+  })
+})
+
+describe("batches: a small first batch that grows when it was quick", () => {
+  const many = (n: number) => Array.from({ length: n }, (_, i) => ok(i + 1))
+
+  it("the first read starts with 25 and goes on to the limit when the first 25 were quick: the newest 100, oldest of them first", async () => {
+    const f = fakeClient({ messages: many(300) })
+    const out = await source(f).fetchSince("INBOX", 0)
+    expect(out.mails).toHaveLength(100)
+    expect(out.mails[0].uid).toBe(201)
+    expect(out.mails[99].uid).toBe(300)
+    const sizeCalls = f.calls.filter((c) => c.name === "fetchAll")
+    expect(String(sizeCalls[0].args[0]).split(",")).toHaveLength(25)
+    // The first batch was quick: the rest goes in one batch.
+    expect(sizeCalls).toHaveLength(2)
+    expect(String(sizeCalls[1].args[0]).split(",")).toHaveLength(75)
+  })
+
+  it("when the first batch was slow it stops there, with more waiting", async () => {
+    const f = fakeClient({ messages: many(300), latency: () => 8 })
+    const out = await source(f, ENV, { quickBatchMs: 50 }).fetchSince(
+      "INBOX",
+      0,
+    )
+    expect(out.mails).toHaveLength(25)
+    expect(out.more).toBe(true)
+    expect(out.lastUid).toBe(out.mails[24].uid)
+  })
+
+  it("after a cursor it reads the oldest first and the next run continues from the cursor", async () => {
+    const f = fakeClient({ messages: many(300) })
+    const out = await source(f).fetchSince("INBOX", 10)
+    expect(out.mails[0].uid).toBe(11)
+    expect(out.mails).toHaveLength(100)
+    expect(out.more).toBe(true)
+    expect(out.lastUid).toBe(110)
+  })
+})
+
+describe("the addresses and the headers that say 'automatic'", () => {
+  it("Delivered-To and X-Original-To come FIRST, so 10,000 recipients cannot push the alias out", async () => {
+    const recipients = Array.from(
+      { length: 10_000 },
+      (_, i) => `u${i}@x.com`,
+    ).join(", ")
+    const p = await parseRawMessage(
+      mime({
+        to: recipients,
+        cc: recipients,
+        deliveredTo: "saad+abc123@example.com",
+        xOriginalTo: "saad+abc123@example.com",
+      }),
+    )
+    expect(p.to.length).toBeLessThanOrEqual(50)
+    expect(p.to.slice(0, 2)).toEqual([
+      "saad+abc123@example.com",
+      "saad+abc123@example.com",
+    ])
+  })
+
+  const withHeaders = (extra: string[]) =>
+    Buffer.from(
+      [
+        "From: a@b.com",
+        "To: saad+abc123@example.com",
+        "Message-ID: <h@x>",
+        "Subject: Hi",
+        ...extra,
+        "",
+        "Body",
+      ].join("\r\n"),
+    )
+
+  it.each([
+    ["Auto-Submitted: auto-replied"],
+    ["Auto-Submitted: auto-generated"],
+    ["X-Autoreply: yes"],
+    ["X-Autorespond: yes"],
+    ["Precedence: bulk"],
+    ["Precedence: list"],
+    ["Precedence: junk"],
+    ["List-Unsubscribe: <mailto:u@x.com>"],
+  ])("%s marks the mail as automatic", async (header) => {
+    expect((await parseRawMessage(withHeaders([header]))).auto).toBe(true)
+  })
+
+  it("a person's mail is not marked: no such header, Auto-Submitted: no, Precedence: first-class", async () => {
+    expect((await parseRawMessage(withHeaders([]))).auto).toBe(false)
+    expect(
+      (await parseRawMessage(withHeaders(["Auto-Submitted: no"]))).auto,
+    ).toBe(false)
+    expect(
+      (await parseRawMessage(withHeaders(["Precedence: first-class"]))).auto,
+    ).toBe(false)
+  })
+
+  it("fetchSince passes the mark on, and leaves it off for an ordinary mail", async () => {
+    const f = fakeClient({
+      messages: [
+        {
+          uid: 1,
+          size: 200,
+          source: withHeaders(["Auto-Submitted: auto-replied"]),
+        },
+        { uid: 2, size: 200, source: mime({ messageId: "<p@x>" }) },
+      ],
+    })
+    const out = await source(f).fetchSince("INBOX", 0)
+    expect(out.mails[0].auto).toBe(true)
+    expect(out.mails[1]).not.toHaveProperty("auto")
+  })
+})
+
+describe("folder names", () => {
+  it.each([
+    "INBOX,Junk Email",
+    "INBOX,Bulk",
+    "INBOX,Junk",
+    "INBOX,Spam",
+    "INBOX,[Gmail]/Spam",
+    "INBOX,[Google Mail]/Spam",
+    "Junk E-mail",
+  ])("%s is allowed", (list) => {
+    expect(() =>
+      source(fakeClient({}), { ...ENV, IMAP_FOLDERS: list }).folders(),
+    ).not.toThrow()
+  })
+
+  it.each([
+    "INBOX,Posta indesiderata",
+    "INBOX,[Gmail]/Posta indesiderata",
+    "INBOX,Courrier indésirable",
+    "INBOX,Sent",
+    "INBOX,Bulk Mail",
+  ])("%s is refused, loudly", (list) => {
+    expect(() =>
+      source(fakeClient({}), { ...ENV, IMAP_FOLDERS: list }).folders(),
+    ).toThrowError(expect.objectContaining({ code: "imap_folder_not_allowed" }))
+  })
+})
+
+describe("the settings are checked before anything else (before the lock)", () => {
+  it("checkImapSettings throws the coded error for a missing or bad setting, without creating a client", () => {
+    expect(() => checkImapSettings(ENV)).not.toThrow()
+    expect(() =>
+      checkImapSettings({ ...ENV, IMAP_HOST: "" } as NodeJS.ProcessEnv),
+    ).toThrowError(expect.objectContaining({ code: "imap_env_missing" }))
+    expect(() =>
+      checkImapSettings({ ...ENV, IMAP_PORT: "abc" } as NodeJS.ProcessEnv),
+    ).toThrowError(expect.objectContaining({ code: "imap_env_invalid" }))
+    expect(() =>
+      checkImapSettings({ ...ENV, IMAP_FOLDERS: "Sent" } as NodeJS.ProcessEnv),
+    ).toThrowError(expect.objectContaining({ code: "imap_folder_not_allowed" }))
+  })
+})
+
+describe("the client is only ever used through the allowed methods (recording Proxy)", () => {
+  it("a whole read touches nothing outside the list, and reads no flag", async () => {
+    const f = fakeClient({ messages: [1, 2, 3].map((u) => ok(u)), poison: [2] })
+    await source(f).uidValidity("INBOX")
+    await source(f).fetchSince("INBOX", 0)
+    const touched = new Set(f.accessed)
+    for (const p of touched) expect(ALLOWED_PROPERTIES.has(p), p).toBe(true)
+    for (const m of MUTATORS) expect(touched.has(m), m).toBe(false)
+  })
+
+  it("code that reached for a method outside the list would fail here (the guard itself works)", () => {
+    const f = fakeClient({})
+    expect(
+      () =>
+        (f.client as unknown as { messageFlagsAdd: unknown }).messageFlagsAdd,
+    ).toThrow(/not allowed/)
+    expect(() => (f.client as unknown as { append: unknown }).append).toThrow(
+      /not allowed/,
+    )
   })
 })

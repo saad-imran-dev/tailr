@@ -229,6 +229,10 @@ const WARNING_WORDS: Record<string, string> = {
   message_too_large: "a message was too large",
   message_unparsable: "a message could not be read",
   message_unreadable: "a message could not be read",
+  message_fetch_failed: "a message could not be fetched",
+  imap_connection_lost: "the connection dropped: sync again",
+  imap_timeout: "the server was slow: sync again",
+  lock_lost: "another sync took over",
   bad_mail: "a message could not be stored",
   no_message_id: "a message had no id",
   imap_folder_unavailable: "a folder is not on the server",
@@ -320,6 +324,7 @@ const SYNC_ERRORS: Record<string, string> = {
   imap_connect_failed:
     "Could not connect to the mail server. Check IMAP_HOST and IMAP_PORT.",
   imap_timeout: "The mail server took too long to answer.",
+  imap_tls_failed: "The mail server's certificate was not accepted.",
   imap_folder_not_allowed:
     "IMAP_FOLDERS may name INBOX and one spam folder only.",
   sync_failed: "The sync failed.",

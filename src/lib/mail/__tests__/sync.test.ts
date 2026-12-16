@@ -30,12 +30,17 @@ const { table, prismaMock, effects } = vi.hoisted(() => {
           where,
           data,
         }: {
-          where: { folder: string; uidValidity: { lt: string } }
+          where: { folder: string; uidValidity: { lt: string } | string }
           data: Partial<Row>
         }) => {
           const row = table.get(where.folder)
-          if (!row || !(row.uidValidity < where.uidValidity.lt))
-            return { count: 0 }
+          if (!row) return { count: 0 }
+          // Either "expired" (lt) or "still mine" (the exact token).
+          const ok =
+            typeof where.uidValidity === "string"
+              ? row.uidValidity === where.uidValidity
+              : row.uidValidity < where.uidValidity.lt
+          if (!ok) return { count: 0 }
           Object.assign(row, data)
           return { count: 1 }
         },
@@ -451,6 +456,35 @@ describe("before anything is touched", () => {
     ).rejects.toMatchObject({ code: "imap_env_missing" })
     expect(table.size).toBe(0)
   })
+
+  it("the settings are checked BEFORE the lock: a missing one touches the database not at all", async () => {
+    await expect(
+      syncMailbox({
+        env: {
+          APPLICATION_MAILBOX: "saad@example.com",
+          IMAP_USER: "u",
+          IMAP_PASSWORD: "p",
+        } as unknown as NodeJS.ProcessEnv,
+        now: () => NOW,
+      }),
+    ).rejects.toMatchObject({ code: "imap_env_missing" })
+    for (const fn of Object.values(prismaMock.mailSync)) {
+      expect(fn).not.toHaveBeenCalled()
+    }
+    await expect(
+      syncMailbox({
+        env: {
+          APPLICATION_MAILBOX: "saad@example.com",
+          IMAP_HOST: "h",
+          IMAP_USER: "u",
+          IMAP_PASSWORD: "p",
+          IMAP_FOLDERS: "Sent",
+        } as unknown as NodeJS.ProcessEnv,
+        now: () => NOW,
+      }),
+    ).rejects.toMatchObject({ code: "imap_folder_not_allowed" })
+    expect(prismaMock.mailSync.create).not.toHaveBeenCalled()
+  })
 })
 
 describe("one sync at a time", () => {
@@ -534,5 +568,117 @@ describe("one sync at a time", () => {
     const { source } = fakeSource({ INBOX: { fetch: () => result([]) } })
     await syncMailbox(deps(source))
     expect([...table.keys()]).not.toContain("__sync_lock__")
+  })
+})
+
+describe("the lock lasts, and is kept alive while the run goes on", () => {
+  const expiryOf = () => {
+    const row = table.get("__sync_lock__")
+    return row ? Date.parse(row.uidValidity.split("|")[0]) : Number.NaN
+  }
+
+  it("the lock is good for 10 minutes", async () => {
+    let seen = Number.NaN
+    const { source } = fakeSource({
+      INBOX: {
+        fetch: () => {
+          seen = expiryOf()
+          return result([])
+        },
+      },
+    })
+    await syncMailbox(deps(source))
+    expect(seen - NOW.getTime()).toBe(10 * 60_000)
+  })
+
+  it("it is renewed before each message, so a long run keeps it", async () => {
+    let t = NOW.getTime()
+    const clock = () => new Date(t)
+    const expiries: number[] = []
+    effects.recordMail.mockImplementation(async () => {
+      expiries.push(expiryOf())
+      t += 100_000
+      return stored()
+    })
+    const { source } = fakeSource({ INBOX: { fetch: () => result([1, 2, 3]) } })
+    await syncMailbox(
+      deps(source, { now: clock, limits: { overallMs: 10_000_000 } }),
+    )
+    expect(expiries).toHaveLength(3)
+    expect(expiries[1]).toBeGreaterThan(expiries[0])
+    expect(expiries[2]).toBeGreaterThan(expiries[1])
+    expect(table.has("__sync_lock__")).toBe(false)
+  })
+
+  it("if the lock was taken over in the meantime, the run stops at once and does not touch the other run's lock", async () => {
+    effects.recordMail.mockImplementation(async () => {
+      // Someone else holds it now.
+      table.set("__sync_lock__", {
+        id: "l",
+        folder: "__sync_lock__",
+        uidValidity: `${new Date(NOW.getTime() + 600_000).toISOString()}|other`,
+        lastUid: 0,
+      })
+      return stored()
+    })
+    const { source } = fakeSource({ INBOX: { fetch: () => result([1, 2, 3]) } })
+    const out = await syncMailbox(deps(source))
+    expect(effects.recordMail).toHaveBeenCalledTimes(1)
+    expect(out.folders[0].warnings).toContain("lock_lost")
+    expect(out.folders[0].complete).toBe(false)
+    expect(table.get("INBOX")?.lastUid).toBe(1)
+    // The other run's lock is still there: ours was not released over it.
+    expect(table.get("__sync_lock__")?.uidValidity).toMatch(/\|other$/)
+    expect(effects.markStale).not.toHaveBeenCalled()
+  })
+})
+
+describe("what the source passes on", () => {
+  it("an automatic or bulk mark reaches recordMail, and a plain mail has none", async () => {
+    const { source } = fakeSource({
+      INBOX: {
+        fetch: () => ({
+          ...result([1, 2]),
+          mails: [{ ...mail(1), auto: true as const }, mail(2)],
+        }),
+      },
+    })
+    await syncMailbox(deps(source))
+    expect(effects.recordMail.mock.calls[0][0]).toMatchObject({ auto: true })
+    expect(effects.recordMail.mock.calls[1][0].auto).toBeUndefined()
+  })
+
+  it("a read that stopped early still has its messages stored and the cursor after them; the code is a warning, and more is waiting", async () => {
+    const { source } = fakeSource({
+      INBOX: {
+        fetch: () => ({
+          ...result([1, 2]),
+          more: true,
+          warning: "imap_connection_lost",
+        }),
+      },
+    })
+    const out = await syncMailbox(deps(source))
+    expect(effects.recordMail).toHaveBeenCalledTimes(2)
+    expect(out.folders[0].warnings).toContain("imap_connection_lost")
+    expect(out.folders[0].complete).toBe(false)
+    expect(table.get("INBOX")).toMatchObject({ lastUid: 2, uidValidity: "100" })
+    // And the next folder and the stale pass still run.
+    expect(effects.markStale).toHaveBeenCalled()
+  })
+
+  it("a message skipped because the server could not give it moves the cursor past it", async () => {
+    const { source } = fakeSource({
+      INBOX: {
+        fetch: () =>
+          result([1, 3], {
+            skipped: [{ uid: 2, code: "message_fetch_failed" }],
+            lastUid: 3,
+          }),
+      },
+    })
+    const out = await syncMailbox(deps(source))
+    expect(out.folders[0].warnings).toContain("message_fetch_failed")
+    expect(table.get("INBOX")?.lastUid).toBe(3)
   })
 })
