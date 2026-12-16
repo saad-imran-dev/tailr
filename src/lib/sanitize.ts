@@ -1,32 +1,334 @@
 import type { IngestConfig } from "./ingest-config"
 
+// This is the privacy barrier between employer data and an external model: a
+// miss is a leak, so every rule below errs towards redacting too much.
+//
+// Blocked client names (case-, accent-, width- and zero-width-insensitive):
+//   - A name is split into its letter/digit parts, which may be joined by up to
+//     8 non-alphanumeric characters (or none): "Acme Corp" also matches
+//     "acme-corp", "ACME_CORP", "acme.corp" and "AcmeCorp".
+//   - THRESHOLD rule. A name whose parts total 5 or more characters matches as
+//     a SUBSTRING, and the whole surrounding word is redacted ("AcmeCorporation",
+//     "MyAcmeCorpService"). A shorter name ("Acme", "AT&T", "Corp") only matches
+//     as a word: it may be followed by a separator, a digit, a plural "s" or a
+//     camelCase / UPPER_SNAKE continuation, and may be preceded by a separator or
+//     a camelCase start, but not sit inside a lowercase word.
+//   - False-positive trade-off: with "Acme" and "Corp" blocked, "acne",
+//     "academy" and "corporate" are left alone, while "Acme", "acme_x",
+//     "AcmeIntegration", "Corp." and "corp-dev" are redacted. A short name that is
+//     lowercase and glued to other lowercase letters ("acmeist") is not caught.
+//     A long common-word name (say "Chase") is a substring match and also
+//     redacts "purchase": list such names knowing that.
+// The placeholder and "[redacted]" are never matched again, so a second pass
+// over already sanitised text changes nothing.
+
 const REDACTED = "[redacted]"
 const CLIENT_PLACEHOLDER = "an insurance carrier client"
-
-// Order matters: whole PEM blocks and known token shapes go before the generic
-// key/value rule so the generic rule never sees half-redacted secrets.
-const SECRET_PATTERNS: RegExp[] = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
-  /AKIA[0-9A-Z]{16}/g,
-  /gh[pousr]_[A-Za-z0-9]+/g,
-  /github_pat_[A-Za-z0-9_]+/g,
-  /\bBearer\s+[A-Za-z0-9\-._~+/]{8,}=*/gi,
-  /(?:api[_-]?key|secret|token|password)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|\S+)/gi,
-]
+const SUBSTRING_THRESHOLD = 5
+const MAX_JOINER = 8
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
-function blockedNamesPattern(names: string[]): RegExp | null {
-  const parts = names
-    .map((n) => n.trim())
-    .filter(Boolean)
-    .sort((a, b) => b.length - a.length)
-    .map((n) => n.split(/\s+/).map(escapeRegex).join("\\s+"))
-  if (parts.length === 0) return null
-  return new RegExp(
-    `(?<![\\p{L}\\p{N}_])(?:${parts.join("|")})(?![\\p{L}\\p{N}_])`,
-    "giu",
-  )
+// ---------------------------------------------------------------- secrets
+
+const isLetter = (c: string | undefined) => c !== undefined && /\p{L}/u.test(c)
+const isDigit = (c: string | undefined) => c !== undefined && /\p{N}/u.test(c)
+const isAlnum = (c: string | undefined) => isLetter(c) || isDigit(c)
+const isUpper = (c: string) => c !== c.toLowerCase()
+const isLower = (c: string) => c !== c.toUpperCase()
+
+type Rule = { re: RegExp; replace?: () => string }
+
+// Order matters: whole PEM blocks and known token shapes go before the generic
+// key/value rule so the generic rule never sees half-redacted secrets. Each
+// pattern starts with a literal, so none of them rescans the text from every
+// position (no quadratic backtracking on long inputs).
+const RULES: Rule[] = [
+  {
+    re: /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)/g,
+  },
+  // scheme://user:password@host: only the credentials are replaced.
+  { re: /:\/\/[^\s:/@]*:[^\s@/]+@/g, replace: () => `://${REDACTED}@` },
+  { re: /\beyJ[\w-]+\.[\w-]+\.[\w-]*/g },
+  { re: /\bA(?:KIA|SIA)[0-9A-Z]{16}/g },
+  { re: /gh[pousr]_[A-Za-z0-9]+/g },
+  { re: /github_pat_[A-Za-z0-9_]+/g },
+  { re: /glpat-[A-Za-z0-9_-]{20,}/g },
+  { re: /\bsk-ant-[A-Za-z0-9_-]+/g },
+  { re: /\bsk-[A-Za-z0-9_-]{16,}/g },
+  { re: /\b[sr]k_(?:live|test)_[A-Za-z0-9]+/g },
+  { re: /\bxox[abposr]-[A-Za-z0-9-]+/g },
+  { re: /\bxapp-[A-Za-z0-9-]+/g },
+  { re: /\bnpm_[A-Za-z0-9]{36}/g },
+  { re: /\bAIza[A-Za-z0-9_-]{35}/g },
+  {
+    re: /\bAuthorization\b["']?\s*[:=]\s*(?:Basic|Bearer|Digest|Negotiate)\s+[^\s"']+/gi,
+  },
+  { re: /\bBearer:?\s+[A-Za-z0-9\-._~+/]{8,}=*/gi },
+  // Base64 credentials after "Basic" must contain a digit, so "Basic understanding"
+  // is not mistaken for one.
+  { re: /\bBasic\s+(?=[A-Za-z0-9+/]*\d)[A-Za-z0-9+/]{8,}={0,2}/g },
+]
+
+// "<identifier containing a secret-ish word> = value", including snake_case
+// (aws_secret_access_key, DB_PASS, SECRET_KEY) and camelCase (dbPassword). Done
+// as a scan over identifiers, not one big regex, so a long run of look-alike
+// text stays linear.
+const KEYWORD =
+  /api[_-]?key|secret|token|passw(?:or)?d|passphrase|pass|pwd|credentials?|private[_-]?key|access[_-]?key/gi
+const SHORT_KEYWORD = /^(?:pass|pwd)$/i
+
+function hasSecretWord(ident: string): boolean {
+  const allCaps = ident === ident.toUpperCase()
+  for (const m of ident.matchAll(KEYWORD)) {
+    const word = m[0]
+    const a = m.index ?? 0
+    const b = a + word.length
+    const prev = ident[a - 1]
+    const next = ident[b]
+    // "pass" and "pwd" are short enough to sit inside ordinary words ("compass",
+    // "passport"), so they need a word edge; the longer words do not (accesstoken).
+    const leftOk =
+      !SHORT_KEYWORD.test(word) ||
+      prev === undefined ||
+      !isLetter(prev) ||
+      (isUpper(word[0]) && isLower(prev))
+    // "secretary" is not a secret; "secret_key", "secretKey" and "SECRETKEY" are.
+    const rightOk =
+      next === undefined ||
+      !isLetter(next) ||
+      (isUpper(next) && (isLower(word[word.length - 1]) || allCaps))
+    if (leftOk && rightOk) return true
+  }
+  return false
+}
+const IDENTIFIER = /[A-Za-z0-9_-]+/g
+const ASSIGN = /["']?\s*(?::=|=>|[:=])\s*/y
+const VALUE = /"(?:[^"\\\n]|\\.){0,2000}"|'(?:[^'\\\n]|\\.){0,2000}'|\S+/y
+
+function redactAssignments(text: string, onHit: () => void): string {
+  let out = ""
+  let last = 0
+  for (const id of text.matchAll(IDENTIFIER)) {
+    const ident = id[0]
+    if (!hasSecretWord(ident)) continue
+    const start = id.index ?? 0
+    if (start < last) continue // inside a value that was already consumed
+    ASSIGN.lastIndex = start + ident.length
+    if (!ASSIGN.exec(text)) continue
+    VALUE.lastIndex = ASSIGN.lastIndex
+    const value = VALUE.exec(text)
+    if (!value) continue
+    // A value an earlier rule already redacted is not a new finding.
+    if (value[0] !== REDACTED) {
+      out += text.slice(last, start) + REDACTED
+      onHit()
+    } else {
+      out += text.slice(last, VALUE.lastIndex)
+    }
+    last = VALUE.lastIndex
+  }
+  return out + text.slice(last)
+}
+
+// ------------------------------------------------------------------ names
+
+// A few look-alikes that NFKD does not fold, and common Cyrillic/Greek letters
+// that look like Latin ones. Best effort, for text pasted from other sources.
+const FOLD: Record<string, string> = {
+  ß: "ss",
+  æ: "ae",
+  œ: "oe",
+  ø: "o",
+  đ: "d",
+  ł: "l",
+  ı: "i",
+  а: "a",
+  с: "c",
+  е: "e",
+  о: "o",
+  р: "p",
+  х: "x",
+  у: "y",
+  і: "i",
+  ѕ: "s",
+  ј: "j",
+  ο: "o",
+}
+
+function foldChar(ch: string): string {
+  if (ch.charCodeAt(0) < 128) return ch.toLowerCase()
+  const lower = [...ch.toLowerCase()].map((c) => FOLD[c] ?? c).join("")
+  // NFKD splits accents off and folds full-width forms; then drop combining
+  // marks and invisible format characters (zero-width space and joiners, BOM...).
+  return lower
+    .normalize("NFKD")
+    .replace(/[\p{M}\p{Cf}]/gu, "")
+    .toLowerCase()
+}
+
+// The text as the matcher sees it, with each skeleton character mapped back to
+// the span of the original text it came from.
+type Skeleton = { text: string; start: number[]; end: number[] }
+
+// Percent-escapes (Acme%20Corp, Z%C3%BCrich in a URL) are decoded, and HTML
+// entities (AT&amp;T, Acme&nbsp;Corp) read as a separator, so a name in a link
+// or in escaped markup is still found.
+const PERCENT_RUN = /(?:%[0-9a-fA-F]{2})+/y
+const ENTITY = /&(?:[a-zA-Z][a-zA-Z0-9]{1,31}|#\d{1,7}|#[xX][0-9a-fA-F]{1,6});/y
+
+function skeleton(src: string): Skeleton {
+  let text = ""
+  const start: number[] = []
+  const end: number[] = []
+  const emit = (folded: string, from: number, to: number) => {
+    for (let k = 0; k < folded.length; k++) {
+      start.push(from)
+      end.push(to)
+    }
+    text += folded
+  }
+
+  let i = 0
+  while (i < src.length) {
+    const unit = src[i]
+    let match: RegExpExecArray | null = null
+    if (unit === "%") {
+      PERCENT_RUN.lastIndex = i
+      match = PERCENT_RUN.exec(src)
+    } else if (unit === "&") {
+      ENTITY.lastIndex = i
+      match = ENTITY.exec(src)
+    }
+    if (match) {
+      let folded = " "
+      if (unit === "%") {
+        try {
+          folded = [...decodeURIComponent(match[0])].map(foldChar).join("")
+        } catch {
+          folded = " " // not valid UTF-8: keep it as a separator
+        }
+      }
+      emit(folded, i, i + match[0].length)
+      i += match[0].length
+      continue
+    }
+    const ch = String.fromCodePoint(src.codePointAt(i) ?? 0)
+    emit(foldChar(ch), i, i + ch.length)
+    i += ch.length
+  }
+  return { text, start, end }
+}
+
+type NamePattern = { re: RegExp; substring: boolean }
+
+function compileNames(names: string[]): NamePattern[] {
+  const out: { pattern: NamePattern; length: number }[] = []
+  for (const name of names) {
+    const parts = skeleton(name)
+      .text.split(/[^\p{L}\p{N}]+/u)
+      .filter(Boolean)
+    if (parts.length === 0) continue
+    const length = parts.join("").length
+    out.push({
+      length,
+      pattern: {
+        re: new RegExp(
+          parts.map(escapeRegex).join(`[^\\p{L}\\p{N}]{0,${MAX_JOINER}}`),
+          "gu",
+        ),
+        substring: length >= SUBSTRING_THRESHOLD,
+      },
+    })
+  }
+  return out.sort((a, b) => b.length - a.length).map((o) => o.pattern)
+}
+
+// Offsets of the exact placeholder and "[redacted]" in the original text.
+function protectedSpans(text: string): [number, number][] {
+  const spans: [number, number][] = []
+  for (const needle of [CLIENT_PLACEHOLDER, REDACTED]) {
+    for (
+      let at = text.indexOf(needle);
+      at !== -1;
+      at = text.indexOf(needle, at + needle.length)
+    ) {
+      spans.push([at, at + needle.length])
+    }
+  }
+  return spans
+}
+
+function findNameSpans(src: string, names: NamePattern[]): [number, number][] {
+  const sk = skeleton(src)
+  const orig = (k: number) => src.slice(sk.start[k], sk.end[k])
+  const spans: [number, number][] = []
+
+  // True when position k (the first character after, or of, a match) begins a
+  // new word: end of text, a non-letter, or a camelCase / acronym break.
+  const breaksBefore = (k: number): boolean => {
+    if (k === 0 || !isLetter(sk.text[k - 1]) || !isLetter(sk.text[k]))
+      return true
+    return isUpper(orig(k)) && isLower(orig(k - 1))
+  }
+  const breaksAfter = (k: number): boolean => {
+    if (k >= sk.text.length || !isLetter(sk.text[k])) return true
+    const next = orig(k)
+    if (!isUpper(next)) return false
+    const prev = orig(k - 1)
+    if (!isUpper(prev)) return true // acmeIntegration
+    return k + 1 < sk.text.length && isLower(orig(k + 1)) // ACMEIntegration
+  }
+
+  for (const { re, substring } of names) {
+    re.lastIndex = 0
+    for (let m = re.exec(sk.text); m; m = re.exec(sk.text)) {
+      let a = m.index
+      let b = a + m[0].length
+      if (substring) {
+        // Redact the whole word around the match.
+        while (a > 0 && isAlnum(sk.text[a - 1])) a--
+        while (b < sk.text.length && isAlnum(sk.text[b])) b++
+      } else {
+        const plural = sk.text[b] === "s" && breaksAfter(b + 1)
+        if (!breaksBefore(a) || !(breaksAfter(b) || plural)) {
+          // Not a whole word here; a later, overlapping match may still be one.
+          re.lastIndex = m.index + 1
+          continue
+        }
+        if (plural) b++
+        while (b < sk.text.length && isDigit(sk.text[b])) b++
+      }
+      spans.push([sk.start[a], sk.end[b - 1]])
+    }
+  }
+  return spans
+}
+
+function redactNames(
+  text: string,
+  names: NamePattern[],
+  onHit: () => void,
+): string {
+  if (names.length === 0) return text
+  const guards = protectedSpans(text)
+  const spans = findNameSpans(text, names)
+    .filter(([s, e]) => !guards.some(([gs, ge]) => s < ge && e > gs))
+    .sort((x, y) => x[0] - y[0] || y[1] - x[1])
+
+  let out = ""
+  let last = 0
+  for (const [s, e] of spans) {
+    if (s < last) {
+      // Overlaps the span just replaced: extend it instead of leaving a tail.
+      last = Math.max(last, e)
+      continue
+    }
+    out += text.slice(last, s) + CLIENT_PLACEHOLDER
+    onHit()
+    last = e
+  }
+  return out + text.slice(last)
 }
 
 export function sanitizeText(
@@ -34,24 +336,19 @@ export function sanitizeText(
   cfg: Pick<IngestConfig, "blockedClientNames">,
 ): { text: string; redacted: boolean } {
   let redacted = false
+  const hit = () => {
+    redacted = true
+  }
   let out = text
 
-  for (const pattern of SECRET_PATTERNS) {
-    out = out.replace(pattern, (match) => {
-      // A value that an earlier pattern already redacted is not a new finding.
-      if (/[:=]\s*\[redacted\]$/i.test(match)) return match
-      redacted = true
-      return REDACTED
+  for (const { re, replace } of RULES) {
+    out = out.replace(re, () => {
+      hit()
+      return replace ? replace() : REDACTED
     })
   }
-
-  const names = blockedNamesPattern(cfg.blockedClientNames)
-  if (names) {
-    out = out.replace(names, () => {
-      redacted = true
-      return CLIENT_PLACEHOLDER
-    })
-  }
+  out = redactAssignments(out, hit)
+  out = redactNames(out, compileNames(cfg.blockedClientNames), hit)
 
   return { text: out, redacted }
 }
