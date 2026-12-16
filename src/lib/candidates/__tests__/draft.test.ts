@@ -120,7 +120,9 @@ describe("draftCandidates output", () => {
     ])
     const [c] = await draftCandidates(input(), cfg, llm)
     expect(c.text).toBe("Built X for an insurance carrier client")
-    expect(c.skills).toEqual(["TypeScript", "an insurance carrier client"])
+    // "Acme Corp" as a skill becomes the placeholder, and a skill that is only the
+    // placeholder is dropped
+    expect(c.skills).toEqual(["TypeScript"])
     expect(c.redacted).toBe(true)
   })
 
@@ -241,5 +243,155 @@ describe("draftCandidates with the real wrapper", () => {
     const [c] = await draftCandidates(input(), cfg)
     expect(c.text).toBe("Cut errors")
     expect(create.mock.calls[0][0].messages[0].content).toContain("Add retries")
+  })
+})
+
+describe("draftCandidates final sanitising pass (m1)", () => {
+  it("never sends a blocked name split across a title and a body", async () => {
+    const llm = fakeLlm([
+      { text: "Built a portal", skills: [], itemIndexes: [0] },
+    ])
+    await draftCandidates(
+      input({
+        items: [{ title: "Integrate Acme", body: "Corp portal", ref: ref(1) }],
+        stats: {},
+      }),
+      cfg,
+      llm,
+    )
+    const sent = llm.mock.calls[0][0]
+    const prompt = `${sent.system}\n${sent.user}`
+    expect(prompt).not.toMatch(/acme\s+corp/i)
+    expect(sent.user).toContain("an insurance carrier client")
+  })
+
+  it("flags redacted when only the final pass changed something", async () => {
+    const out = await draftCandidates(
+      input({
+        items: [{ title: "Integrate Acme", body: "Corp portal", ref: ref(1) }],
+        stats: {},
+      }),
+      cfg,
+      fakeLlm([{ text: "Built a portal", skills: [], itemIndexes: [0] }]),
+    )
+    expect(out[0].redacted).toBe(true)
+  })
+})
+
+describe("draftCandidates numbers (I1)", () => {
+  const draft = (text: string, onWarning?: (m: string) => void) =>
+    draftCandidates(
+      input({
+        items: [
+          {
+            title: "Cut latency 12% on 3 services",
+            body: "Handled 1,200 req/s",
+            ref: ref(1),
+          },
+        ],
+        stats: { prs: 7, hours: "2.5h" },
+      }),
+      cfg,
+      fakeLlm([{ text, skills: [], itemIndexes: [0] }]),
+      onWarning,
+    )
+
+  it("drops a bullet with numbers that are not in the input, and counts it", async () => {
+    const warn = vi.fn()
+    const out = await draft("Cut latency by 73% for 2M users", warn)
+    expect(out).toEqual([])
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalledWith(
+      "1 candidate(s) dropped: numbers not found in the input",
+    )
+  })
+
+  it("keeps a bullet whose numbers all appear in the input", async () => {
+    const warn = vi.fn()
+    const out = await draft(
+      "Cut latency by 12% across 3 services at 1,200 req/s in 7 PRs over 2.5h",
+      warn,
+    )
+    expect(out).toHaveLength(1)
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it("keeps a bullet with no numbers", async () => {
+    const warn = vi.fn()
+    expect(await draft("Reduced latency across services", warn)).toHaveLength(1)
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it("drops a bullet when only some numbers are in the input", async () => {
+    expect(await draft("Cut latency by 12% for 2M users")).toEqual([])
+  })
+
+  it("does not count the item numbers [0] or [1] as input numbers", async () => {
+    expect(await draft("Shipped 1 of 2 changes")).toEqual([])
+  })
+
+  it("reads suffixes and decimals: 2.5h is kept, 2.5k is not", async () => {
+    expect(await draft("Saved 2.5h per week")).toHaveLength(1)
+    expect(await draft("Saved 2.5k per week")).toEqual([])
+  })
+
+  it("counts every dropped bullet in one message", async () => {
+    const warn = vi.fn()
+    const out = await draftCandidates(
+      input(),
+      cfg,
+      fakeLlm([
+        { text: "Cut errors by 99%", skills: [], itemIndexes: [0] },
+        { text: "Served 5M requests", skills: [], itemIndexes: [0] },
+        { text: "Added retries", skills: [], itemIndexes: [0] },
+      ]),
+      warn,
+    )
+    expect(out.map((c) => c.text)).toEqual(["Added retries"])
+    expect(warn).toHaveBeenCalledWith(
+      "2 candidate(s) dropped: numbers not found in the input",
+    )
+  })
+
+  it("works without a callback", async () => {
+    expect(await draft("Cut latency by 73%")).toEqual([])
+  })
+})
+
+describe("draftCandidates duplicates and skills", () => {
+  it("collapses bullets with the same text, keeping the first and merging refs", async () => {
+    const out = await draftCandidates(
+      input(),
+      cfg,
+      fakeLlm([
+        { text: "Added retries", skills: ["A"], itemIndexes: [0] },
+        { text: "Added retries", skills: ["B"], itemIndexes: [1, 0] },
+        { text: "Added metrics", skills: [], itemIndexes: [1] },
+      ]),
+    )
+    expect(out.map((c) => c.text)).toEqual(["Added retries", "Added metrics"])
+    expect(new Set(out.map((c) => c.id)).size).toBe(2)
+    expect(out[0].skills).toEqual(["A"])
+    expect(out[0].sourceRefs.map((r) => r.ref).sort()).toEqual(["PR-1", "PR-2"])
+  })
+
+  it("drops a skill that contains the redaction placeholder", async () => {
+    const out = await draftCandidates(
+      input(),
+      cfg,
+      fakeLlm([
+        {
+          text: "Added retries",
+          skills: [
+            "TypeScript",
+            "Acme Corp billing",
+            "[redacted]",
+            "an insurance carrier client API",
+          ],
+          itemIndexes: [0],
+        },
+      ]),
+    )
+    expect(out[0].skills).toEqual(["TypeScript"])
   })
 })

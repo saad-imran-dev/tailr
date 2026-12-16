@@ -287,7 +287,9 @@ async function buildFile(deps: GenerateDeps): Promise<{
   let drafted = 0
   for (const theme of themes) {
     try {
-      const candidates = await draft(theme.input, cfg)
+      const candidates = await draft(theme.input, cfg, undefined, (w) =>
+        warnings.push(w),
+      )
       drafted += candidates.length
       for (const candidate of candidates) {
         if (!decided.has(candidate.id) && !byId.has(candidate.id)) {

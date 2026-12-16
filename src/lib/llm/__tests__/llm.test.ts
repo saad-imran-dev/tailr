@@ -37,7 +37,11 @@ describe("completeJson", () => {
   it("calls the SDK with the default model and max_tokens 2000", async () => {
     reply('{"answer": 42}')
     expect(await completeJson(req)).toEqual({ answer: 42 })
-    expect(ctor).toHaveBeenCalledWith({ apiKey: "test-key" })
+    expect(ctor).toHaveBeenCalledWith({
+      apiKey: "test-key",
+      maxRetries: 2,
+      timeout: 60_000,
+    })
     expect(create).toHaveBeenCalledWith({
       model: "claude-sonnet-5-5",
       max_tokens: 2000,

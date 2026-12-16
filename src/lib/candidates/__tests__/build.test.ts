@@ -213,6 +213,31 @@ describe("generateCandidates", () => {
     expect(out.candidates.map((c) => c.id)).toEqual(["E:keep"])
   })
 
+  it("adds the drafting warning (a count only) to the file's warnings", async () => {
+    const draft = vi.fn(
+      async (
+        input: ThemeInput,
+        _cfg?: IngestConfig,
+        _llm?: unknown,
+        onWarning?: (m: string) => void,
+      ) => {
+        onWarning?.("2 candidate(s) dropped: numbers not found in the input")
+        return [cand(input.theme, "ok")]
+      },
+    )
+    const out = await generateCandidates({
+      shortcut: summaryOf([story(1, { epic: "E" })]),
+      github: [],
+      cfg: cfg(),
+      decided: [],
+      draft: draft as never,
+      now: NOW,
+    })
+    expect(out.warnings).toContain(
+      "2 candidate(s) dropped: numbers not found in the input",
+    )
+  })
+
   it("adds one warning for a theme whose drafting throws and keeps the others", async () => {
     const draft = fakeDraft((i) => {
       if (i.theme === "Bad")
