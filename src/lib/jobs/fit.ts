@@ -220,7 +220,9 @@ const KNOWN_TECH = new Set(
   docker kubernetes terraform ansible aws azure gcp react angular vue svelte nextjs nuxt nodejs express
   django flask spring rails laravel sql mysql postgresql mongodb redis kafka rabbitmq elasticsearch
   cassandra oracle sqlite linux git graphql jenkins typescript javascript prisma sequelize typeorm
-  hibernate spark airflow nosql`
+  hibernate spark airflow nosql snowflake tableau selenium cypress playwright pandas numpy
+  tensorflow pytorch scikit sklearn gradle maven dynamodb dbt databricks salesforce symfony fastapi
+  grpc datadog grafana prometheus`
     .split(/\s+/)
     .filter(Boolean),
 )
@@ -594,8 +596,12 @@ function askedLevel(text: string): number {
   const code = /\b([abc][12])\b/.exec(text)
   if (code) return CEFR_LABELS.indexOf(code[1].toUpperCase()) + 1
   if (/native|mother tongue|madrelingua|bilingual/.test(text)) return 6
-  if (/fluent|fluency|advanced|proficient/.test(text)) return 5
-  if (/professional/.test(text)) return 4
+  // C1: very good and excellent are read like fluent; "very good" is tested before
+  // "good" (B1) below.
+  if (/fluent|fluency|advanced|proficient|very good|excellent/.test(text))
+    return 5
+  // B2: "business-level Italian" and "Business English" mean working-professional
+  if (/business|professional/.test(text)) return 4
   if (/working knowledge|good|conversational|intermediate/.test(text)) return 3
   if (/basic|elementary|beginner/.test(text)) return 2
   return 0
