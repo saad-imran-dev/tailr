@@ -37,3 +37,6 @@ yarn-error.log*
 
 # Vercel
 .vercel
+
+# Saved CV / cover letter output
+saved
