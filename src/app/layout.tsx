@@ -65,6 +65,12 @@ export default function RootLayout({ children }: { children: ReactNode }) {
               Inbox
             </Link>
             <Link
+              href="/insights"
+              className="text-sm text-gray-700 hover:text-black"
+            >
+              Insights
+            </Link>
+            <Link
               href="/generate"
               className="text-sm text-gray-700 hover:text-black"
             >
