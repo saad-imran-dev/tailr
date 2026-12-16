@@ -3,6 +3,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { describe, expect, it } from "vitest"
 import {
+  LEADING_STAR_MESSAGE,
   MISSING_BLOCKLIST_MESSAGE,
   MISSING_CONFIG_MESSAGE,
   UNUSABLE_NAME_MESSAGE,
@@ -265,5 +266,61 @@ describe("ingest.config.example.json", () => {
     expect(requireIngestConfig(example).blockedClientNames).toContain("Acme*")
     const raw = JSON.parse(readFileSync(example, "utf8"))
     expect(JSON.stringify(raw._note)).toMatch(/trailing \*/)
+  })
+})
+
+describe("requireIngestConfig: a leading * is a mistyped marker", () => {
+  it.each([["*Acme"], [" *Acme"], ["*Acme*"], ["\t*Acme Corp"], ["**Acme"]])(
+    "rejects %j with a fixed message",
+    (name) => {
+      const path = writeConfig(
+        JSON.stringify({ blockedClientNames: ["Globex", name] }),
+      )
+      expect(() => requireIngestConfig(path)).toThrow(LEADING_STAR_MESSAGE)
+    },
+  )
+
+  it("does not echo the name, and says to write the star at the end", () => {
+    const path = writeConfig(
+      JSON.stringify({ blockedClientNames: ["*SecretClient"] }),
+    )
+    const err = (() => {
+      try {
+        requireIngestConfig(path)
+      } catch (e) {
+        return e as Error
+      }
+    })()
+    expect(err?.message).toBe(LEADING_STAR_MESSAGE)
+    expect(err?.message).not.toContain("SecretClient")
+    expect(LEADING_STAR_MESSAGE).toMatch(
+      /trailing \*|write the star at the end/,
+    )
+  })
+
+  it("a name that is only stars still gets the unusable-name message", () => {
+    for (const name of ["*", "**", " * "]) {
+      const path = writeConfig(JSON.stringify({ blockedClientNames: [name] }))
+      expect(() => requireIngestConfig(path)).toThrow(UNUSABLE_NAME_MESSAGE)
+    }
+  })
+
+  it("accepts a trailing star, a star inside a name and no star at all", () => {
+    const path = writeConfig(
+      JSON.stringify({
+        blockedClientNames: ["Acme*", "Ac*me", "Globex", "Acme *"],
+      }),
+    )
+    expect(requireIngestConfig(path).blockedClientNames).toEqual([
+      "Acme*",
+      "Ac*me",
+      "Globex",
+      "Acme *",
+    ])
+  })
+
+  it("is only checked by requireIngestConfig", () => {
+    const path = writeConfig(JSON.stringify({ blockedClientNames: ["*Acme"] }))
+    expect(loadIngestConfig(path).blockedClientNames).toEqual(["*Acme"])
   })
 })

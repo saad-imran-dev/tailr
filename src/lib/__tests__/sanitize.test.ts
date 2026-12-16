@@ -875,3 +875,244 @@ describe("invisible and numeric entities", () => {
     expect(run(text, ["Acme"])).toEqual({ text, redacted: false })
   })
 })
+
+describe("every URL credential in a token (R1)", () => {
+  const none = { blockedClientNames: [] as string[] }
+  const clean = (text: string) => sanitizeText(text, none)
+
+  it.each([
+    [
+      "https://proxy/?url=https://admin:pw@db.internal",
+      "https://proxy/?url=https://[redacted]@db.internal",
+    ],
+    [
+      "https://a.com/r?to=postgres://admin:s3cret@db",
+      "https://a.com/r?to=postgres://[redacted]@db",
+    ],
+    [
+      "https://app.x.com/oauth/callback?redirect_uri=https://svc:Sup3r@internal",
+      "https://app.x.com/oauth/callback?redirect_uri=https://[redacted]@internal",
+    ],
+    [
+      "[db](https://wiki.x.com/db)postgres://admin:pw@db",
+      "[db](https://wiki.x.com/db)postgres://[redacted]@db",
+    ],
+    [
+      "see:https://docs/x->postgres://admin:pw@db",
+      "see:https://docs/x->postgres://[redacted]@db",
+    ],
+  ])(
+    "redacts the credentials after an earlier plain URL in %s",
+    (text, expected) => {
+      expect(clean(text)).toEqual({ text: expected, redacted: true })
+    },
+  )
+
+  it("redacts a markdown link glued to a connection string, whatever the link host looks like", () => {
+    for (const text of [
+      "[x](https://a.example)postgres://admin:pw@db",
+      "[x](https://a.example/)postgres://admin:pw@db",
+      "<https://a.example>postgres://admin:pw@db",
+    ]) {
+      const out = clean(text)
+      expect(out.redacted).toBe(true)
+      expect(out.text).not.toMatch(/admin|pw@/)
+      expect(out.text).toContain("[redacted]@db")
+    }
+  })
+
+  it("redacts two credentialed URLs in one token, both secrets", () => {
+    for (const text of [
+      "postgres://a:b@h1,postgres://c:d@h2",
+      "amqp://u:p@h1,amqp://u2:p2@h2",
+      "https://x/?a=postgres://u1:secret1@h1&b=redis://:secret2@h2",
+    ]) {
+      const out = clean(text)
+      expect(out.redacted).toBe(true)
+      expect(out.text).not.toMatch(/secret|a:b|c:d|u:p|u2:p2|:p@|:p2@/)
+    }
+  })
+
+  it("redacts two credentialed URLs separated by spaces, each on its own", () => {
+    expect(clean("postgres://a:b@h1 and postgres://c:d@h2").text).toBe(
+      "postgres://[redacted]@h1 and postgres://[redacted]@h2",
+    )
+  })
+
+  it.each([
+    [
+      "https://x/y?u=postgres://u:ab/cd@host/db",
+      "https://x/y?u=postgres://[redacted]@host/db",
+    ],
+    [
+      "https://x/y?u=postgres://u:p@ss@host",
+      "https://x/y?u=postgres://[redacted]@host",
+    ],
+    [
+      "https://x/?r=https://svc:a/b@c@internal/path",
+      "https://x/?r=https://[redacted]@internal/path",
+    ],
+    ["https://x/?u=redis://:p/w@host", "https://x/?u=redis://[redacted]@host"],
+  ])(
+    "handles a password with / or @ in the second URL: %s",
+    (text, expected) => {
+      expect(clean(text)).toEqual({ text: expected, redacted: true })
+    },
+  )
+
+  it("leaves URLs without credentials untouched, including a second plain URL", () => {
+    for (const text of [
+      "https://proxy/?url=https://example.com/a",
+      "see https://a.com/x?next=https://b.com:8080/p@q",
+      "https://example.com/@scope/pkg?x=https://b.com/@y",
+      "https://github.com/org/repo/blob/main/a@b.ts?ref=https://x.example/c",
+      "git+ssh://git@github.com/org/repo.git",
+      "https://a.com/?next=ssh://git@github.com/org/repo.git",
+      "http://user@host/x?y=http://other@host2/z",
+      "https://example.com:8080/path@foo?then=http://example.org:9090/q@r",
+    ]) {
+      expect(clean(text)).toEqual({ text, redacted: false })
+    }
+  })
+
+  it.each([
+    [
+      "postgres://admin:hunter2@db.internal:5432/x",
+      "postgres://[redacted]@db.internal:5432/x",
+    ],
+    [
+      "mongodb+srv://u:p@cluster.x.net",
+      "mongodb+srv://[redacted]@cluster.x.net",
+    ],
+    ["redis://:pass@host", "redis://[redacted]@host"],
+    [
+      "https://user:p%40ss@example.com/path",
+      "https://[redacted]@example.com/path",
+    ],
+    ["jdbc:mysql://u:p@h/db", "jdbc:mysql://[redacted]@h/db"],
+    ["postgres://user:@host/db", "postgres://[redacted]@host/db"],
+    ["postgres://u:p@[::1]:5432/db", "postgres://[redacted]@[::1]:5432/db"],
+    ["postgres://u:2024@host", "postgres://[redacted]@host"],
+    ["postgres://u:ab/cd@host/db", "postgres://[redacted]@host/db"],
+    ["postgres://u:p@ss@host", "postgres://[redacted]@host"],
+    [
+      "postgres://u:p@ss@word@host:5432/db",
+      "postgres://[redacted]@host:5432/db",
+    ],
+  ])("still redacts %s (nothing regresses from ad69bb6)", (text, expected) => {
+    expect(clean(text)).toEqual({ text: expected, redacted: true })
+  })
+
+  it("a second pass over redacted output changes nothing", () => {
+    for (const text of [
+      "https://proxy/?url=https://admin:pw@db.internal",
+      "[x](https://a.example)postgres://admin:pw@db",
+      "postgres://a:b@h1,postgres://c:d@h2",
+    ]) {
+      const once = clean(text)
+      expect(clean(once.text)).toEqual({ text: once.text, redacted: false })
+    }
+  })
+
+  it("stays fast on long runs of :// with and without @", () => {
+    for (const text of [
+      `${"https://proxy/?url=".repeat(5_000)}https://u:p@h`,
+      "://x@".repeat(20_000),
+      `${"a://".repeat(25_000)}@`,
+      `${"://a:b".repeat(15_000)}@`,
+      "https://x/?u=".repeat(7_000),
+    ]) {
+      const started = performance.now()
+      clean(text)
+      expect(performance.now() - started).toBeLessThan(1000)
+    }
+  })
+})
+
+describe("long runs of percent escapes are linear (m1)", () => {
+  const timed = (text: string, names: string[]) => {
+    const started = performance.now()
+    const out = sanitizeText(text, { blockedClientNames: names })
+    return { out, ms: performance.now() - started }
+  }
+
+  it("1 MB of %XX escapes with a short blocked name finishes in under a second", () => {
+    const { out, ms } = timed("%61%63%6d%65".repeat(83_334), ["Acme"])
+    expect(ms).toBeLessThan(1000)
+    expect(out.redacted).toBe(false) // a glued lowercase run is not the word "Acme"
+  })
+
+  it("1 MB of escapes decoding to a long glued word is redacted whole under the * marker", () => {
+    const { out, ms } = timed("%61%63%6d%65".repeat(83_334), ["Acme*"])
+    expect(ms).toBeLessThan(1000)
+    expect(out.text).toBe(PH)
+  })
+
+  it.each([
+    ["100 KB", "%61%63%6d%65".repeat(8_334)],
+    ["200 KB", "%61%63%6d%65".repeat(16_667)],
+    ["1 MB of one escaped letter", "%41".repeat(333_334)],
+    ["1 MB of invalid bytes", "%FF".repeat(333_334)],
+    ["1 MB of truncated multi-byte leads", "%C3".repeat(333_334)],
+    ["1 MB of overlong and surrogate bytes", "%C0%80%ED%A0%80".repeat(66_667)],
+    ["1 MB of escaped zero-width spaces", "%E2%80%8B".repeat(111_112)],
+    ["1 MB of escaped u-umlauts", "%C3%BC".repeat(166_667)],
+    ["1 MB of escaped spaces", "%20".repeat(333_334)],
+    [
+      "1 MB of mixed valid and invalid",
+      "%41%FF%63%C3%6D%E2%80%65".repeat(41_667),
+    ],
+  ])(
+    "%s finishes in under a second with short and long names",
+    (_label, text) => {
+      for (const names of [["Acme"], ["Acme Corp", "Zürich", "AT&T*"]]) {
+        expect(timed(text, names).ms).toBeLessThan(1000)
+      }
+    },
+  )
+
+  it("reads the case of the decoded letter, not of the escape: x%41cme is xAcme", () => {
+    expect(run("x%41cme", ["Acme"])).toEqual({ text: `x${PH}`, redacted: true })
+    expect(run("x%61cme", ["Acme"]).redacted).toBe(false) // xacme: glued lowercase
+    expect(run("ACME%49ntegration", ["Acme"]).text).toBe(`${PH}%49ntegration`)
+    expect(run("acme%49ntegration", ["Acme"]).text).toBe(`${PH}%49ntegration`)
+  })
+
+  it("replaces exactly the escaped characters and keeps the text around them", () => {
+    expect(run("pre-%41cme-post", ["Acme"]).text).toBe(`pre-${PH}-post`)
+    expect(run("%41%63%6D%65%20%43%6F%72%70 rest", ["Acme Corp"]).text).toBe(
+      `${PH} rest`,
+    )
+    expect(run("%5Bx%5D %41%63%6d%65 %5Bend%5D", ["Acme"]).text).toBe(
+      `%5Bx%5D ${PH} %5Bend%5D`,
+    )
+  })
+
+  it("still decodes multi-byte characters: Z%C3%BCrich, emoji, and a CJK name", () => {
+    expect(run("Z%C3%BCrich office", ["Zürich"]).text).toBe(`${PH} office`)
+    expect(run("%E6%9D%B1%E4%BA%AC%E6%B5%B7%E4%B8%8A", ["東京海上"]).text).toBe(
+      PH,
+    )
+    expect(run("%F0%9F%9A%80 %41cme", ["Acme"]).text).toBe(`%F0%9F%9A%80 ${PH}`)
+    expect(run("Acme%E2%80%8BCorp", ["Acme Corp"]).text).toBe(PH)
+  })
+
+  it("treats invalid bytes as separators and keeps going", () => {
+    const text = "%FF%FEAcme%C3 %ED%A0%80 Acme%80"
+    const out = run(text, ["Acme"])
+    expect(out.text).toBe(`%FF%FE${PH}%C3 %ED%A0%80 ${PH}%80`)
+    expect(run("Ac%C3me", ["Acme"])).toEqual({
+      text: "Ac%C3me",
+      redacted: false,
+    })
+    expect(run("%E2%80", ["Acme"]).redacted).toBe(false)
+    expect(run("%", ["Acme"]).redacted).toBe(false)
+    expect(run("100%", ["Acme"]).redacted).toBe(false)
+    expect(run("%4", ["Acme"]).redacted).toBe(false)
+  })
+
+  it("keeps escaped text that is not a name untouched", () => {
+    const text = "q=hello%20world%21&x=%E2%9C%93"
+    expect(run(text, ["Acme", "Zürich"])).toEqual({ text, redacted: false })
+  })
+})

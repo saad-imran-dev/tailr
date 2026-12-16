@@ -3,7 +3,7 @@
     "Copy this file to ingest.config.json (it is git-ignored) and list your client names.",
     "A name matches whatever its case, accents, spaces, hyphens or underscores: \"Acme Corp\" also catches acme-corp, ACME_CORP and AcmeCorp.",
     "A name of 5 or more letters/digits also matches inside longer words and redacts the whole word (AcmeCorporation).",
-    "A shorter name (\"Acme\") only matches as a word, so repo names like acmeportal slip through. Write it with a trailing * (\"Acme*\") to match inside any word; use that only for names that are distinctive, because \"Kin*\" would also redact \"making\".",
+    "A shorter name (\"Acme\") only matches as a word, so repo names like acmeportal slip through. Write it with a trailing * (\"Acme*\") to match inside any word; use that only for distinctive names of 3 or more letters, because \"Kin*\" would also redact \"making\". The star goes at the end only.",
     "List other spellings too (for example both Muenchener and Münchener). Use [] only if you really have no client names."
   ],
   "blockedClientNames": ["Example Client Ltd", "Another Client", "Acme*"],

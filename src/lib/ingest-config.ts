@@ -72,6 +72,9 @@ export const MISSING_BLOCKLIST_MESSAGE =
 export const UNUSABLE_NAME_MESSAGE =
   'ingest.config.json blockedClientNames has an entry with no letters or digits (empty, blank or just "*"): remove it or write the client name'
 
+export const LEADING_STAR_MESSAGE =
+  'ingest.config.json blockedClientNames has a name that starts with "*": only a trailing * marks a name ("Acme*"), so write the star at the end'
+
 // For callers that send employer text to an external model: the blocklist must
 // be a decision, never an accident. A missing file, or a file that does not
 // mention blockedClientNames, is refused; an explicit [] is accepted. The
@@ -87,6 +90,10 @@ export function requireIngestConfig(path = "ingest.config.json"): IngestConfig {
   // a decision while protecting nothing.
   if (parsed.blockedClientNames.some((name) => !/[\p{L}\p{N}]/u.test(name))) {
     throw new Error(UNUSABLE_NAME_MESSAGE)
+  }
+  // A star in front would silently protect less than the user meant.
+  if (parsed.blockedClientNames.some((name) => /^\s*\*/.test(name))) {
+    throw new Error(LEADING_STAR_MESSAGE)
   }
   return { ...defaults(), ...parsed }
 }

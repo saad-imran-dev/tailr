@@ -63,10 +63,25 @@ type Rule = { re: RegExp; replace?: (match: string) => string }
 // pattern starts with a literal, so none of them rescans the text from every
 // position (no quadratic backtracking on long inputs).
 const URL_CREDENTIALS = /:\/\/[^\s]{0,300}@/g
-const USER_PASSWORD = /^[^\s/@:]*:(?!\d+\/)/
+const USER_PASSWORD = /[^\s/@:]*:(?!\d+\/)/y
 
+// A matched run can hold several URLs ("...?url=https://admin:pw@db",
+// "[x](https://a.example)postgres://admin:pw@db"). The first "://" may be a
+// plain link, so try each one in turn: from the first that reads as
+// user:password, everything up to the last "@" is replaced. A "://" whose
+// text reads as host:port/path is skipped, and the run is left alone if none does.
 function replaceUrlCredentials(match: string): string {
-  return USER_PASSWORD.test(match.slice(3, -1)) ? `://${REDACTED}@` : match
+  for (
+    let at = 0;
+    at !== -1 && at < match.length - 1;
+    at = match.indexOf("://", at + 3)
+  ) {
+    USER_PASSWORD.lastIndex = at + 3
+    if (USER_PASSWORD.test(match)) {
+      return `${match.slice(0, at)}://${REDACTED}@`
+    }
+  }
+  return match
 }
 
 const RULES: Rule[] = [
@@ -76,7 +91,8 @@ const RULES: Rule[] = [
   // scheme://user:password@host: only the credentials are replaced. The password
   // may itself contain "/" or "@", so everything up to the LAST "@" of the run is
   // taken (bounded, so a long run without "@" stays cheap) and then checked: it
-  // must read as user:password, not as host:port/path.
+  // must read as user:password, not as host:port/path. Every "://" in the run is
+  // tried, so a credentialed URL after a plain one is still found.
   { re: URL_CREDENTIALS, replace: replaceUrlCredentials },
   { re: /\beyJ[\w-]+\.[\w-]+\.[\w-]*/g },
   { re: /\bA(?:KIA|SIA)[0-9A-Z]{16}/g },
@@ -198,11 +214,18 @@ function foldChar(ch: string): string {
 
 // The text as the matcher sees it, with each skeleton character mapped back to
 // the span of the original text it came from.
-type Skeleton = { text: string; start: number[]; end: number[] }
+// `chars` holds the character each skeleton character came from, case kept.
+type Skeleton = {
+  text: string
+  start: number[]
+  end: number[]
+  chars: string[]
+}
 
 // Percent-escapes (Acme%20Corp, Z%C3%BCrich in a URL) are decoded, and HTML
 // entities (AT&amp;T, Acme&nbsp;Corp) read as a separator, so a name in a link
 // or in escaped markup is still found.
+const UTF8 = new TextDecoder("utf-8", { ignoreBOM: true })
 const PERCENT_RUN = /(?:%[0-9a-fA-F]{2})+/y
 const ENTITY =
   /&(?:([a-zA-Z][a-zA-Z0-9]{1,31})|#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6}));/y
@@ -213,10 +236,12 @@ function skeleton(src: string): Skeleton {
   let text = ""
   const start: number[] = []
   const end: number[] = []
-  const emit = (folded: string, from: number, to: number) => {
+  const chars: string[] = []
+  const emit = (folded: string, from: number, to: number, original: string) => {
     for (let k = 0; k < folded.length; k++) {
       start.push(from)
       end.push(to)
+      chars.push(original)
     }
     text += folded
   }
@@ -234,34 +259,57 @@ function skeleton(src: string): Skeleton {
     }
     if (match) {
       let folded = " "
+      let original = " "
       if (unit === "%") {
-        try {
-          folded = [...decodeURIComponent(match[0])].map(foldChar).join("")
-        } catch {
-          folded = " " // not valid UTF-8: keep it as a separator
+        // Each decoded character maps to its own %XX bytes, not to the whole run
+        // (a megabyte-long run would otherwise cost a megabyte per character).
+        const run = match[0]
+        for (let j = 0; j < run.length; ) {
+          const lead = Number.parseInt(run.slice(j + 1, j + 3), 16)
+          let take = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1
+          take = Math.min(take, (run.length - j) / 3)
+          let ch = " " // not valid UTF-8: a separator
+          if (lead < 0x80) {
+            ch = String.fromCharCode(lead)
+          } else {
+            // TextDecoder marks bad bytes with U+FFFD instead of throwing, so a
+            // run of invalid escapes stays cheap.
+            const bytes = Uint8Array.from({ length: take }, (_, b) =>
+              Number.parseInt(run.slice(j + 3 * b + 1, j + 3 * b + 3), 16),
+            )
+            const decoded = take > 1 ? UTF8.decode(bytes) : "\ufffd"
+            if (decoded.includes("\ufffd")) take = 1
+            else ch = decoded
+          }
+          emit(foldChar(ch), i + j, i + j + 3 * take, ch)
+          j += 3 * take
         }
+        i += run.length
+        continue
+      }
+      const [, named, decimal, hex] = match
+      if (named !== undefined) {
+        // Named: invisible ones vanish, the rest read as a separator.
+        if (INVISIBLE_ENTITIES.has(named.toLowerCase())) folded = ""
       } else {
-        const [, named, decimal, hex] = match
-        if (named !== undefined) {
-          // Named: invisible ones vanish, the rest read as a separator.
-          if (INVISIBLE_ENTITIES.has(named.toLowerCase())) folded = ""
-        } else {
-          // &#109; and &#x6D; are the character itself ("Ac&#109;e" is "Acme").
-          const code =
-            decimal !== undefined ? Number(decimal) : Number.parseInt(hex, 16)
-          if (code > 0 && code <= 0x10ffff)
-            folded = foldChar(String.fromCodePoint(code))
+        // &#109; and &#x6D; are the character itself ("Ac&#109;e" is "Acme").
+        const code =
+          decimal !== undefined ? Number(decimal) : Number.parseInt(hex, 16)
+        if (code > 0 && code <= 0x10ffff) {
+          original = String.fromCodePoint(code)
+          folded = foldChar(original)
         }
       }
-      emit(folded, i, i + match[0].length)
+
+      emit(folded, i, i + match[0].length, original)
       i += match[0].length
       continue
     }
     const ch = String.fromCodePoint(src.codePointAt(i) ?? 0)
-    emit(foldChar(ch), i, i + ch.length)
+    emit(foldChar(ch), i, i + ch.length, ch)
     i += ch.length
   }
-  return { text, start, end }
+  return { text, start, end, chars }
 }
 
 type NamePattern = { re: RegExp; substring: boolean }
@@ -319,7 +367,7 @@ function overlapsGuard(guards: [number, number][], start: number, end: number) {
 
 function findNameSpans(src: string, names: NamePattern[]): [number, number][] {
   const sk = skeleton(src)
-  const orig = (k: number) => src.slice(sk.start[k], sk.end[k])
+  const orig = (k: number) => sk.chars[k]
   const spans: [number, number][] = []
 
   // True when position k (the first character after, or of, a match) begins a
