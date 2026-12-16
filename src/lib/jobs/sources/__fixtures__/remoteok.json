@@ -1,0 +1,44 @@
+[
+  {
+    "last_updated": 1797410407,
+    "legal": "API Terms of Service: Please link back (with follow, and without nofollow!) to the URL on Remote OK and mention Remote OK as a source, so we get traffic back from your site. If you do not we'll have to suspend API access.\n\nPlease don't use the Remote OK logo without written permission as it's a registered trademark, please DO use our name Remote OK though."
+  },
+  {
+    "slug": "remote-senior-reliability-engineer-dgx-cloud-nvidia-1138991",
+    "id": "1138991",
+    "epoch": 1797324021,
+    "date": "2026-12-15T08:40:21+00:00",
+    "company": "NVIDIA",
+    "company_logo": "",
+    "position": "Senior Reliability Engineer, DGX Cloud",
+    "tags": ["programming"],
+    "description": "<p>Be a member of NVIDIA dedicated to DGX Cloud's approach to reliability and incident management. We are looking for engineers with a strong background in incident management fundamentals who are interested in operating and enhancing tooling, reporting, automation, and AI to support the operational flywheel across a highly dynamic organization. Our work covers incident response and management throughout the incident life cycle, root cause analysis, AI-supported post-incident reviews, and the pr",
+    "location": "US Only",
+    "apply_url": "https://remoteOK.com/remote-jobs/remote-senior-reliability-engineer-dgx-cloud-nvidia-1138991",
+    "original": true,
+    "verified": true,
+    "salary_min": 0,
+    "salary_max": 0,
+    "logo": "",
+    "url": "https://remoteOK.com/remote-jobs/remote-senior-reliability-engineer-dgx-cloud-nvidia-1138991"
+  },
+  {
+    "slug": "remote-senior-forward-deployed-engineer-post-training-nvidia-1138990",
+    "id": "1138990",
+    "epoch": 1797322821,
+    "date": "2026-12-15T08:20:21+00:00",
+    "company": "NVIDIA",
+    "company_logo": "",
+    "position": "Senior Forward Deployed Engineer, Post-Training",
+    "tags": ["programming"],
+    "description": "<p>Do you want to help the world build custom AI? We're hiring a Senior Forward Deployed Engineer to drive technical engagement with partners and customers across NVIDIA's open model portfolio, including NVIDIA Nemotron and NVIDIA Cosmos. The mission is to turn open models into production-ready AI tuned to a specific domain, from post-training through harness optimization. We want any organization to build, own, and run its own AI on open source models, and this role helps the ecosystem get ther",
+    "location": "UK Only",
+    "apply_url": "https://remoteOK.com/remote-jobs/remote-senior-forward-deployed-engineer-post-training-nvidia-1138990",
+    "original": true,
+    "verified": true,
+    "salary_min": 0,
+    "salary_max": 0,
+    "logo": "",
+    "url": "https://remoteOK.com/remote-jobs/remote-senior-forward-deployed-engineer-post-training-nvidia-1138990"
+  }
+]

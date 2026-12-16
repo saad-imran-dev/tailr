@@ -37,3 +37,9 @@ yarn-error.log*
 
 # Vercel
 .vercel
+
+# Saved CV / cover letter output
+saved
+
+# Career engine
+ingest.config.json

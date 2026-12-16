@@ -10,6 +10,17 @@ type ProfileHeader = {
   portfolioUrl: string | null
 }
 
+// Only web and mail links become links; anything else (javascript:, data:, file:,
+// a bare "github.com/x") is printed as plain text.
+function safeHref(url: string): string | null {
+  try {
+    const { protocol } = new URL(url.trim())
+    return ["http:", "https:", "mailto:"].includes(protocol) ? url.trim() : null
+  } catch {
+    return null
+  }
+}
+
 function formatRange(start: string, end: string | null) {
   const s = start.slice(0, 7)
   const e = end ? end.slice(0, 7) : "Present"
@@ -71,14 +82,19 @@ export function CVTemplate({
             .filter(Boolean)
             .map((l, i, arr) => {
               const link = l as { label: string; url: string }
+              const href = safeHref(link.url)
               return (
                 <span key={link.url}>
-                  <a
-                    href={link.url}
-                    style={{ color: "#0645ad", textDecoration: "none" }}
-                  >
-                    {link.label}
-                  </a>
+                  {href ? (
+                    <a
+                      href={href}
+                      style={{ color: "#0645ad", textDecoration: "none" }}
+                    >
+                      {link.label}
+                    </a>
+                  ) : (
+                    link.label
+                  )}
                   {i < arr.length - 1 ? "  •  " : ""}
                 </span>
               )
@@ -185,16 +201,20 @@ export function CVTemplate({
                 {p.link ? (
                   <>
                     {"  "}
-                    <a
-                      href={p.link}
-                      style={{
-                        color: "#0645ad",
-                        textDecoration: "none",
-                        fontSize: "10pt",
-                      }}
-                    >
-                      {p.link}
-                    </a>
+                    {safeHref(p.link) ? (
+                      <a
+                        href={p.link.trim()}
+                        style={{
+                          color: "#0645ad",
+                          textDecoration: "none",
+                          fontSize: "10pt",
+                        }}
+                      >
+                        {p.link}
+                      </a>
+                    ) : (
+                      <span style={{ fontSize: "10pt" }}>{p.link}</span>
+                    )}
                   </>
                 ) : null}
               </div>

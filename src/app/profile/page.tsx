@@ -682,6 +682,7 @@ function ProjectsSection({
   skills,
   onChanged,
 }: { projects: Project[]; skills: Skill[]; onChanged: () => void }) {
+  const [importing, setImporting] = useState(false)
   async function add() {
     await fetch("/api/projects", {
       method: "POST",
@@ -696,13 +697,41 @@ function ProjectsSection({
     })
     onChanged()
   }
+  async function importFromGithub() {
+    setImporting(true)
+    try {
+      const res = await fetch("/api/projects/import-github", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ limit: 5 }),
+      })
+      const data = await res.json()
+      if (!res.ok) {
+        alert(data.error ?? "Import failed")
+        return
+      }
+      alert(`Imported ${data.imported} project(s) from GitHub.`)
+      onChanged()
+    } finally {
+      setImporting(false)
+    }
+  }
   return (
     <section className="bg-white border rounded p-4 space-y-3">
       <div className="flex justify-between items-center">
         <h2 className="font-semibold text-lg">Projects</h2>
-        <button className={btn} onClick={add}>
-          + Add project
-        </button>
+        <div className="flex gap-2">
+          <button
+            className={btn}
+            onClick={importFromGithub}
+            disabled={importing}
+          >
+            {importing ? "Importing…" : "Import from GitHub"}
+          </button>
+          <button className={btn} onClick={add}>
+            + Add project
+          </button>
+        </div>
       </div>
       <div className="space-y-4">
         {projects.map((p) => (

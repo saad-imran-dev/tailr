@@ -1,0 +1,432 @@
+[
+  {
+    "company": "Anthropic",
+    "ats": "greenhouse",
+    "slug": "anthropic"
+  },
+  {
+    "company": "OpenAI",
+    "ats": "ashby",
+    "slug": "openai"
+  },
+  {
+    "company": "PolyAI",
+    "ats": "greenhouse",
+    "slug": "polyai"
+  },
+  {
+    "company": "Parloa",
+    "ats": "ashby",
+    "slug": "parloa"
+  },
+  {
+    "company": "Intercom",
+    "ats": "greenhouse",
+    "slug": "intercom"
+  },
+  {
+    "company": "Hume AI",
+    "ats": "greenhouse",
+    "slug": "humeai"
+  },
+  {
+    "company": "ElevenLabs",
+    "ats": "ashby",
+    "slug": "elevenlabs"
+  },
+  {
+    "company": "Deepgram",
+    "ats": "ashby",
+    "slug": "deepgram"
+  },
+  {
+    "company": "Vapi",
+    "ats": "ashby",
+    "slug": "vapi"
+  },
+  {
+    "company": "Bland AI",
+    "ats": "ashby",
+    "slug": "bland"
+  },
+  {
+    "company": "Airtable",
+    "ats": "greenhouse",
+    "slug": "airtable"
+  },
+  {
+    "company": "Vercel",
+    "ats": "greenhouse",
+    "slug": "vercel"
+  },
+  {
+    "company": "Temporal",
+    "ats": "ashby",
+    "slug": "temporal"
+  },
+  {
+    "company": "Arize AI",
+    "ats": "greenhouse",
+    "slug": "arizeai"
+  },
+  {
+    "company": "RunPod",
+    "ats": "ashby",
+    "slug": "runpod"
+  },
+  {
+    "company": "Weights & Biases (CoreWeave)",
+    "ats": "greenhouse",
+    "slug": "coreweave"
+  },
+  {
+    "company": "Glean",
+    "ats": "greenhouse",
+    "slug": "gleanwork"
+  },
+  {
+    "company": "Ada",
+    "ats": "greenhouse",
+    "slug": "ada18"
+  },
+  {
+    "company": "Sierra",
+    "ats": "ashby",
+    "slug": "sierra"
+  },
+  {
+    "company": "Decagon",
+    "ats": "ashby",
+    "slug": "decagon"
+  },
+  {
+    "company": "Talkdesk",
+    "ats": "greenhouse",
+    "slug": "talkdesk2"
+  },
+  {
+    "company": "Twilio",
+    "ats": "greenhouse",
+    "slug": "twilio"
+  },
+  {
+    "company": "Dialpad",
+    "ats": "greenhouse",
+    "slug": "dialpad"
+  },
+  {
+    "company": "Gong",
+    "ats": "greenhouse",
+    "slug": "gongio"
+  },
+  {
+    "company": "Speechmatics",
+    "ats": "greenhouse",
+    "slug": "speechmatics"
+  },
+  {
+    "company": "n8n",
+    "ats": "ashby",
+    "slug": "n8n"
+  },
+  {
+    "company": "Zapier",
+    "ats": "ashby",
+    "slug": "zapier"
+  },
+  {
+    "company": "Make.com (Celonis)",
+    "ats": "greenhouse",
+    "slug": "make"
+  },
+  {
+    "company": "Boomi",
+    "ats": "greenhouse",
+    "slug": "boomilp"
+  },
+  {
+    "company": "Cohere",
+    "ats": "ashby",
+    "slug": "cohere"
+  },
+  {
+    "company": "LangChain",
+    "ats": "ashby",
+    "slug": "langchain"
+  },
+  {
+    "company": "Pinecone",
+    "ats": "ashby",
+    "slug": "pinecone"
+  },
+  {
+    "company": "Mistral AI",
+    "ats": "ashby",
+    "slug": "mistral.ai"
+  },
+  {
+    "company": "Palantir",
+    "ats": "lever",
+    "slug": "palantir"
+  },
+  {
+    "company": "Later",
+    "ats": "greenhouse",
+    "slug": "later"
+  },
+  {
+    "company": "Hootsuite",
+    "ats": "greenhouse",
+    "slug": "hootsuite"
+  },
+  {
+    "company": "Klue",
+    "ats": "ashby",
+    "slug": "klue"
+  },
+  {
+    "company": "Glacis AI",
+    "ats": "ashby",
+    "slug": "glacis-ai"
+  },
+  {
+    "company": "Attio",
+    "ats": "ashby",
+    "slug": "attio"
+  },
+  {
+    "company": "Tinybird",
+    "ats": "lever",
+    "slug": "tinybird"
+  },
+  {
+    "company": "Travelperk",
+    "ats": "ashby",
+    "slug": "perk"
+  },
+  {
+    "company": "Aleph Alpha",
+    "ats": "ashby",
+    "slug": "AlephAlpha"
+  },
+  {
+    "company": "DeepL",
+    "ats": "ashby",
+    "slug": "DeepL"
+  },
+  {
+    "company": "Black Forest Labs",
+    "ats": "ashby",
+    "slug": "black-forest-labs"
+  },
+  {
+    "company": "Helsing",
+    "ats": "greenhouse",
+    "slug": "helsing"
+  },
+  {
+    "company": "Celonis",
+    "ats": "greenhouse",
+    "slug": "celonis"
+  },
+  {
+    "company": "Contentful",
+    "ats": "greenhouse",
+    "slug": "contentful"
+  },
+  {
+    "company": "GetYourGuide",
+    "ats": "ashby",
+    "slug": "GetYourGuide"
+  },
+  {
+    "company": "HelloFresh",
+    "ats": "greenhouse",
+    "slug": "hellofresh"
+  },
+  {
+    "company": "N26",
+    "ats": "greenhouse",
+    "slug": "n26"
+  },
+  {
+    "company": "Trade Republic",
+    "ats": "greenhouse",
+    "slug": "traderepublicbank"
+  },
+  {
+    "company": "SumUp",
+    "ats": "greenhouse",
+    "slug": "sumup"
+  },
+  {
+    "company": "Qonto",
+    "ats": "ashby",
+    "slug": "qonto"
+  },
+  {
+    "company": "Forto",
+    "ats": "ashby",
+    "slug": "forto"
+  },
+  {
+    "company": "Lakera",
+    "ats": "ashby",
+    "slug": "lakera.ai"
+  },
+  {
+    "company": "Scandit",
+    "ats": "greenhouse",
+    "slug": "scandit"
+  },
+  {
+    "company": "Cradle",
+    "ats": "ashby",
+    "slug": "cradlebio"
+  },
+  {
+    "company": "Photoroom",
+    "ats": "ashby",
+    "slug": "photoroom"
+  },
+  {
+    "company": "Pigment",
+    "ats": "lever",
+    "slug": "pigment"
+  },
+  {
+    "company": "Doctolib",
+    "ats": "ashby",
+    "slug": "doctolib"
+  },
+  {
+    "company": "Wayve",
+    "ats": "ashby",
+    "slug": "wayve"
+  },
+  {
+    "company": "Isomorphic Labs",
+    "ats": "greenhouse",
+    "slug": "isomorphiclabs"
+  },
+  {
+    "company": "PhysicsX",
+    "ats": "greenhouse",
+    "slug": "physicsx"
+  },
+  {
+    "company": "Stability AI",
+    "ats": "greenhouse",
+    "slug": "stabilityai"
+  },
+  {
+    "company": "Synthesia",
+    "ats": "ashby",
+    "slug": "synthesia"
+  },
+  {
+    "company": "Faculty",
+    "ats": "ashby",
+    "slug": "faculty"
+  },
+  {
+    "company": "Causaly",
+    "ats": "ashby",
+    "slug": "causaly"
+  },
+  {
+    "company": "Lovable",
+    "ats": "ashby",
+    "slug": "lovable"
+  },
+  {
+    "company": "Legora",
+    "ats": "ashby",
+    "slug": "legora"
+  },
+  {
+    "company": "Spotify",
+    "ats": "lever",
+    "slug": "spotify"
+  },
+  {
+    "company": "Mollie",
+    "ats": "ashby",
+    "slug": "mollie"
+  },
+  {
+    "company": "Hotjar",
+    "ats": "lever",
+    "slug": "contentsquare"
+  },
+  {
+    "company": "Doist",
+    "ats": "ashby",
+    "slug": "todoist-inc"
+  },
+  {
+    "company": "Corti",
+    "ats": "ashby",
+    "slug": "corti"
+  },
+  {
+    "company": "Pleo",
+    "ats": "ashby",
+    "slug": "pleo"
+  },
+  {
+    "company": "Amplemarket",
+    "ats": "greenhouse",
+    "slug": "amplemarket"
+  },
+  {
+    "company": "Perplexity",
+    "ats": "ashby",
+    "slug": "perplexity"
+  },
+  {
+    "company": "Clay Labs",
+    "ats": "ashby",
+    "slug": "claylabs"
+  },
+  {
+    "company": "Runway",
+    "ats": "ashby",
+    "slug": "runway-ml"
+  },
+  {
+    "company": "WorkOS",
+    "ats": "ashby",
+    "slug": "workos"
+  },
+  {
+    "company": "CloudBees",
+    "ats": "ashby",
+    "slug": "cloudbees"
+  },
+  {
+    "company": "Supabase",
+    "ats": "ashby",
+    "slug": "supabase"
+  },
+  {
+    "company": "Resend",
+    "ats": "ashby",
+    "slug": "resend"
+  },
+  {
+    "company": "Clerk",
+    "ats": "ashby",
+    "slug": "clerk"
+  },
+  {
+    "company": "Inngest",
+    "ats": "ashby",
+    "slug": "inngest"
+  },
+  {
+    "company": "PlanetScale",
+    "ats": "greenhouse",
+    "slug": "planetscale"
+  }
+]
