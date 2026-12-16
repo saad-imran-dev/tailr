@@ -78,13 +78,18 @@ export function planStatusChange(input: {
   how: "alias" | "company" | "none"
   source: "rules" | "llm" | "none"
   applied: boolean
+  // The rule found a rejection phrase next to this class: never by itself.
+  conflict?: boolean
 }): StatusPlan {
   const none: StatusPlan = { apply: null, suggest: null }
   if (!input.applied) return none
   const target = nextStatus(input.current, input.cls)
   if (target === input.current) return none
   const byItself =
-    input.how === "alias" && input.source === "rules" && isAutomatic(input.cls)
+    input.how === "alias" &&
+    input.source === "rules" &&
+    isAutomatic(input.cls) &&
+    !input.conflict
   return byItself
     ? { apply: target, suggest: null }
     : { apply: null, suggest: target }

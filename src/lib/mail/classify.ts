@@ -24,6 +24,10 @@ export type MailClassification = {
   // Where the answer came from, so the code that acts on it can trust a phrase
   // rule more than a model: "rules", "llm", or "none" (nothing could be said).
   source: "rules" | "llm" | "none"
+  // Set only by a phrase rule: a rejection phrase was in the same mail as the
+  // class that was returned, so the mail says two things. Never set for a
+  // rejection, and never by the model.
+  conflict?: true
 }
 
 const MODEL = "claude-haiku-5-5"
@@ -135,7 +139,7 @@ export function classifyByRules(
   subject: string,
   snippet: string,
   from: string,
-): { class: MailClass; confidence: number } | null {
+): { class: MailClass; confidence: number; conflict?: true } | null {
   const text = plain(`${clip(subject)}\n${clip(snippet)}\n${clip(from)}`)
   const has = (phrases: string[]) => phrases.some((p) => text.includes(p))
 
@@ -147,8 +151,15 @@ export function classifyByRules(
     : has(WEAK_REJECTION) && !has(NO_INDIVIDUAL_REPLY) && !has(POSITIVE)
   if (rejection) return { class: "rejection", confidence: RULE_CONFIDENCE }
 
+  // Any rejection phrase next to another class: the class is returned, with a
+  // flag, and the code that acts on it treats the mail as a suggestion only.
+  const conflict = has(STRONG_REJECTION) || has(WEAK_REJECTION)
   for (const [cls, phrases] of RULES) {
-    if (has(phrases)) return { class: cls, confidence: RULE_CONFIDENCE }
+    if (has(phrases)) {
+      return conflict
+        ? { class: cls, confidence: RULE_CONFIDENCE, conflict: true }
+        : { class: cls, confidence: RULE_CONFIDENCE }
+    }
   }
   return null
 }

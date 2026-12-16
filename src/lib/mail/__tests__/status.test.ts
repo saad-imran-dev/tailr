@@ -259,3 +259,72 @@ describe("planStatusChange", () => {
     }
   })
 })
+
+describe("planStatusChange: a conflicted mail is only a suggestion", () => {
+  const plan = (
+    current: string,
+    cls: Parameters<typeof nextStatus>[1],
+    conflict?: boolean,
+  ) =>
+    planStatusChange({
+      current,
+      cls,
+      how: "alias",
+      source: "rules",
+      applied: true,
+      conflict,
+    })
+
+  it("never applies a conflicted mail, even for an automatic class with alias and rule", () => {
+    expect(plan("applied", "interview_invite", true)).toEqual({
+      apply: null,
+      suggest: "interview",
+    })
+    expect(plan("acknowledged", "assessment", true)).toEqual({
+      apply: null,
+      suggest: "assessment",
+    })
+    expect(plan("applied", "recruiter_screen", true)).toEqual({
+      apply: null,
+      suggest: "screen",
+    })
+    expect(plan("applied", "acknowledgement", true)).toEqual({
+      apply: null,
+      suggest: "acknowledged",
+    })
+  })
+
+  it("a rejected packet plus a conflicted interview mail stays rejected, as a suggestion only", () => {
+    const out = plan("rejected", "interview_invite", true)
+    expect(out.apply).toBeNull()
+    expect(out.suggest).toBe("interview")
+  })
+
+  it("a clean interview invitation after a rejection still reopens it, and a missing or false conflict is clean", () => {
+    expect(plan("rejected", "interview_invite")).toEqual({
+      apply: "interview",
+      suggest: null,
+    })
+    expect(plan("rejected", "interview_invite", false)).toEqual({
+      apply: "interview",
+      suggest: null,
+    })
+  })
+
+  it("a conflict changes nothing when the status would not change or the packet was never applied", () => {
+    expect(plan("interview", "acknowledgement", true)).toEqual({
+      apply: null,
+      suggest: null,
+    })
+    expect(
+      planStatusChange({
+        current: "prepared",
+        cls: "interview_invite",
+        how: "alias",
+        source: "rules",
+        applied: false,
+        conflict: true,
+      }),
+    ).toEqual({ apply: null, suggest: null })
+  })
+})

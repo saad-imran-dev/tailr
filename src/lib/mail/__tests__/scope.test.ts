@@ -12,15 +12,25 @@ import { afterAll, describe, expect, it } from "vitest"
 // The checker reads import specifiers (static, dynamic, require, re-exports) and
 // tokens, after removing comments, so a space before a bracket, a computed
 // property name or a missing "node:" prefix does not get past it.
+//
+// It is a TRIPWIRE for accidental additions, not a security boundary: the code
+// in this repo is ours, and code that builds its own way to the network at run
+// time (a name assembled from parts and looked up on an object the checker does
+// not know) can still get past it. The real guards are that no sending package
+// is installed and that the mailbox is opened read-only.
 
 type Rule = {
   // Modules this file may import although they are network or mailbox modules.
   allow: string[]
+  // May name a mail host in a string (the mailbox reader reads it from its own
+  // settings or has a default). A sending service host is never allowed.
+  hosts?: boolean
 }
 
 const ALLOWLIST: Record<string, Rule> = {
-  "src/lib/mail/imap.ts": { allow: ["imapflow", "mailparser"] },
-  "src/lib/mail/sync.ts": { allow: [] },
+  "src/lib/mail/imap.ts": { allow: ["imapflow", "mailparser"], hosts: true },
+  // sync.ts reads through the reader module and nothing else.
+  "src/lib/mail/sync.ts": { allow: ["./imap"] },
 }
 const NARROW = { allow: [] as string[] }
 
@@ -42,6 +52,9 @@ const BAD_MODULES = new Set([
   "axios",
   "got",
   "undici",
+  "ky",
+  "ofetch",
+  "superagent",
   "node-fetch",
   "cross-fetch",
   "socket.io",
@@ -57,22 +70,46 @@ const BAD_MODULES = new Set([
 const SENDING =
   /nodemailer|smtp|emailjs|sendmail|mailgun|sendgrid|postmark|ses-client/i
 
+// One plain string: no template part, no joining.
+const LITERAL = "(?:\"[^\"\\n]*\"|'[^'\\n]*'|`[^`$\\n]*`)"
+const STRINGS = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`/g
+// A mail host named inside a string: the mailbox and sending services.
+const HOST_WORD = /\b(?:smtp|imap|ses)\b|sendgrid|mailgun|postmark|sparkpost/i
+const SENDING_HOST = /\b(?:smtp|ses)\b|sendgrid|mailgun|postmark|sparkpost/i
+
 const BAD_TOKENS: [RegExp, string][] = [
   [/\bfetch\b/, "fetch"],
+  [/\bsendBeacon\b/, "sendBeacon"],
+  [/\bgetBuiltinModule\b/, "getBuiltinModule"],
+  [/\bcreateRequire\b/, "createRequire"],
+  // import() or require() of anything but one plain string
+  [
+    new RegExp(`\\b(?:import|require)\\s*\\(\\s*(?!${LITERAL}\\s*\\))`),
+    "non-literal import or require",
+  ],
+  // global, self or window indexed by anything but one plain string
+  [
+    new RegExp(`\\b(?:global|self|window)\\s*\\[\\s*(?!${LITERAL}\\s*\\])`),
+    "global indexed by a computed key",
+  ],
   [/\bXMLHttpRequest\b/, "XMLHttpRequest"],
   [/\bWebSocket\b/, "WebSocket"],
   [/\bEventSource\b/, "EventSource"],
   [/\bglobalThis\b/, "globalThis"],
   [/\bprocess\s*\.\s*env\b/, "process.env"],
   [/\bconsole\b/, "console"],
-  [/\beval\s*\(/, "eval"],
+  [/\beval\b/, "eval"],
   [/\bnew\s+Function\b/, "new Function"],
+  [/(?<![.\w])Function\s*\(/, "Function("],
 ]
 
 const stripComments = (source: string) =>
   source
     .replace(/\/\*[\s\S]*?\*\//g, " ")
     .replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1")
+
+// A relative specifier that names the reader or the sync module.
+const READER_SPEC = /^\.{1,2}\/(?:.*\/)?(?:imap|sync)(?:\.[tj]sx?)?$/
 
 function specifiers(code: string): string[] {
   const found: string[] = []
@@ -96,7 +133,18 @@ function violations(source: string, rule: Rule = NARROW): string[] {
     if (SENDING.test(name)) problems.push(`sending package: ${spec}`)
     else if (BAD_MODULES.has(name) && !rule.allow.includes(name)) {
       problems.push(`module: ${spec}`)
+    } else if (READER_SPEC.test(name) && !rule.allow.includes("./imap")) {
+      // A pure module that reaches the mailbox reader (or the code that
+      // drives it) through a relative import or a re-export.
+      problems.push(`module: ${spec}`)
     }
+  }
+  const imported = new Set(specifiers(code))
+  for (const text of code.match(STRINGS) ?? []) {
+    // An import specifier was judged above as a module.
+    if (imported.has(text.slice(1, -1))) continue
+    const bad = rule.hosts ? SENDING_HOST : HOST_WORD
+    if (bad.test(text)) problems.push(`host string: ${text.slice(0, 40)}`)
   }
   for (const [re, label] of BAD_TOKENS) {
     if (re.test(code)) problems.push(`token: ${label}`)
@@ -154,6 +202,29 @@ describe("the checker", () => {
     ["the environment", "const k = process . env.KEY"],
     ["the console", "console.log(mail)"],
     ["eval", 'eval("1+1")'],
+    ["an indirect eval", '(0, eval)("1+1")'],
+    ["Function called without new", 'Function("return this")()'],
+    ["getBuiltinModule", 'const n = process.getBuiltinModule("node:net")'],
+    ["createRequire", 'const r = createRequire(import.meta.url)("net")'],
+    ["an import of a variable", "const m = await import(name)"],
+    ["an import of a template with a part", "await import(`node:${n}`)"],
+    ["a require of a variable", "const m = require(name)"],
+    ["a global indexed by a variable", "const f = global[key]"],
+    ["self indexed by built parts", 'const f = self["a" + b]'],
+    ["self indexed by a variable", "self[name](url)"],
+    ["ky", 'import ky from "ky"'],
+    ["ofetch", 'import { ofetch } from "ofetch"'],
+    ["superagent", 'import request from "superagent"'],
+    ["node-fetch", 'import f from "node-fetch"'],
+    ["sendBeacon", "navigator.sendBeacon(u, d)"],
+    ["a sendgrid URL", 'const u = "https://api.sendgrid.com/v3/mail/send"'],
+    ["an smtp host", 'const h = "smtp.example.com"'],
+    ["an imap host", "const h = `imap.example.com`"],
+    ["a mailgun host", "const h = 'api.mailgun.net'"],
+    ["a postmark host", 'const h = "api.postmarkapp.com"'],
+    ["an ses host", 'const h = "email.ses.eu-west-1.amazonaws.com"'],
+    ["a re-export of the mailbox reader", 'export * from "./imap"'],
+    ["an import of the sync module", 'import { syncMailbox } from "./sync"'],
   ]
 
   it.each(planted)("flags %s", (_name, source) => {
@@ -168,6 +239,13 @@ describe("the checker", () => {
       "// we never fetch anything here\nexport const a = 1",
       "/* fetch(url) in a comment */ export const b = 2",
       'const text = "a string"',
+      'const m = await import("zod")',
+      'const m = require("zod")',
+      "const o = { global: 1, self: 2 }",
+      'const k = o["global"]',
+      "// createRequire and getBuiltinModule in a comment\nexport const c = 1",
+      'const s = "uses messages"',
+      'import { effects } from "./effects"',
     ]
     for (const source of fine) expect(violations(source), source).toEqual([])
   })
@@ -181,6 +259,35 @@ describe("the checker", () => {
         allow: ["@sendgrid/mail"],
       }),
     ).toHaveLength(1)
+  })
+
+  it("allows a host string and the reader module only where the allowlist says so", () => {
+    expect(violations('const h = "imap.example.com"').length).toBeGreaterThan(0)
+    expect(
+      violations(
+        'const h = "imap.example.com"',
+        ALLOWLIST["src/lib/mail/imap.ts"],
+      ),
+    ).toEqual([])
+    expect(
+      violations(
+        'import { imapSource } from "./imap"',
+        ALLOWLIST["src/lib/mail/sync.ts"],
+      ),
+    ).toEqual([])
+    expect(
+      violations(
+        'import { imapSource } from "./imap"',
+        ALLOWLIST["src/lib/mail/imap.ts"],
+      ).length,
+    ).toBeGreaterThan(0)
+    // A sending host is refused even where hosts are allowed.
+    expect(
+      violations(
+        'const u = "https://api.sendgrid.com"',
+        ALLOWLIST["src/lib/mail/imap.ts"],
+      ).length,
+    ).toBeGreaterThan(0)
   })
 
   it("lets a file import only what the allowlist names for it", () => {

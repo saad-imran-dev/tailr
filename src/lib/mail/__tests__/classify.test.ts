@@ -28,6 +28,94 @@ const mail = (over: Record<string, unknown> = {}) => ({
   ...over,
 })
 
+// Lens's six weak rejections that mention what came before (review-5-fix.md).
+// A rule reads each as the positive class, and says that a rejection phrase was
+// in the mail too, so the status code can treat it as a suggestion.
+describe("classifyByRules: a rejection phrase next to a positive class is a conflict", () => {
+  it.each([
+    [
+      "interview_invite",
+      "Your interview with Globex: unfortunately we will not be offering you the position",
+    ],
+    [
+      "interview_invite",
+      "After your technical interview with our engineers, unfortunately we have decided against it",
+    ],
+    ["assessment", "Unfortunately you have not passed the assessment"],
+    [
+      "assessment",
+      "Your HackerRank test: unfortunately we cannot continue with your application",
+    ],
+    [
+      "recruiter_screen",
+      "It was great to chat with you. Unfortunately the team decided to pursue other candidates",
+    ],
+    [
+      "recruiter_screen",
+      "I enjoyed our quick call but unfortunately the role has been filled",
+    ],
+  ])("%s: %s", (cls, text) => {
+    expect(classifyByRules("Update", text, "hr@acme.com")).toEqual({
+      class: cls,
+      confidence: 0.9,
+      conflict: true,
+    })
+  })
+
+  it("a strong rejection phrase next to an offer is a conflict too", () => {
+    expect(
+      classifyByRules(
+        "Offer",
+        "We are pleased to offer you the role. We are not moving forward with the old plan.",
+        "",
+      ),
+    ).toEqual({ class: "offer", confidence: 0.9, conflict: true })
+  })
+
+  it("an auto-reply that says it cannot answer each applicant is a conflict as well", () => {
+    expect(
+      classifyByRules(
+        "Thank you for applying",
+        "Unfortunately we cannot reply to every application",
+        "",
+      ),
+    ).toEqual({ class: "acknowledgement", confidence: 0.9, conflict: true })
+  })
+
+  it("a clean positive, and a rejection itself, have no conflict field", () => {
+    expect(classifyByRules("Interview with the team", "", "")).toEqual({
+      class: "interview_invite",
+      confidence: 0.9,
+    })
+    expect(
+      classifyByRules("Update", "Unfortunately we cannot continue", ""),
+    ).toEqual({
+      class: "rejection",
+      confidence: 0.9,
+    })
+  })
+
+  it("classifyMail passes the conflict on, and a model answer never has one", async () => {
+    const out = await classifyMail({
+      subject: "Update",
+      snippet: "Unfortunately you have not passed the assessment",
+      from: "hr@acme.com",
+    })
+    expect(out).toMatchObject({
+      class: "assessment",
+      source: "rules",
+      conflict: true,
+    })
+    const llm = (async () => ({ class: "offer", confidence: 0.8 })) as never
+    const viaModel = await classifyMail(
+      { subject: "Zzz", snippet: "nothing here", from: "x@y.com" },
+      llm,
+    )
+    expect(viaModel.source).toBe("llm")
+    expect("conflict" in viaModel).toBe(false)
+  })
+})
+
 describe("classifyByRules", () => {
   it.each([
     ["rejection", "Unfortunately we cannot continue"],
