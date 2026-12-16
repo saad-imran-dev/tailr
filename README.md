@@ -192,6 +192,10 @@ services/jobspy/          the optional job-board sidecar (python-jobspy)
 
 `src/lib/tailoring.ts` exports `tailorCV(profile, jobDescription)`, which sends the structured profile and the JD to Gemini with `responseMimeType: "application/json"`, validates the reply with zod, and surfaces errors to the route handler. To swap providers, replace this one module.
 
+## Developer checks
+
+Before a commit, all of these pass: `npx tsc --noEmit`, `npx vitest run`, `npm run check`, and `npm run check:build` (a production build). The build matters because Vitest does not run Next's compiler: for example, `react-dom/server` may not be imported statically anywhere a page or a route can reach it (the CV renderer loads it with Node's own `require`, see `src/lib/apply/render-cv.tsx`, and `src/lib/apply/__tests__/server-graph.test.ts` guards it).
+
 ## Scripts
 
 | Script | Description |
@@ -199,6 +203,7 @@ services/jobspy/          the optional job-board sidecar (python-jobspy)
 | `npm run dev` / `build` / `start` | Next.js dev server, production build, production server |
 | `npm test` | Run vitest once |
 | `npm run check` | biome check with fixes (`lint` and `format` are also there) |
+| `npm run check:build` | A production build (`next build`, which type-checks too). Run it before every commit that touches `src/app` or anything a route imports: the tests do not run Next's compiler, so a build can fail while every test passes |
 | `npm run db:migrate` | Apply Prisma migrations |
 | `npm run db:generate` | Regenerate the Prisma client |
 | `npm run db:seed` | Reset and load sample data (wipes the profile tables: not for a real database) |
