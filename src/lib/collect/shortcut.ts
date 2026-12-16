@@ -38,24 +38,35 @@ type ApiStory = {
 type SearchPage = { data: ApiStory[]; next?: string | null }
 
 // Error messages carry the status and path only: never the response body
-// (story text) and never the token.
+// (story text), never the token, and never a parser or network error message
+// (a SyntaxError can echo a body snippet). Redirects are refused because the
+// token is a custom header, which fetch keeps across cross-origin redirects.
 async function getJson<T>(
   f: typeof fetch,
   token: string,
   url: string,
 ): Promise<T> {
-  const res = await f(url, {
-    headers: { "Shortcut-Token": token, "Content-Type": "application/json" },
-  })
+  const path = new URL(url).pathname
+  let res: Response
+  try {
+    res = await f(url, {
+      headers: { "Shortcut-Token": token, "Content-Type": "application/json" },
+      redirect: "error",
+    })
+  } catch {
+    throw new Error(`Shortcut request failed (network error) for ${path}`)
+  }
   if (res.status === 401 || res.status === 403) {
     throw new Error(`Shortcut auth failed (${res.status})`)
   }
   if (!res.ok) {
-    throw new Error(
-      `Shortcut request failed (${res.status}) for ${new URL(url).pathname}`,
-    )
+    throw new Error(`Shortcut request failed (${res.status}) for ${path}`)
   }
-  return (await res.json()) as T
+  try {
+    return JSON.parse(await res.text()) as T
+  } catch {
+    throw new Error(`Shortcut returned invalid JSON (status ${res.status})`)
+  }
 }
 
 function toStory(s: ApiStory, epics: Map<number, string>): ShortcutStory {
@@ -98,8 +109,9 @@ export async function collectShortcut(
   const raw: ApiStory[] = []
   const seen = new Set<string>()
   while (url) {
-    if (seen.has(url) || seen.size >= MAX_PAGES) {
-      throw new Error("Shortcut pagination loop detected")
+    if (seen.has(url)) throw new Error("Shortcut pagination loop detected")
+    if (seen.size >= MAX_PAGES) {
+      throw new Error(`Shortcut pagination exceeded ${MAX_PAGES} pages`)
     }
     seen.add(url)
     const page: SearchPage = await getJson<SearchPage>(f, token, url)

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import { type ShortcutStory, collectShortcut, groupStories } from "../shortcut"
 
 const BASE = "https://api.app.shortcut.com"
+const TOKEN = "sc_tok_ABC123SECRET"
 const SEARCH = `/api/v3/search/stories?query=${encodeURIComponent("owner:jane is:done")}&page_size=25&detail=full`
 
 type Route = unknown | ((init?: RequestInit) => Response)
@@ -147,16 +148,80 @@ describe("collectShortcut", () => {
     )
   })
 
-  it("throws a generic error for other failures without leaking the body", async () => {
+  it("throws a generic error for other failures without leaking the body or token", async () => {
     const { f } = fakeFetch({
       [`${BASE}/api/v3/member`]: { mention_name: "jane" },
       [`${BASE}${SEARCH}`]: () =>
         new Response("story text SECRET-BODY", { status: 500 }),
     })
-    const err = await collectShortcut("tok", f).catch((e) => e)
+    const err = await collectShortcut(TOKEN, f).catch((e) => e)
     expect(String(err.message)).toMatch(/500/)
     expect(String(err.message)).not.toContain("SECRET-BODY")
-    expect(String(err.message)).not.toContain("tok")
+    expect(String(err.message)).not.toContain(TOKEN)
+  })
+
+  it("treats a 403 as an auth failure", async () => {
+    const { f } = fakeFetch({
+      [`${BASE}/api/v3/member`]: () => new Response("", { status: 403 }),
+    })
+    const err = await collectShortcut(TOKEN, f).catch((e) => e)
+    expect(String(err.message)).toMatch(/Shortcut auth failed \(403\)/)
+    expect(String(err.message)).not.toContain(TOKEN)
+  })
+
+  it("passes redirect: error on every request", async () => {
+    const { f, calls } = fakeFetch({
+      [`${BASE}/api/v3/member`]: { mention_name: "jane" },
+      [`${BASE}${SEARCH}`]: {
+        data: [story({ epic_id: 7 })],
+        next: null,
+        total: 1,
+      },
+      [`${BASE}/api/v3/epics`]: [{ id: 7, name: "E" }],
+    })
+    await collectShortcut(TOKEN, f)
+    expect(calls.length).toBe(3)
+    expect(calls.every((c) => c.init?.redirect === "error")).toBe(true)
+  })
+
+  it("throws a fixed message for a non-JSON body, without echoing it or the token", async () => {
+    const { f } = fakeFetch({
+      [`${BASE}/api/v3/member`]: () =>
+        new Response(`<html>boom ${TOKEN} story text</html>`, { status: 200 }),
+    })
+    const err = await collectShortcut(TOKEN, f).catch((e) => e)
+    expect(err.message).toBe("Shortcut returned invalid JSON (status 200)")
+  })
+
+  it("does not echo a rejected fetch's message or the token", async () => {
+    const f = vi.fn(async () => {
+      throw new Error(`connect failed with header ${TOKEN}`)
+    }) as unknown as typeof fetch
+    const err = await collectShortcut(TOKEN, f).catch((e) => e)
+    expect(String(err.message)).toMatch(/network error/)
+    expect(String(err.message)).not.toContain(TOKEN)
+  })
+
+  it("stops after 500 pages", async () => {
+    let pages = 0
+    const f = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === `${BASE}/api/v3/member`) {
+        return new Response(JSON.stringify({ mention_name: "jane" }))
+      }
+      pages++
+      return new Response(
+        JSON.stringify({
+          data: [],
+          next: `/api/v3/search/stories?page=${pages + 1}`,
+          total: 0,
+        }),
+      )
+    }) as unknown as typeof fetch
+    await expect(collectShortcut(TOKEN, f)).rejects.toThrow(
+      /exceeded 500 pages/,
+    )
+    expect(pages).toBe(500)
   })
 
   it("returns an empty summary for zero stories without fetching epics", async () => {

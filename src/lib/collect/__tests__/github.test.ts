@@ -3,6 +3,7 @@ import { GithubRateLimitError, collectGithub } from "../github"
 
 const API = "https://api.github.com"
 const YEAR = new Date().getUTCFullYear()
+const TOKEN = "ghp_ABC123SECRET"
 
 type Handler = (url: string) => Response | object | null | undefined
 
@@ -295,12 +296,10 @@ describe("collectGithub", () => {
       }
       return base()(url)
     })
-    const err = await collectGithub({ token: "super-secret-token" }, f).catch(
-      (e) => e,
-    )
+    const err = await collectGithub({ token: TOKEN }, f).catch((e) => e)
     expect(String(err.message)).toMatch(/500/)
     expect(String(err.message)).not.toContain("PRIVATE-BODY")
-    expect(String(err.message)).not.toContain("super-secret-token")
+    expect(String(err.message)).not.toContain(TOKEN)
   })
 
   it("throws an auth error on 401", async () => {
@@ -370,6 +369,122 @@ describe("collectGithub", () => {
   })
 })
 
+describe("hardening", () => {
+  it("passes redirect: error on every request", async () => {
+    const { f, calls } = fakeFetch((url) => {
+      if (url === searchUrl("me", YEAR)) return { items: [item("me/a", 1)] }
+      return base()(url)
+    })
+    await collectGithub({ token: TOKEN }, f)
+    expect(calls.length).toBeGreaterThan(5)
+    expect(calls.every((c) => c.init?.redirect === "error")).toBe(true)
+  })
+
+  it("throws a fixed message for a non-JSON body without echoing it or the token", async () => {
+    const { f } = fakeFetch((url) =>
+      url === `${API}/user`
+        ? new Response(`<html>${TOKEN} private</html>`, { status: 200 })
+        : null,
+    )
+    const err = await collectGithub({ token: TOKEN }, f).catch((e) => e)
+    expect(err.message).toBe("GitHub returned invalid JSON (status 200)")
+  })
+
+  it("does not echo a rejected fetch's message or the token", async () => {
+    const f = vi.fn(async () => {
+      throw new Error(`failed with ${TOKEN}`)
+    }) as unknown as typeof fetch
+    const err = await collectGithub({ token: TOKEN }, f).catch((e) => e)
+    expect(String(err.message)).toMatch(/network error/)
+    expect(String(err.message)).not.toContain(TOKEN)
+  })
+
+  it("keeps the token out of messages for 401 and 500 too", async () => {
+    for (const status of [401, 500]) {
+      const { f } = fakeFetch(() => new Response("", { status }))
+      const err = await collectGithub({ token: TOKEN }, f).catch((e) => e)
+      expect(String(err.message)).not.toContain(TOKEN)
+    }
+  })
+
+  it("throws instead of truncating when page 10 of a year is full", async () => {
+    const full = Array.from({ length: 100 }, (_, i) => item("me/a", i + 1))
+    const { f, calls } = fakeFetch((url) => {
+      if (url.startsWith(`${API}/search/issues`)) return { items: full }
+      return base()(url)
+    })
+    await expect(collectGithub({ token: TOKEN }, f)).rejects.toThrow(
+      `more than 1000 merged PRs in ${YEAR}`,
+    )
+    const pages = calls.filter((c) => c.url.includes("/search/issues"))
+    expect(pages).toHaveLength(10)
+    expect(calls.some((c) => c.url.includes("page=11"))).toBe(false)
+  })
+
+  it("throws when total_count is above 1000", async () => {
+    const { f } = fakeFetch((url) => {
+      if (url === searchUrl("me", YEAR))
+        return { total_count: 1001, items: [item("me/a", 1)] }
+      return base()(url)
+    })
+    await expect(collectGithub({ token: TOKEN }, f)).rejects.toThrow(
+      `more than 1000 merged PRs in ${YEAR}`,
+    )
+  })
+
+  it("rejects '..', '.' and leading '-' repo segments but accepts .github", async () => {
+    const { f, calls } = fakeFetch((url) => {
+      if (url === searchUrl("me", YEAR)) {
+        return {
+          items: [
+            item("me/..", 1, { repository_url: `${API}/repos/me/..` }),
+            item("me/.", 2, { repository_url: `${API}/repos/me/.` }),
+            item("-me/x", 3, { repository_url: `${API}/repos/-me/x` }),
+            item("me/-x", 4, { repository_url: `${API}/repos/me/-x` }),
+            item("me/.github", 5),
+          ],
+        }
+      }
+      return base()(url)
+    })
+    const out = await collectGithub({ token: TOKEN }, f)
+    expect(out.prs.map((p) => p.repo)).toEqual(["me/.github"])
+    const requested = calls.map((c) => c.url)
+    expect(
+      requested.some((u) => /\/repos\/(-|me\/-|me\/\.{1,2}(\/|$))/.test(u)),
+    ).toBe(false)
+  })
+
+  it("stops dispatching PR detail calls after the first failure and rejects with it", async () => {
+    const items = Array.from({ length: 20 }, (_, i) => item("me/a", i + 1))
+    const handler = base((url) =>
+      url === searchUrl("me", YEAR) ? { items } : null,
+    )
+    let pulls = 0
+    const f = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (/\/pulls\/\d+$/.test(url)) {
+        pulls++
+        // Only the first call fails; the rest would succeed if they were sent.
+        if (pulls === 1) return new Response("", { status: 500 })
+        await new Promise((r) => setTimeout(r, 5))
+        return new Response(
+          JSON.stringify({ additions: 1, deletions: 1, changed_files: 1 }),
+        )
+      }
+      const out = handler(url)
+      if (out === null || out === undefined)
+        return new Response("", { status: 404 })
+      return new Response(JSON.stringify(out), { status: 200 })
+    }) as unknown as typeof fetch
+    const err = await collectGithub({ token: TOKEN }, f).catch((e) => e)
+    expect(String(err.message)).toMatch(/\(500\).*pulls/)
+    // Give any runaway worker time to keep dispatching before counting.
+    await new Promise((r) => setTimeout(r, 60))
+    expect(pulls).toBeLessThanOrEqual(4)
+  })
+})
+
 describe("rate limiting", () => {
   it("throws GithubRateLimitError with resetAt from the header", async () => {
     const reset = 1_800_000_000
@@ -385,10 +500,10 @@ describe("rate limiting", () => {
       }
       return base()(url)
     })
-    const err = await collectGithub({ token: "tok" }, f).catch((e) => e)
+    const err = await collectGithub({ token: TOKEN }, f).catch((e) => e)
     expect(err).toBeInstanceOf(GithubRateLimitError)
     expect(err.resetAt).toEqual(new Date(reset * 1000))
-    expect(String(err.message)).not.toContain("tok")
+    expect(String(err.message)).not.toContain(TOKEN)
   })
 
   it("treats a 403 without an exhausted limit as a plain failure", async () => {
@@ -404,5 +519,67 @@ describe("rate limiting", () => {
     const err = await collectGithub({ token: "tok" }, f).catch((e) => e)
     expect(err).not.toBeInstanceOf(GithubRateLimitError)
     expect(String(err.message)).toMatch(/403/)
+  })
+
+  it("treats a 429 with an exhausted limit as a rate limit", async () => {
+    const reset = 1_800_000_000
+    const { f } = fakeFetch((url) => {
+      if (url === searchUrl("me", YEAR)) {
+        return new Response("", {
+          status: 429,
+          headers: {
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": String(reset),
+          },
+        })
+      }
+      return base()(url)
+    })
+    const err = await collectGithub({ token: TOKEN }, f).catch((e) => e)
+    expect(err).toBeInstanceOf(GithubRateLimitError)
+    expect(err.resetAt).toEqual(new Date(reset * 1000))
+  })
+
+  it("falls back to now + 60 s when the reset header is missing or invalid", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(new Date("2026-06-01T00:00:00Z"))
+    try {
+      const cases: Record<string, string>[] = [
+        { "x-ratelimit-remaining": "0" },
+        { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "soon" },
+      ]
+      for (const headers of cases) {
+        const { f } = fakeFetch((url) =>
+          url === searchUrl("me", YEAR)
+            ? new Response("", { status: 403, headers })
+            : base()(url),
+        )
+        const err = await collectGithub({ token: TOKEN }, f).catch((e) => e)
+        expect(err).toBeInstanceOf(GithubRateLimitError)
+        expect(err.resetAt).toEqual(new Date("2026-06-01T00:01:00Z"))
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("treats a 403 with retry-after as a rate limit (secondary limit)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] })
+    vi.setSystemTime(new Date("2026-06-01T00:00:00Z"))
+    try {
+      const { f } = fakeFetch((url) =>
+        url === searchUrl("me", YEAR)
+          ? new Response("", {
+              status: 403,
+              headers: { "retry-after": "120", "x-ratelimit-remaining": "42" },
+            })
+          : base()(url),
+      )
+      const err = await collectGithub({ token: TOKEN }, f).catch((e) => e)
+      expect(err).toBeInstanceOf(GithubRateLimitError)
+      expect(err.resetAt).toEqual(new Date("2026-06-01T00:02:00Z"))
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

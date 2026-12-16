@@ -48,9 +48,21 @@ const MAX_SEARCH_PAGES = 10 // the search API caps a query at 1,000 results
 const MAX_REPO_PAGES = 20
 
 const LOGIN_RE = /^[A-Za-z0-9-]+$/
-const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+const SEGMENT_RE = /^[A-Za-z0-9_.][A-Za-z0-9_.-]*$/
+const RATE_LIMIT_FALLBACK_MS = 60_000
+
+// owner/name, two segments, no "." or ".." and no leading "-" (it would also
+// read as a flag). Names like ".github" are real, so a leading "." is allowed.
+function isSafeRepo(full: string): boolean {
+  const parts = full.split("/")
+  return (
+    parts.length === 2 &&
+    parts.every((p) => p !== "." && p !== ".." && SEGMENT_RE.test(p))
+  )
+}
 
 type Search = {
+  total_count?: number
   items?: {
     number: number
     title?: string
@@ -76,8 +88,10 @@ type PullInfo = {
 }
 
 // Errors carry the status and path only: never the response body (it may hold
-// private PR text) and never the token. Pagination uses page numbers on fixed
-// api.github.com URLs, so no server-supplied link is ever followed.
+// private PR text), never the token, and never a parser or network error
+// message (a SyntaxError can echo a body snippet). Pagination uses page numbers
+// on fixed api.github.com URLs, so no server-supplied link is ever followed,
+// and redirects are refused as a second line of defence.
 async function request(
   f: typeof fetch,
   token: string | undefined,
@@ -89,27 +103,53 @@ async function request(
     "X-GitHub-Api-Version": "2022-11-28",
   }
   if (token) headers.Authorization = `Bearer ${token}`
-  const res = await f(url, { headers })
+  const path = new URL(url).pathname
 
-  if (
-    (res.status === 403 || res.status === 429) &&
-    res.headers.get("x-ratelimit-remaining") === "0"
-  ) {
-    const reset = Number(res.headers.get("x-ratelimit-reset"))
-    throw new GithubRateLimitError(
-      new Date(Number.isFinite(reset) ? reset * 1000 : Date.now()),
-    )
+  let res: Response
+  try {
+    res = await f(url, { headers, redirect: "error" })
+  } catch {
+    throw new Error(`GitHub request failed (network error) for ${path}`)
+  }
+
+  if (res.status === 403 || res.status === 429) {
+    const retryAfter = res.headers.get("retry-after")
+    if (res.headers.get("x-ratelimit-remaining") === "0") {
+      const reset = res.headers.get("x-ratelimit-reset")
+      const epoch = reset === null ? Number.NaN : Number(reset)
+      throw new GithubRateLimitError(
+        Number.isFinite(epoch)
+          ? new Date(epoch * 1000)
+          : new Date(Date.now() + RATE_LIMIT_FALLBACK_MS),
+      )
+    }
+    // Secondary rate limits arrive with retry-after and a non-zero remaining.
+    if (retryAfter !== null) {
+      const seconds = Number(retryAfter)
+      throw new GithubRateLimitError(
+        new Date(
+          Date.now() +
+            (Number.isFinite(seconds)
+              ? seconds * 1000
+              : RATE_LIMIT_FALLBACK_MS),
+        ),
+      )
+    }
   }
   if (res.status === 401) throw new Error("GitHub auth failed (401)")
   if (res.status === 404 && allow404) return null
   if (!res.ok) {
-    throw new Error(
-      `GitHub request failed (${res.status}) for ${new URL(url).pathname}`,
-    )
+    throw new Error(`GitHub request failed (${res.status}) for ${path}`)
   }
-  return res.json()
+  try {
+    return JSON.parse(await res.text())
+  } catch {
+    throw new Error(`GitHub returned invalid JSON (status ${res.status})`)
+  }
 }
 
+// Stops handing out work after the first failure and rejects with that error
+// once the calls already in flight have settled.
 async function mapPool<T, R>(
   items: T[],
   limit: number,
@@ -117,16 +157,27 @@ async function mapPool<T, R>(
 ): Promise<R[]> {
   const results = new Array<R>(items.length)
   let next = 0
+  let failed = false
+  let firstError: unknown
   const workers = Array.from(
     { length: Math.min(limit, items.length) },
     async () => {
-      while (next < items.length) {
+      while (!failed && next < items.length) {
         const i = next++
-        results[i] = await fn(items[i])
+        try {
+          results[i] = await fn(items[i])
+        } catch (err) {
+          if (!failed) {
+            failed = true
+            firstError = err
+          }
+          return
+        }
       }
     },
   )
   await Promise.all(workers)
+  if (failed) throw firstError
   return results
 }
 
@@ -140,7 +191,7 @@ export async function collectGithub(
 
   let login: string
   let createdAt: string | undefined
-  let orgLogins: string[]
+  let orgLogins: string[] = []
   if (token) {
     const me = (await get(`${API}/user`)) as {
       login: string
@@ -171,7 +222,7 @@ export async function collectGithub(
     throw new Error("Could not read the GitHub account creation date")
   }
 
-  const owners = new Set([login, ...orgLogins!].map((o) => o.toLowerCase()))
+  const owners = new Set([login, ...orgLogins].map((o) => o.toLowerCase()))
   const personal = login.toLowerCase()
 
   // One search per calendar year, paged until a short page.
@@ -184,11 +235,18 @@ export async function collectGithub(
         `${API}/search/issues?q=${q}&per_page=${SEARCH_PAGE_SIZE}&page=${page}`,
       )) as Search
       const items = res.items ?? []
+      // Past 1,000 results per query the search API silently drops the rest.
+      if (
+        (res.total_count ?? 0) > MAX_SEARCH_PAGES * SEARCH_PAGE_SIZE ||
+        (page === MAX_SEARCH_PAGES && items.length === SEARCH_PAGE_SIZE)
+      ) {
+        throw new Error(`more than 1000 merged PRs in ${year}`)
+      }
       for (const item of items) {
         const prefix = `${API}/repos/`
         if (!item.repository_url?.startsWith(prefix)) continue
         const repo = item.repository_url.slice(prefix.length)
-        if (!REPO_RE.test(repo)) continue
+        if (!isSafeRepo(repo)) continue
         if (!owners.has(repo.split("/")[0].toLowerCase())) continue
         found.push({ repo, item })
       }
@@ -247,7 +305,7 @@ export async function collectGithub(
       `${API}/users/${login}/repos?type=owner&per_page=100&page=${page}`,
     )) as RepoInfo[]
     for (const r of list) {
-      if (r.fork || !r.full_name || !REPO_RE.test(r.full_name)) continue
+      if (r.fork || !r.full_name || !isSafeRepo(r.full_name)) continue
       if (!repoMeta.has(r.full_name)) repoMeta.set(r.full_name, r)
     }
     if (list.length < 100) break
