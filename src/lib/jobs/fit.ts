@@ -99,7 +99,7 @@ const isStrictName = (name: string) =>
 // ("Go", "Nest", "REST") keeps its exact-case rule, so a plain "go" or "rest" is
 // never read as the technology; a spelling that is not an ordinary word is
 // matched in any case, in the requirement, in a bullet and in a skill name.
-const ALIAS_GROUPS: string[][] = [
+export const ALIAS_GROUPS: string[][] = [
   ["Node.js", "NodeJS", "Node JS", "Node"],
   ["PostgreSQL", "Postgres", "psql"],
   ["TypeScript", "TS"],
@@ -215,7 +215,7 @@ function tokens(text: string): Set<string> {
 
 // Technologies that need no profile to be recognised as one. Also the lexicon
 // for a capitalised first word: anything else that opens a requirement is prose.
-const KNOWN_TECH = new Set(
+export const KNOWN_TECH = new Set(
   `java kotlin swift rust golang python ruby php scala elixir haskell clojure erlang zig dart flutter
   docker kubernetes terraform ansible aws azure gcp react angular vue svelte nextjs nuxt nodejs express
   django flask spring rails laravel sql mysql postgresql mongodb redis kafka rabbitmq elasticsearch

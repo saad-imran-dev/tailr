@@ -192,8 +192,10 @@ describe("checkGrounding", () => {
     expect(checkGrounding("I ran Kubernetes clusters", withK8s, JD)).toEqual([])
   })
 
-  it("does not flag a skill the posting does not mention", () => {
-    expect(checkGrounding("I ran Terraform stacks", snapshot, JD)).toEqual([])
+  it("flags a technology the profile lacks even when the posting does not mention it", () => {
+    const issues = checkGrounding("I ran Terraform stacks", snapshot, JD)
+    expect(issues).toHaveLength(1)
+    expect(issues[0]).toContain("Terraform")
   })
 
   it("knows tokens with a dot, plus or hash and matches case-insensitively", () => {
@@ -325,6 +327,7 @@ describe("writeSummary", () => {
     expect(out).toEqual({
       text: "VARIANT SUMMARY from the owner.",
       usedFallback: true,
+      reason: "checks_failed",
     })
     expect(llm).toHaveBeenCalledTimes(2)
   })
@@ -505,5 +508,154 @@ describe("what the model is sent", () => {
         expect(req.user).toContain(pair.evidence)
       }
     }
+  })
+})
+
+describe("model errors never escape", () => {
+  // The message of the thrown error carries things that must not be passed on.
+  const LEAK = "sk-ant-LEAKED-KEY and the prompt text"
+  const throwing = () =>
+    vi.fn(async () => {
+      throw new Error(LEAK)
+    }) as unknown as typeof completeJson
+
+  it("writeSummary falls back to the variant summary with a reason code and no error text", async () => {
+    const out = await writeSummary(input, snapshot, throwing())
+    expect(out).toEqual({
+      text: "VARIANT SUMMARY from the owner.",
+      usedFallback: true,
+      reason: "model_error",
+    })
+    expect(JSON.stringify(out)).not.toContain("LEAKED")
+  })
+
+  it("writeSummary falls back when only the retry throws", async () => {
+    const queue: unknown[] = [{ text: "Backend engineer. Cut errors by 73%." }]
+    const llm = vi.fn(
+      async (req: { schema: { parse: (x: unknown) => unknown } }) => {
+        if (queue.length === 0) throw new Error(LEAK)
+        return req.schema.parse(queue.shift())
+      },
+    ) as unknown as typeof completeJson
+    const out = await writeSummary(input, snapshot, llm)
+    expect(out.usedFallback).toBe(true)
+    expect(out.reason).toBe("model_error")
+    expect(JSON.stringify(out)).not.toContain("LEAKED")
+  })
+
+  it("writeCoverLetter returns no text, a warning and a reason code", async () => {
+    const out = await writeCoverLetter(input, snapshot, throwing())
+    expect(out.text).toBe("")
+    expect(out.reason).toBe("model_error")
+    expect(out.warnings).toHaveLength(1)
+    expect(JSON.stringify(out)).not.toContain("LEAKED")
+  })
+
+  it("writeCoverLetter keeps the first attempt, with its problems, when only the retry throws", async () => {
+    const bad = `${goodLetter()} I am passionate.`
+    let calls = 0
+    const llm = vi.fn(
+      async (req: { schema: { parse: (x: unknown) => unknown } }) => {
+        calls++
+        if (calls > 1) throw new Error(LEAK)
+        return req.schema.parse({ text: bad })
+      },
+    ) as unknown as typeof completeJson
+    const out = await writeCoverLetter(input, snapshot, llm)
+    expect(out.text).toBe(bad)
+    expect(out.warnings.join(" ")).toContain("passionate")
+    expect(out.reason).toBe("model_error")
+    expect(JSON.stringify(out)).not.toContain("LEAKED")
+  })
+
+  it("writeMotivation returns null", async () => {
+    expect(
+      await writeMotivation(
+        { company: "Acme", title: "Dev", description: JD },
+        snapshot,
+        throwing(),
+      ),
+    ).toBeNull()
+  })
+
+  it("a wrapper that throws a non-Error value is handled too", async () => {
+    const llm = vi.fn(async () => {
+      throw "plain string"
+    }) as unknown as typeof completeJson
+    expect((await writeSummary(input, snapshot, llm)).reason).toBe(
+      "model_error",
+    )
+  })
+})
+
+describe("what the prompts say", () => {
+  it("asks for English in all three system prompts", async () => {
+    const llm = fakeLlm(
+      { text: GOOD_SUMMARY },
+      { text: goodLetter() },
+      { text: "Acme builds payment tools. It fits my work." },
+    )
+    await writeSummary(input, snapshot, llm)
+    await writeCoverLetter(input, snapshot, llm)
+    await writeMotivation(input, snapshot, llm)
+    for (const [req] of llm.mock.calls as unknown as [{ system: string }][]) {
+      expect(req.system).toMatch(/Write in English/)
+    }
+  })
+
+  it("lists the recorded metrics when the snapshot has them, and only them", async () => {
+    const withMetrics: ProfileSnapshot = {
+      ...snapshot,
+      experiences: [
+        {
+          ...snapshot.experiences[0],
+          bullets: [
+            {
+              ...snapshot.experiences[0].bullets[0],
+              metric: "40% fewer errors",
+            },
+            { ...snapshot.experiences[0].bullets[1], metric: null },
+          ],
+        },
+      ],
+    }
+    const llm = fakeLlm({ text: GOOD_SUMMARY })
+    await writeSummary(input, withMetrics, llm)
+    const sent = llm.mock.calls[0][0].user
+    expect(sent).toContain("Results the candidate has recorded")
+    expect(sent).toContain("40% fewer errors")
+    expect(sent).not.toContain("UNRELATED-SECRET-BULLET")
+
+    const plain = fakeLlm({ text: GOOD_SUMMARY })
+    await writeSummary(input, snapshot, plain)
+    expect(plain.mock.calls[0][0].user).not.toContain("recorded")
+  })
+
+  it("accepts a number that is only in a recorded metric", async () => {
+    const withMetrics: ProfileSnapshot = {
+      ...snapshot,
+      experiences: [
+        {
+          ...snapshot.experiences[0],
+          bullets: [
+            {
+              ...snapshot.experiences[0].bullets[0],
+              metric: "40% fewer errors",
+            },
+          ],
+        },
+      ],
+    }
+    const text =
+      "Backend engineer with 3 years of TypeScript. Cut errors by 40%."
+    const llm = fakeLlm({ text })
+    expect(await writeSummary(input, withMetrics, llm)).toEqual({
+      text,
+      usedFallback: false,
+    })
+    const without = fakeLlm({ text }, { text })
+    expect((await writeSummary(input, snapshot, without)).usedFallback).toBe(
+      true,
+    )
   })
 })
