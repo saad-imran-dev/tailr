@@ -37,7 +37,7 @@ log = logging.getLogger("tailr.jobspy")
 _sleep = time.sleep
 _clock = time.monotonic
 _last_linkedin_end = None  # monotonic time the previous LinkedIn scrape ended
-_abandoned: list = []  # "done" events of scrapes that outlived their deadline
+_abandoned: list = []  # (site, "done" event) of scrapes that outlived their deadline
 
 
 def _scrape(**kwargs):
@@ -125,7 +125,7 @@ def _number(value):
 
 # Yearly equivalents of a scraped pay interval. 2080 = 40 hours x 52 weeks and
 # 260 = 5 days x 52 weeks; a month is 1/12 of a year. An unknown or missing interval
-# is not guessed: the amounts are dropped.
+# is not guessed: the amounts are dropped, and so are zero and negative amounts.
 YEARLY_MULTIPLIER = {
     "hourly": 2080, "hour": 2080,
     "daily": 260, "day": 260,
@@ -138,7 +138,8 @@ YEARLY_MULTIPLIER = {
 def _yearly(amount, interval):
     multiplier = YEARLY_MULTIPLIER.get((_text(interval) or "").strip().lower())
     value = _number(amount)
-    if multiplier is None or value is None:
+    # Zero and negative amounts are placeholders, not salaries.
+    if multiplier is None or value is None or value <= 0:
         return None
     return round(value * multiplier, 2)
 
@@ -191,11 +192,11 @@ class _SiteTimeout(Exception):
 
 
 def _alive_abandoned():
-    _abandoned[:] = [done for done in _abandoned if not done.is_set()]
+    _abandoned[:] = [(site, done) for site, done in _abandoned if not done.is_set()]
     return _abandoned
 
 
-def _run_with_deadline(fn, deadline):
+def _run_with_deadline(fn, deadline, site):
     """Run fn in a daemon thread; give up (but do not kill it) after `deadline` s."""
     box = {}
     done = threading.Event()
@@ -210,7 +211,7 @@ def _run_with_deadline(fn, deadline):
 
     threading.Thread(target=target, daemon=True).start()
     if not done.wait(deadline):
-        _abandoned.append(done)
+        _abandoned.append((site, done))
         raise _SiteTimeout()
     if "error" in box:
         raise box["error"]
@@ -238,10 +239,17 @@ def _scrape_site(site: str, req: SearchRequest):
         verbose=0,
     )
     for attempt in (1, 2):
+        # Both refusals come before the LinkedIn gap wait: a scrape that will not
+        # run has no reason to sleep first.
+        alive = _alive_abandoned()
+        if site == "linkedin" and any(s == "linkedin" for s, _ in alive):
+            # An abandoned scrape cannot be killed. If it is slow rather than hung it
+            # is still talking to LinkedIn, so a second one must not start beside it.
+            return [], "linkedin: skipped, a previous LinkedIn scrape is still running"
+        if len(alive) >= MAX_ABANDONED_SCRAPES:
+            return [], f"{site}: skipped, earlier scrapes are still running"
         if site == "linkedin":
             _wait_for_linkedin_gap()
-        if len(_alive_abandoned()) >= MAX_ABANDONED_SCRAPES:
-            return [], f"{site}: skipped, earlier scrapes are still running"
 
         capture = _Capture()
         root = logging.getLogger()
@@ -249,7 +257,7 @@ def _scrape_site(site: str, req: SearchRequest):
         records, failure, timed_out = [], None, False
         try:
             result = _run_with_deadline(
-                lambda: _scrape(site_name=[site], **params), SITE_DEADLINE_S
+                lambda: _scrape(site_name=[site], **params), SITE_DEADLINE_S, site
             )
             records = _records(result)
         except _SiteTimeout:

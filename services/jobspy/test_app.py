@@ -506,12 +506,12 @@ def test_a_timed_out_linkedin_scrape_still_starts_the_gap(client, monkeypatch):
     fake_scrape(monkeypatch, impl)
     try:
         client.post("/search", json=LI)
-        state["stuck"] = False
-        client.post("/search", json=LI)
-        assert client.sleeps == [pytest.approx(20)]
     finally:
         release.set()
-    wait_until_idle()
+    wait_until_idle()  # the abandoned scrape must end before LinkedIn runs again
+    state["stuck"] = False
+    client.post("/search", json=LI)
+    assert client.sleeps == [pytest.approx(20)]
 
 
 def test_a_timed_out_site_is_not_retried(client, monkeypatch):
@@ -618,3 +618,194 @@ def test_a_real_dataframe_with_intervals_is_converted(client, monkeypatch):
     rows = client.post("/search", json=BODY).json()["rows"]
     assert (rows[0]["min_amount"], rows[0]["max_amount"]) == (41600.0, 62400.0)
     assert (rows[1]["min_amount"], rows[1]["max_amount"]) == (None, None)
+
+
+# ------------------------------------------- an abandoned LinkedIn scrape stays alive
+
+SKIPPED = "linkedin: skipped, a previous LinkedIn scrape is still running"
+
+
+def stuck_linkedin(monkeypatch, deadline=0.1):
+    """LinkedIn scrapes block until `release` is set; every other site answers."""
+    monkeypatch.setattr(sidecar, "SITE_DEADLINE_S", deadline)
+    release = threading.Event()
+    state = {"stuck": True}
+
+    def impl(kw, n):
+        if kw["site_name"] == ["linkedin"] and state["stuck"]:
+            release.wait(10)
+            return []
+        return [raw(site=kw["site_name"][0], id=f"{kw['site_name'][0]}-{n}")]
+
+    calls = fake_scrape(monkeypatch, impl)
+    return release, state, calls
+
+
+def test_a_new_linkedin_scrape_is_skipped_while_an_abandoned_one_is_alive(client, monkeypatch):
+    release, state, calls = stuck_linkedin(monkeypatch)
+    try:
+        first = client.post("/search", json=LI)
+        assert first.json()["errors"] == ["linkedin: timed out after 0.1s"]
+        assert len(calls) == 1
+
+        second = client.post("/search", json=LI)
+        assert second.status_code == 200
+        assert second.json() == {"rows": [], "errors": [SKIPPED]}
+        assert len(calls) == 1  # nothing new was started
+    finally:
+        release.set()
+    wait_until_idle()
+
+
+def test_the_skip_comes_before_the_gap_sleep_and_leaves_the_timestamp_alone(client, monkeypatch):
+    release, state, calls = stuck_linkedin(monkeypatch)
+    try:
+        client.post("/search", json=LI)  # times out, starts the gap
+        ended = sidecar._last_linkedin_end
+        assert ended is not None
+        client.post("/search", json=LI)
+        client.post("/search", json=LI)
+        assert client.sleeps == []  # a scrape that will not run does not wait first
+        assert sidecar._last_linkedin_end == ended  # and does not restart the gap
+    finally:
+        release.set()
+    wait_until_idle()
+
+
+def test_linkedin_is_allowed_again_once_the_abandoned_scrape_finishes(client, monkeypatch):
+    release, state, calls = stuck_linkedin(monkeypatch)
+    try:
+        client.post("/search", json=LI)
+        assert client.post("/search", json=LI).json()["errors"] == [SKIPPED]
+    finally:
+        release.set()
+    wait_until_idle()
+    state["stuck"] = False
+    client.clock["t"] += 30  # well past the gap
+    res = client.post("/search", json=LI)
+    assert res.json()["errors"] == []
+    assert len(calls) == 2
+    assert client.sleeps == []
+
+
+def test_the_20_second_gap_still_applies_after_the_abandoned_scrape_ends(client, monkeypatch):
+    release, state, calls = stuck_linkedin(monkeypatch)
+    try:
+        client.post("/search", json=LI)  # the timeout ends this LinkedIn attempt at t0
+    finally:
+        release.set()
+    wait_until_idle()
+    state["stuck"] = False
+    client.clock["t"] += 5
+    res = client.post("/search", json=LI)
+    assert res.json()["errors"] == []
+    assert client.sleeps == [pytest.approx(15)]  # 20 s from the timeout, 5 s already gone
+
+
+def test_other_sites_are_not_blocked_by_an_abandoned_linkedin_scrape(client, monkeypatch):
+    release, state, calls = stuck_linkedin(monkeypatch)
+    try:
+        client.post("/search", json=LI)
+        res = client.post("/search", json={**BODY, "sites": ["indeed", "glassdoor"]})
+        assert res.json()["errors"] == []
+        assert [r["site"] for r in res.json()["rows"]] == ["indeed", "glassdoor"]
+    finally:
+        release.set()
+    wait_until_idle()
+
+
+def test_a_mixed_request_skips_only_linkedin(client, monkeypatch):
+    release, state, calls = stuck_linkedin(monkeypatch)
+    try:
+        client.post("/search", json=LI)
+        res = client.post("/search", json={**BODY, "sites": ["indeed", "linkedin", "glassdoor"]})
+        assert res.json()["errors"] == [SKIPPED]
+        assert [r["site"] for r in res.json()["rows"]] == ["indeed", "glassdoor"]
+    finally:
+        release.set()
+    wait_until_idle()
+
+
+def test_an_abandoned_indeed_scrape_does_not_block_linkedin(client, monkeypatch):
+    monkeypatch.setattr(sidecar, "SITE_DEADLINE_S", 0.1)
+    release = threading.Event()
+
+    def impl(kw, n):
+        if kw["site_name"] == ["indeed"]:
+            release.wait(10)
+        return []
+
+    calls = fake_scrape(monkeypatch, impl)
+    try:
+        assert client.post("/search", json=BODY).json()["errors"] == ["indeed: timed out after 0.1s"]
+        res = client.post("/search", json=LI)
+        assert res.json()["errors"] == []
+        assert len(calls) == 2
+    finally:
+        release.set()
+    wait_until_idle()
+
+
+def test_a_linkedin_scrape_that_failed_normally_does_not_block_the_next(client, monkeypatch):
+    def impl(kw, n):
+        raise RuntimeError("blocked")
+
+    calls = fake_scrape(monkeypatch, impl)
+    client.post("/search", json=LI)
+    res = client.post("/search", json=LI)
+    assert res.json()["errors"] == ["linkedin: failed (RuntimeError)"]
+    assert len(calls) == 2
+
+
+def test_the_skip_message_is_fixed_text(client, monkeypatch):
+    release, state, calls = stuck_linkedin(monkeypatch)
+    try:
+        client.post("/search", json=LI)
+        res = client.post("/search", json=LI)
+        assert res.json()["errors"] == [SKIPPED]
+        assert "SECRET" not in res.text
+    finally:
+        release.set()
+    wait_until_idle()
+
+
+def test_the_skip_does_not_use_up_the_429_retry(client, monkeypatch):
+    release, state, calls = stuck_linkedin(monkeypatch)
+    try:
+        client.post("/search", json=LI)
+        client.post("/search", json=LI)
+        assert 60 not in client.sleeps
+    finally:
+        release.set()
+    wait_until_idle()
+
+
+# ----------------------------------------------- zero and negative salary amounts
+
+
+@pytest.mark.parametrize("interval", ["hourly", "daily", "weekly", "monthly", "yearly"])
+@pytest.mark.parametrize("amount", [0, 0.0, -1, -25.5])
+def test_zero_and_negative_amounts_are_dropped(client, monkeypatch, interval, amount):
+    fake_scrape(
+        monkeypatch,
+        lambda kw, n: [raw(interval=interval, min_amount=amount, max_amount=amount)],
+    )
+    row = client.post("/search", json=BODY).json()["rows"][0]
+    assert row["min_amount"] is None and row["max_amount"] is None
+
+
+def test_each_bound_is_judged_on_its_own(client, monkeypatch):
+    fake_scrape(
+        monkeypatch,
+        lambda kw, n: [raw(interval="monthly", min_amount=0, max_amount=3000.0)],
+    )
+    row = client.post("/search", json=BODY).json()["rows"][0]
+    assert row["min_amount"] is None
+    assert row["max_amount"] == 36000.0
+
+
+def test_a_small_positive_amount_is_kept(client, monkeypatch):
+    fake_scrape(monkeypatch, lambda kw, n: [raw(interval="hourly", min_amount=0.01, max_amount=0.02)])
+    row = client.post("/search", json=BODY).json()["rows"][0]
+    assert row["min_amount"] == pytest.approx(20.8)
+    assert row["max_amount"] == pytest.approx(41.6)
