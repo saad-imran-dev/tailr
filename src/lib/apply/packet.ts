@@ -1,0 +1,459 @@
+import { randomBytes } from "node:crypto"
+import { mkdir, writeFile } from "node:fs/promises"
+import path from "node:path"
+import type { Application, SearchProfile } from "@prisma/client"
+import { totalExperienceYears } from "../jobs/fit"
+import { prisma } from "../prisma"
+import { loadProfileSnapshot } from "../profile-snapshot"
+import type { ProfileSnapshot } from "../types"
+import { type VariantLike, cvFromVariant } from "./cv"
+import type { renderCvPdf } from "./render-cv"
+import {
+  type EvidencePair,
+  type WritingInput,
+  writeCoverLetter,
+  writeMotivation,
+  writeSummary,
+} from "./writing"
+
+// Prepares what Saad needs to apply by hand: a CV PDF with a per-application
+// alias as its email, a summary, a cover letter and copy-paste answers. Nothing
+// here sends anything anywhere; every text is shown to Saad first.
+
+export type PacketErrorCode =
+  | "no_job"
+  | "no_score"
+  | "no_profile"
+  | "no_variant"
+  | "no_mailbox"
+  | "bad_mailbox"
+  | "bad_id"
+
+export class PacketError extends Error {
+  code: PacketErrorCode
+
+  constructor(code: PacketErrorCode, message: string) {
+    super(message)
+    this.name = "PacketError"
+    this.code = code
+  }
+}
+
+const MAX_PAIRS = 8
+const ID_SHAPE = /^[a-z0-9]{8,32}$/
+const PACKETS_DIR = path.join("saved", "applications")
+
+// ------------------------------------------------------------------- alias
+
+// saad@x.com and abc123 give saad+abc123@x.com.
+export function aliasFor(mailbox: string, applicationId: string): string {
+  const parts = mailbox.trim().split("@")
+  if (parts.length !== 2 || !parts[0] || !parts[1] || /\s/.test(mailbox)) {
+    throw new PacketError(
+      "bad_mailbox",
+      "APPLICATION_MAILBOX must be an address like name@example.com",
+    )
+  }
+  if (parts[0].includes("+")) {
+    throw new PacketError(
+      "bad_mailbox",
+      "APPLICATION_MAILBOX already contains a plus sign: use the plain address, the alias is added to it",
+    )
+  }
+  if (!applicationId)
+    throw new PacketError("bad_id", "The application id is empty")
+  return `${parts[0]}+${applicationId}@${parts[1]}`
+}
+
+// ----------------------------------------------------------------- answers
+
+export type AnswerItem = {
+  key: string
+  label: string
+  value: string
+  kind: "factual" | "work_rights" | "salary" | "eeo" | "draft"
+}
+
+type AnswerSource = Partial<
+  Pick<
+    SearchProfile,
+    | "availabilityAnswer"
+    | "workRightsAuthorized"
+    | "workRightsNeedsSponsorship"
+    | "salaryAnswer"
+    | "salaryFloor"
+  >
+>
+
+const DEGREE_RANK: [RegExp, number][] = [
+  [/ph\.?d|doctor/i, 4],
+  [/master|m\.?sc|mba|m\.?eng/i, 3],
+  [/bachelor|b\.?sc|b\.?eng/i, 2],
+]
+
+function highestEducation(
+  education: ProfileSnapshot["education"],
+): string | null {
+  const rank = (e: { degree: string }) =>
+    DEGREE_RANK.find(([re]) => re.test(e.degree))?.[1] ?? 1
+  const best = [...education].sort(
+    (a, b) => rank(b) - rank(a) || b.startDate.localeCompare(a.startDate),
+  )[0]
+  if (!best) return null
+  return [
+    best.field ? `${best.degree} in ${best.field}` : best.degree,
+    best.institution,
+    best.country,
+  ]
+    .filter(Boolean)
+    .join(", ")
+}
+
+export function buildAnswers(args: {
+  profile: NonNullable<ProfileSnapshot["profile"]>
+  snapshot: ProfileSnapshot
+  alias: string
+  sp: AnswerSource
+  motivation: string | null
+  now: Date
+}): AnswerItem[] {
+  const { profile, snapshot, alias, sp, motivation, now } = args
+  const items: AnswerItem[] = []
+  const add = (
+    key: string,
+    label: string,
+    value: string | null | undefined,
+    kind: AnswerItem["kind"],
+  ) => {
+    const text = value?.trim()
+    if (text) items.push({ key, label, value: text, kind })
+  }
+
+  add("name", "Full name", profile.name, "factual")
+  add("email", "Email", alias, "factual")
+  add("phone", "Phone", profile.phone, "factual")
+  add("location", "Location", profile.location, "factual")
+  add("linkedin", "LinkedIn", profile.linkedinUrl, "factual")
+  add("github", "GitHub", profile.githubUrl, "factual")
+  add("portfolio", "Portfolio", profile.portfolioUrl, "factual")
+  add(
+    "years_experience",
+    "Years of experience",
+    snapshot.experiences.length > 0
+      ? totalExperienceYears(snapshot.experiences, now).toFixed(1)
+      : null,
+    "factual",
+  )
+  add(
+    "education",
+    "Highest education",
+    highestEducation(snapshot.education),
+    "factual",
+  )
+  add("availability", "Availability", sp.availabilityAnswer, "factual")
+  add(
+    "work_authorization",
+    "Work authorization",
+    sp.workRightsAuthorized,
+    "work_rights",
+  )
+  add(
+    "sponsorship",
+    "Sponsorship required",
+    sp.workRightsNeedsSponsorship,
+    "work_rights",
+  )
+  add(
+    "salary",
+    "Expected salary",
+    sp.salaryAnswer?.trim()
+      ? sp.salaryAnswer
+      : sp.salaryFloor != null
+        ? `Minimum ${sp.salaryFloor} per year`
+        : null,
+    "salary",
+  )
+  add(
+    "eeo",
+    "Gender / ethnicity / veteran / disability",
+    "Decline to self-identify",
+    "eeo",
+  )
+  add(
+    "motivation",
+    "Why this company? (DRAFT: review before using)",
+    motivation,
+    "draft",
+  )
+  return items
+}
+
+// ------------------------------------------------------------------ variant
+
+export function pickVariant(
+  variants: (VariantLike & { id: string })[],
+  requirements: { bulletId: string | null }[],
+): string | null {
+  let best: { id: string; hits: number } | null = null
+  for (const v of variants) {
+    const ids = new Set(v.experienceBulletIds)
+    const hits = requirements.filter(
+      (r) => r.bulletId && ids.has(r.bulletId),
+    ).length
+    if (!best || hits > best.hits) best = { id: v.id, hits }
+  }
+  return best?.id ?? null
+}
+
+// ---------------------------------------------------------------- warnings
+
+type StoredRequirement = {
+  text: string
+  must: boolean
+  covered: boolean
+  bulletId: string | null
+  evidence: string | null
+}
+
+function requirementsOf(json: unknown): StoredRequirement[] {
+  if (!Array.isArray(json)) return []
+  return json.flatMap((r): StoredRequirement[] => {
+    if (typeof r !== "object" || r === null) return []
+    const o = r as Record<string, unknown>
+    if (typeof o.text !== "string") return []
+    return [
+      {
+        text: o.text,
+        must: o.must === true,
+        covered: o.covered === true,
+        bulletId: typeof o.bulletId === "string" ? o.bulletId : null,
+        evidence: typeof o.evidence === "string" ? o.evidence : null,
+      },
+    ]
+  })
+}
+
+// The covered requirements and what backs them, must-haves first.
+function evidencePairs(requirements: StoredRequirement[]): EvidencePair[] {
+  return requirements
+    .filter((r) => r.covered && r.evidence?.trim())
+    .sort((a, b) => Number(b.must) - Number(a.must))
+    .slice(0, MAX_PAIRS)
+    .map((r) => ({
+      requirement: r.text,
+      evidence: (r.evidence as string).trim(),
+    }))
+}
+
+const ABOUT_PROFILE =
+  /profile|alphabets|multiplier|seniority|work history|education/i
+
+// Problems with what the text claims about the candidate come before problems
+// of style: they are the ones to read first.
+function letterWarnings(warnings: string[]): string[] {
+  const claims = warnings.filter((w) => ABOUT_PROFILE.test(w))
+  const style = warnings.filter((w) => !ABOUT_PROFILE.test(w))
+  return [
+    ...claims.map((w) => `Check against your profile: ${w}`),
+    ...style.map((w) => `Style: ${w}`),
+  ]
+}
+
+// ----------------------------------------------------------------- prepare
+
+export type PrepareDeps = {
+  write?: typeof writeSummary
+  letter?: typeof writeCoverLetter
+  motivation?: typeof writeMotivation
+  pdf?: typeof renderCvPdf
+  now?: () => Date
+  // Where packets are written; the folder inside is the application id.
+  outRoot?: string
+  env?: Record<string, string | undefined>
+  snapshot?: typeof loadProfileSnapshot
+  newId?: () => string
+}
+
+const isUniqueViolation = (err: unknown) =>
+  (err as { code?: string } | null)?.code === "P2002"
+
+export async function prepareApplication(
+  jobId: string,
+  opts: { cvVariantId?: string } = {},
+  deps: PrepareDeps = {},
+): Promise<Application> {
+  // A job has at most one application: preparing again returns it.
+  const existing = await prisma.application.findUnique({ where: { jobId } })
+  if (existing) return existing
+
+  const job = await prisma.jobPosting.findUnique({
+    where: { id: jobId },
+    include: { score: true },
+  })
+  if (!job) throw new PacketError("no_job", "That job does not exist")
+  if (!job.score) {
+    throw new PacketError("no_score", "That job has not been scored yet")
+  }
+
+  const mailbox = (deps.env ?? process.env).APPLICATION_MAILBOX?.trim()
+  if (!mailbox) {
+    throw new PacketError(
+      "no_mailbox",
+      "APPLICATION_MAILBOX is not set: add the dedicated application address to .env",
+    )
+  }
+
+  // Every packet text is written from this snapshot, with the languages and
+  // the metrics. It never goes to Gemini.
+  const snapshot = await (deps.snapshot ?? loadProfileSnapshot)({
+    includeLanguages: true,
+    includeMetrics: true,
+  })
+  const profile = snapshot.profile
+  if (!profile) throw new PacketError("no_profile", "There is no profile yet")
+
+  const sp = job.searchProfileId
+    ? await prisma.searchProfile.findUnique({
+        where: { id: job.searchProfileId },
+      })
+    : null
+  const requirements = requirementsOf(job.score.requirements)
+
+  let variant: (VariantLike & { id: string }) | null
+  if (opts.cvVariantId) {
+    variant = await prisma.cvVariant.findUnique({
+      where: { id: opts.cvVariantId },
+    })
+    if (!variant)
+      throw new PacketError("no_variant", "That CV variant does not exist")
+  } else {
+    const own = sp?.cvVariantIds.length
+      ? await prisma.cvVariant.findMany({
+          where: { id: { in: sp.cvVariantIds } },
+        })
+      : []
+    const pool = own.length > 0 ? own : await prisma.cvVariant.findMany()
+    const id = pickVariant(pool, requirements)
+    variant = pool.find((v) => v.id === id) ?? null
+  }
+  if (!variant)
+    throw new PacketError("no_variant", "There is no CV variant yet")
+
+  // The id is made here, so the alias can be stored with the row in one write.
+  const id = (deps.newId ?? (() => randomBytes(8).toString("hex")))()
+  if (!ID_SHAPE.test(id))
+    throw new PacketError("bad_id", "The application id is not a plain id")
+  const alias = aliasFor(mailbox, id)
+
+  try {
+    await prisma.application.create({
+      data: {
+        id,
+        jobId,
+        alias,
+        searchProfileId: job.searchProfileId,
+        cvVariantId: variant.id,
+        score: job.score.score,
+      },
+    })
+  } catch (err) {
+    // Another request created it first: that one is the packet.
+    if (isUniqueViolation(err)) {
+      const winner = await prisma.application.findUnique({ where: { jobId } })
+      if (winner) return winner
+    }
+    throw err
+  }
+
+  try {
+    const now = (deps.now ?? (() => new Date()))()
+    const writing: WritingInput = {
+      company: job.company,
+      title: job.title,
+      description: job.description,
+      pairs: evidencePairs(requirements),
+      variantSummary: variant.summary.trim() || profile.summary,
+    }
+    const warnings: string[] = []
+
+    const summary = await (deps.write ?? writeSummary)(writing, snapshot)
+    const letter = await (deps.letter ?? writeCoverLetter)(writing, snapshot)
+    const motivation = await (deps.motivation ?? writeMotivation)(
+      { company: job.company, title: job.title, description: job.description },
+      snapshot,
+    )
+
+    warnings.push(
+      ...letterWarnings(
+        letter.reason === "model_error" && !letter.text ? [] : letter.warnings,
+      ),
+    )
+    if (summary.usedFallback) {
+      warnings.push(
+        `Summary used the variant fallback (${summary.reason ?? "checks_failed"})`,
+      )
+    }
+    if (letter.reason === "model_error") {
+      warnings.push(
+        letter.text
+          ? "Cover letter retry failed, the first attempt is kept (model_error)"
+          : "Cover letter was not written (model_error)",
+      )
+    }
+
+    // Folder and file names come from the stored id only.
+    const dir = path.join(
+      deps.outRoot ?? path.join(process.cwd(), PACKETS_DIR),
+      id,
+    )
+    const pdfOut = path.join(dir, "cv.pdf")
+    let pdfPath: string | null = path.posix.join(
+      PACKETS_DIR.replace(/\\/g, "/"),
+      id,
+      "cv.pdf",
+    )
+    try {
+      const render = deps.pdf ?? (await import("./render-cv")).renderCvPdf
+      await render({
+        cv: cvFromVariant(variant, snapshot, summary.text),
+        profile: { ...profile, email: alias },
+        outPath: pdfOut,
+      })
+    } catch {
+      // The texts are still worth keeping; the reason can be in the server log.
+      pdfPath = null
+      warnings.push("The CV PDF could not be rendered")
+    }
+
+    if (letter.text) {
+      await mkdir(dir, { recursive: true })
+      await writeFile(path.join(dir, "cover-letter.txt"), letter.text, "utf8")
+    }
+
+    return await prisma.application.update({
+      where: { id },
+      data: {
+        summaryText: summary.text,
+        coverLetterText: letter.text,
+        answers: buildAnswers({
+          profile,
+          snapshot,
+          alias,
+          sp: sp ?? {},
+          motivation,
+          now,
+        }),
+        pdfPath,
+        warnings,
+      },
+    })
+  } catch (err) {
+    // Nothing is half made: a retry starts clean.
+    try {
+      await prisma.application.delete({ where: { id } })
+    } catch {
+      // The original error is the one to report.
+    }
+    throw err
+  }
+}
