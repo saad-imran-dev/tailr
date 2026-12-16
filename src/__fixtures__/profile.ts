@@ -1,4 +1,4 @@
-import type { ProfileSnapshot, TailoredCV } from "../types"
+import type { ProfileSnapshot, TailoredCV } from "@/lib/types"
 
 export const sampleSnapshot: ProfileSnapshot = {
   profile: {

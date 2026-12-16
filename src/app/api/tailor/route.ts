@@ -24,7 +24,11 @@ export async function POST(req: Request) {
       tailorCV(snapshot, jobDescription),
       generateCoverLetter(snapshot, jobDescription),
     ])
-    return NextResponse.json({ profile: snapshot.profile, tailored, coverLetter })
+    return NextResponse.json({
+      profile: snapshot.profile,
+      tailored,
+      coverLetter,
+    })
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown error"
     console.error("[/api/tailor]", err)
