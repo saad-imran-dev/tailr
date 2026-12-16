@@ -336,3 +336,72 @@ describe("checkLive redirects", () => {
     }
   })
 })
+
+describe("checkLive host guard", () => {
+  const START = "https://boards.greenhouse.io/acme/jobs/1"
+
+  it.each([
+    "http://x.local/",
+    "http://x.internal/",
+    "http://x.intranet/",
+    "http://x.private/",
+    "http://x.svc/",
+    "http://api.default.svc/",
+    "http://x.lan/",
+    "http://x.home/",
+    "http://x.corp/",
+    "http://x.svc./",
+    "http://wiki/",
+    "http://intranet/",
+    "http://2130706433/",
+    "http://0x7f.0.0.1/",
+    "http://0.0.0.0/",
+    "http://127.1/",
+    "http://[fc00::1]/",
+    "http://[fe80::1]/",
+    "ftp://example.com/file",
+  ])("never requests the first URL %s", async (url) => {
+    const { f, calls } = fakeFetch(new Response("", { status: 404 }))
+    expect(await checkLive(job({ url }), f)).toBe("unknown")
+    expect(calls).toHaveLength(0)
+  })
+
+  it.each([
+    "http://x.intranet/",
+    "http://x.private/",
+    "http://x.svc/",
+    "http://x.lan/",
+    "http://x.home/",
+    "http://x.corp/",
+    "http://2130706433/",
+    "http://0x7f.0.0.1/",
+    "http://0.0.0.0/",
+    "http://[fc00::1]/",
+    "http://[fe80::1]/",
+    "ftp://example.com/file",
+  ])("never follows a redirect to %s", async (target) => {
+    const { f, calls } = routedFetch({ [START]: redirect(target) })
+    expect(await checkLive(job(), f)).toBe("unknown")
+    expect(calls.map((c) => c.url)).toEqual([START])
+  })
+
+  it("gives unknown for a Location that does not parse", async () => {
+    const { f, calls } = routedFetch({ [START]: redirect("http://[::1") })
+    expect(await checkLive(job(), f)).toBe("unknown")
+    expect(calls).toHaveLength(1)
+  })
+
+  it("still fetches ordinary public hosts", async () => {
+    for (const url of [
+      "https://jobs.example.com/1",
+      "https://careers.acme.co.uk/1",
+      "https://acme.wd3.myworkdayjobs.com/en/x",
+      "https://private-equity-jobs.example.com/1",
+      "https://svc.example.com/1",
+    ]) {
+      const { f, calls } = fakeFetch(new Response("fine"))
+      expect(await checkLive(job({ url }), f)).toBe("open")
+      expect(calls).toHaveLength(1)
+    }
+  })
+})

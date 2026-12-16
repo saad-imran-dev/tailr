@@ -40,8 +40,10 @@ function tokens(text: string): Set<string> {
   return out
 }
 
-// Skill names that are also everyday words ("Go", "Spring", "Swift"). Like names of
-// 3 characters or fewer, they only match with the exact case, as whole tokens.
+// Skill names that are also everyday English words ("Go", "Spring", "Swift").
+// They (and single-letter names such as "R" and "C") only match with the exact
+// case, as whole tokens. Other short names (Git, SQL, AWS, PHP, iOS, CSS, npm)
+// are not ordinary words, so they match in any case.
 const COMMON_WORD_SKILLS = new Set([
   "go",
   "spring",
@@ -56,21 +58,23 @@ const COMMON_WORD_SKILLS = new Set([
   "dart",
   "julia",
   "nest",
+  "spark",
 ])
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 // Whole-name match: "Java" is not in "JavaScript", "C" is not in "C++". A strict
-// name also refuses a neighbouring "-", "&" or "/" ("go-to-market", "R&D").
+// name also refuses a neighbouring "-" or "&" ("go-to-market", "R&D"); "/" and
+// "," separate tokens, so "Python/Go" and "Go/Python" both name Go.
 function skillMatcher(name: string): ((text: string) => boolean) | null {
   const clean = name.trim()
   if (!clean) return null
   const strict =
-    clean.length <= 3 || COMMON_WORD_SKILLS.has(clean.toLowerCase())
+    clean.length === 1 || COMMON_WORD_SKILLS.has(clean.toLowerCase())
   const escaped = escapeRegex(clean)
   const pattern = strict
     ? new RegExp(
-        `(?<![\\p{L}\\p{N}\\-&/])${escaped}(?![\\p{L}\\p{N}+#\\-&])`,
+        `(?<![\\p{L}\\p{N}\\-&])${escaped}(?![\\p{L}\\p{N}+#\\-&])`,
         "u",
       )
     : new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}+#])`, "iu")
@@ -264,11 +268,14 @@ export async function scoreJob(
   const requirements = result.requirements.map((r) =>
     matchRequirement(r, snapshot),
   )
+  const musts = requirements.filter((r) => r.must)
+  const yearsBasis = musts.length > 0 ? musts : requirements
   const { score, blockers } = computeScore({
     matched: requirements,
-    // Only the extracted requirements: a posting's blurb ("15 years of serving
-    // customers") is not a years requirement.
-    requiredYears: requiredYears(requirements.map((r) => r.text).join("\n")),
+    // Only the extracted must-haves (all of them when none is a must-have, the
+    // same basis as coverage): neither a posting's blurb ("15 years of serving
+    // customers") nor a nice-to-have "5+ years" is a blocker.
+    requiredYears: requiredYears(yearsBasis.map((r) => r.text).join("\n")),
     experienceYears: totalExperienceYears(snapshot.experiences, now),
     signals,
   })

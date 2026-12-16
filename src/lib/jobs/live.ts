@@ -35,7 +35,9 @@ function isPublicHttpUrl(raw: string): boolean {
   const host = url.hostname.toLowerCase().replace(/\.+$/, "")
   if (!host.includes(".")) return false // also rejects "localhost" and IPv6 ("[::1]")
   if (/^\d+(\.\d+){3}$/.test(host)) return false // IPv4 literal (URL normalises numeric forms)
-  return !/\.(localhost|local|internal|localdomain|lan|home|corp)$/.test(host)
+  return !/\.(localhost|local|internal|intranet|private|svc|localdomain|lan|home|corp)$/.test(
+    host,
+  )
 }
 
 // Anything uncertain is "unknown": a network error, a block (403, 429), a

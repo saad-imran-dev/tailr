@@ -313,14 +313,96 @@ describe("matchRequirement", () => {
       ).toBe(true)
     })
 
-    it("matches a 3-character name only with the exact case", () => {
-      const s = withSkills("SQL")
+    it.each([
+      ["Git", "git workflows"],
+      ["SQL", "sql databases"],
+      ["AWS", "Deployed on aws"],
+      ["PHP", "legacy php 8 code"],
+      ["iOS", "IOS apps"],
+      ["CSS", "css grid layouts"],
+      ["npm", "NPM packages"],
+    ])("matches the short name %s in any case (%j)", (name, text) => {
       expect(
-        matchRequirement({ text: "Strong SQL skills", must: true }, s).covered,
+        matchRequirement({ text, must: true }, withSkills(name)),
+      ).toMatchObject({
+        covered: true,
+        evidence: `Skill: ${name}`,
+      })
+    })
+
+    it("still matches short names only as whole tokens", () => {
+      expect(
+        matchRequirement(
+          { text: "laws and digits", must: true },
+          withSkills("AWS", "Git"),
+        ).covered,
+      ).toBe(false)
+      expect(
+        matchRequirement(
+          { text: "the bios and ios15", must: true },
+          withSkills("iOS"),
+        ).covered,
+      ).toBe(false)
+    })
+
+    it("treats Spark as an ambiguous word that needs its capital", () => {
+      expect(
+        matchRequirement(
+          { text: "a spark of creativity", must: true },
+          withSkills("Spark"),
+        ).covered,
+      ).toBe(false)
+      expect(
+        matchRequirement(
+          { text: "Apache Spark jobs", must: true },
+          withSkills("Spark"),
+        ).covered,
+      ).toBe(true)
+    })
+
+    it.each([
+      "Python/Go",
+      "Go/Python",
+      "Python, Go",
+      "Go,Python",
+      "Python / Go /Rust",
+      "(Go)",
+    ])("treats / and , as separators: %j covers Go", (text) => {
+      expect(
+        matchRequirement({ text, must: true }, withSkills("Go")).covered,
+      ).toBe(true)
+    })
+
+    it("covers C and R next to a slash or comma but not inside C++ or R&D", () => {
+      expect(
+        matchRequirement({ text: "C/C++ systems", must: true }, withSkills("C"))
+          .covered,
       ).toBe(true)
       expect(
-        matchRequirement({ text: "sql databases", must: true }, s).covered,
+        matchRequirement({ text: "R, Python", must: true }, withSkills("R"))
+          .covered,
+      ).toBe(true)
+      expect(
+        matchRequirement({ text: "C++ and C#", must: true }, withSkills("C"))
+          .covered,
       ).toBe(false)
+      expect(
+        matchRequirement({ text: "R&D and A&R", must: true }, withSkills("R"))
+          .covered,
+      ).toBe(false)
+    })
+
+    it("treats a single-letter name as ambiguous and needs its capital", () => {
+      expect(
+        matchRequirement(
+          { text: "option d is fine", must: true },
+          withSkills("D"),
+        ).covered,
+      ).toBe(false)
+      expect(
+        matchRequirement({ text: "Systems in D", must: true }, withSkills("D"))
+          .covered,
+      ).toBe(true)
     })
 
     it("still matches longer names case-insensitively", () => {
@@ -717,6 +799,63 @@ describe("scoreJob", () => {
     expect(out.score).toBe(5)
   })
 
+  it("ignores a nice-to-have years requirement", async () => {
+    const llm = fakeLlm({
+      requirements: [
+        { text: "PostgreSQL", must: true },
+        { text: "5+ years of Kubernetes (nice to have)", must: false },
+      ],
+      summary: "s",
+    })
+    const young = snapshot()
+    young.experiences[0].startDate = "2025-01-01"
+    const out = await scoreJob(posting, young, [], NOW, llm)
+    expect(out.blockers).toEqual([])
+    expect(out.score).toBe(5)
+  })
+
+  it("applies the same years text when it is a must-have", async () => {
+    const llm = fakeLlm({
+      requirements: [
+        { text: "PostgreSQL", must: true },
+        { text: "5+ years of Kubernetes", must: true },
+      ],
+      summary: "s",
+    })
+    const young = snapshot()
+    young.experiences[0].startDate = "2025-01-01"
+    const out = await scoreJob(posting, young, [], NOW, llm)
+    expect(out.blockers[0]).toMatch(/^Requires 5\+ years; you have 1\.\d$/)
+  })
+
+  it("falls back to all requirements when none is a must-have", async () => {
+    const llm = fakeLlm({
+      requirements: [
+        { text: "PostgreSQL", must: false },
+        { text: "5+ years of experience", must: false },
+      ],
+      summary: "s",
+    })
+    const young = snapshot()
+    young.experiences[0].startDate = "2025-01-01"
+    const out = await scoreJob(posting, young, [], NOW, llm)
+    expect(out.blockers[0]).toMatch(/^Requires 5\+ years/)
+  })
+
+  it("takes the largest years figure among the must-haves only", async () => {
+    const llm = fakeLlm({
+      requirements: [
+        { text: "3+ years of Go", must: true },
+        { text: "10+ years of leadership (preferred)", must: false },
+      ],
+      summary: "s",
+    })
+    const young = snapshot()
+    young.experiences[0].startDate = "2025-01-01"
+    const out = await scoreJob(posting, young, [], NOW, llm)
+    expect(out.blockers[0]).toMatch(/^Requires 3\+ years/)
+  })
+
   it("applies the signals penalty", async () => {
     const llm = fakeLlm({
       requirements: [{ text: "PostgreSQL", must: true }],
@@ -762,7 +901,7 @@ describe("scoreJob", () => {
     const llm = fakeLlm({
       requirements: [
         { text: "PostgreSQL", must: true },
-        { text: "5+ years of experience", must: false },
+        { text: "5+ years of experience", must: true },
       ],
       summary: "s",
     })
