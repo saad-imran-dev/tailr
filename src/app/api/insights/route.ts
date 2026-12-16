@@ -37,6 +37,9 @@ export async function GET(req: Request) {
           cvVariantId: true,
           searchProfileId: true,
           job: { select: { source: true, ats: true, location: true } },
+          statusChanges: {
+            select: { status: true, source: true, reverted: true },
+          },
           events: {
             select: {
               receivedAt: true,

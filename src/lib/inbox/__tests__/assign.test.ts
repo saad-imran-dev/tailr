@@ -4,6 +4,7 @@ const { prismaMock } = vi.hoisted(() => ({
   prismaMock: {
     emailEvent: { findUnique: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
     application: { findUnique: vi.fn(), updateMany: vi.fn() },
+    statusChange: { create: vi.fn() },
     $transaction: vi.fn(),
   },
 }))
@@ -71,6 +72,15 @@ describe("assignEvent", () => {
     expect(prismaMock.emailEvent.update).toHaveBeenCalledWith({
       where: { id: "e1" },
       data: { effect: "applied" },
+    })
+    // The history: this mail put the packet here.
+    expect(prismaMock.statusChange.create).toHaveBeenCalledWith({
+      data: {
+        applicationId: "a1",
+        status: "interview",
+        source: "mail",
+        eventId: "e1",
+      },
     })
   })
 

@@ -1,4 +1,5 @@
 import { isPreparing } from "@/lib/apply/status"
+import { recordChange } from "@/lib/apply/status-change"
 import type { MailClass } from "@/lib/mail/classify"
 import {
   classSource,
@@ -119,6 +120,7 @@ export async function assignEvent(
       })
       if (count === 1) {
         status = target
+        await recordChange(tx, applicationId, target, "mail", eventId)
         await tx.emailEvent.update({
           where: { id: eventId },
           data: { effect: "applied" },

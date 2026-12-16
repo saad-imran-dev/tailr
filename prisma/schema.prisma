@@ -210,6 +210,7 @@ model Application {
   manualStatusAt  DateTime?
   createdAt       DateTime     @default(now())
   events          EmailEvent[]
+  statusChanges   StatusChange[]
 }
 
 model EmailEvent {
@@ -231,12 +232,15 @@ model EmailEvent {
   // What the mail asked for, in the status vocabulary, when it was not applied.
   suggestedStatus String?
   // What the mail did to the packet: applied | suggested | late (a reply the
-  // owner's final status could not act on) | none.
+  // owner's final status could not act on) | reverted (the owner moved the packet
+  // back below what this mail applied) | none.
   effect        String       @default("none")
   // For a suggestion: pending | accepted | dismissed; none otherwise.
   resolution    String       @default("none")
   resolvedAt    DateTime?
   createdAt     DateTime     @default(now())
+
+  statusChanges StatusChange[]
 
   @@index([applicationId])
   @@index([receivedAt(sort: Desc)])
@@ -248,4 +252,23 @@ model MailSync {
   folder      String @unique
   uidValidity String
   lastUid     Int    @default(0)
+}
+
+// Every status a packet reached, and who put it there: the owner (a status set by
+// hand, Mark applied) or a mail (a rule applied it, or the owner accepted it). The
+// insights count outcomes from these rows, not from mail events alone. A mail row
+// is "reverted" when the owner moved the packet back below it.
+model StatusChange {
+  id            String       @id @default(cuid())
+  applicationId String
+  application   Application  @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  status        String
+  source        String // owner | mail
+  eventId       String?
+  event         EmailEvent?  @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  reverted      Boolean      @default(false)
+  createdAt     DateTime     @default(now())
+
+  @@index([applicationId])
+  @@index([eventId])
 }

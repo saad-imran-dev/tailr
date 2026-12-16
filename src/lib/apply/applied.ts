@@ -1,6 +1,9 @@
 import type { Application } from "@prisma/client"
+import type { MailClass } from "../mail/classify"
+import { effectiveStatus, nextStatus } from "../mail/status"
 import { prisma } from "../prisma"
 import { isPreparing } from "./status"
+import { recordChange } from "./status-change"
 
 export type AppliedResult =
   | { kind: "marked"; application: Application }
@@ -33,10 +36,12 @@ export async function markApplied(
     // Only a packet that is still "prepared" becomes "applied". One that mail or
     // the owner has already moved on keeps its later status: the date is the
     // fact that is new.
-    await tx.application.updateMany({
+    const moved = await tx.application.updateMany({
       where: { id, status: "prepared" },
       data: { status: "applied" },
     })
+    // Written down, so the history says when the owner applied.
+    if (moved.count === 1) await recordChange(tx, id, "applied", "owner")
     await tx.jobPosting.update({
       where: { id: application.jobId },
       data: { status: "applied" },
@@ -59,6 +64,36 @@ export async function markApplied(
       await tx.application.updateMany({
         where: { id, firstReplyAt: null },
         data: { firstReplyAt: at },
+      })
+    }
+    // A reply by the alias that came before the click did nothing (nothing moves
+    // a packet that was not applied to). Now that it is applied, each such reply
+    // becomes a pending suggestion, if the status it asks for is ahead of the
+    // packet's: the owner decides, as with any other suggestion.
+    const before = await tx.emailEvent.findMany({
+      where: {
+        applicationId: id,
+        matchedBy: "alias",
+        effect: "none",
+        receivedAt: { lt: at },
+        class: { notIn: ["acknowledgement", "other"] },
+      },
+      select: { id: true, class: true },
+    })
+    const current = effectiveStatus(
+      moved.count === 1 ? "applied" : application.status,
+      application.manualStatusAt !== null,
+    )
+    for (const e of before) {
+      const target = nextStatus(current, e.class as MailClass)
+      if (target === current) continue
+      await tx.emailEvent.update({
+        where: { id: e.id },
+        data: {
+          effect: "suggested",
+          resolution: "pending",
+          suggestedStatus: target,
+        },
       })
     }
     return true

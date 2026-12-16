@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest"
 import {
   INSIGHT_DIMENSIONS,
   type InsightApp,
+  type InsightChange,
   type InsightEvent,
   MIN_APPLICATIONS,
+  RECENT_APPLICATION_DAYS,
   computeInsights,
   overallInsights,
   ratioText,
@@ -34,6 +36,7 @@ const app = (over: Partial<InsightApp> = {}): InsightApp => ({
   appliedAt: T0,
   firstReplyAt: null,
   events: [],
+  changes: [],
   ...over,
 })
 const many = (
@@ -177,71 +180,146 @@ describe("replies (R-C8: a packet with a reply by the alias; firstReplyAt set)",
   })
 })
 
-describe("interviews, offers and rejections count only what happened (applied by a rule, or accepted)", () => {
-  const happened = (cls: string, effect: string, resolution = "none") =>
-    app({
+const chg = (
+  status: string,
+  over: Partial<InsightChange> = {},
+): InsightChange => ({
+  status,
+  source: "mail",
+  reverted: false,
+  ...over,
+})
+
+describe("interviews, offers and rejections count what happened: the status history (mail that changed it, what you accepted, what you set yourself), not mail events", () => {
+  const withChanges = (...changes: InsightChange[]) =>
+    app({ firstReplyAt: day(3), changes })
+
+  it("a status a rule applied counts", () => {
+    expect(one([withChanges(chg("interview"))]).interviews).toBe(1)
+  })
+
+  it("an accepted suggestion counts (its status is in the history), for a rejection and an offer too", () => {
+    const r = one([withChanges(chg("rejected")), withChanges(chg("offer"))])
+    expect([r.rejections, r.offers]).toEqual([1, 1])
+  })
+
+  it("a status YOU set by hand counts: a phone interview, a rejection told on a call", () => {
+    const r = one([
+      app({ changes: [chg("interview", { source: "owner" })] }),
+      app({ changes: [chg("rejected", { source: "owner" })] }),
+      app({ changes: [chg("offer", { source: "owner" })] }),
+    ])
+    expect([r.interviews, r.rejections, r.offers]).toEqual([1, 1, 1])
+    // No mail at all: not a reply.
+    expect(r.replied).toBe(0)
+  })
+
+  it("a REVERTED change (you corrected a spoof or a misread) does not count", () => {
+    const r = one([
+      withChanges(
+        chg("interview", { reverted: true }),
+        chg("applied", { source: "owner" }),
+      ),
+    ])
+    expect(r.interviews).toBe(0)
+  })
+
+  it("a pending or dismissed suggestion has no history, so it does not count, whatever its event says", () => {
+    const pending = app({
       firstReplyAt: day(3),
-      events: [ev({ class: cls, effect, resolution })],
+      events: [
+        ev({ class: "rejection", effect: "suggested", resolution: "pending" }),
+      ],
     })
-
-  it("a status applied by itself counts", () => {
-    const r = one([happened("interview_invite", "applied")])
-    expect(r.interviews).toBe(1)
-  })
-
-  it("an accepted suggestion counts, for a rejection and an offer too", () => {
-    const r = one([
-      happened("rejection", "suggested", "accepted"),
-      happened("offer", "suggested", "accepted"),
-    ])
-    expect(r.rejections).toBe(1)
-    expect(r.offers).toBe(1)
-  })
-
-  it("a pending suggestion does not count", () => {
-    const r = one([
-      happened("rejection", "suggested", "pending"),
-      happened("offer", "suggested", "pending"),
-      happened("interview_invite", "suggested", "pending"),
-    ])
-    expect([r.rejections, r.offers, r.interviews]).toEqual([0, 0, 0])
-  })
-
-  it("a dismissed suggestion does not count", () => {
-    const r = one([
-      happened("rejection", "suggested", "dismissed"),
-      happened("interview_invite", "suggested", "dismissed"),
-    ])
+    const dismissed = app({
+      firstReplyAt: day(3),
+      events: [
+        ev({
+          class: "interview_invite",
+          effect: "suggested",
+          resolution: "dismissed",
+        }),
+      ],
+    })
+    const r = one([pending, dismissed])
     expect([r.rejections, r.interviews]).toEqual([0, 0])
   })
 
-  it("a late reply (stored as 'late') does not count as an interview, though the packet is replied", () => {
-    const r = one([happened("interview_invite", "late")])
+  it("a late reply (no history) does not count, though the packet is replied", () => {
+    const r = one([
+      app({ firstReplyAt: day(3), events: [ev({ effect: "late" })] }),
+    ])
     expect(r.interviews).toBe(0)
     expect(r.replied).toBe(1)
   })
 
-  it("a mail that did nothing does not count", () => {
-    expect(one([happened("rejection", "none")]).rejections).toBe(0)
+  it("an event that says 'applied' is not enough by itself any more: the history decides", () => {
+    expect(
+      one([
+        app({
+          firstReplyAt: day(3),
+          events: [ev({ class: "interview_invite", effect: "applied" })],
+        }),
+      ]).interviews,
+    ).toBe(0)
   })
 
-  it("an interview invitation, a screen and an assessment are interviews; an offer is an offer; each packet counts once per kind", () => {
+  it("a packet that goes interview, then offer, counts once in each", () => {
+    const r = one([withChanges(chg("interview"), chg("offer"))])
+    expect([r.interviews, r.offers]).toEqual([1, 1])
+  })
+
+  it("the same outcome twice (mail, then you) counts the packet once", () => {
+    const r = one([
+      withChanges(
+        chg("interview"),
+        chg("interview", { source: "owner" }),
+        chg("screen"),
+        chg("assessment"),
+      ),
+    ])
+    expect(r.interviews).toBe(1)
+  })
+
+  it("screen, invitation and assessment are interviews; acknowledged and applied are not", () => {
+    const r = one([
+      withChanges(chg("screen")),
+      withChanges(chg("assessment")),
+      withChanges(chg("acknowledged")),
+      withChanges(chg("applied", { source: "owner" })),
+    ])
+    expect(r.interviews).toBe(2)
+  })
+
+  it("a reverted change and a good one on the same packet: the good one counts (one stays valid)", () => {
+    const r = one([
+      withChanges(chg("interview", { reverted: true }), chg("offer")),
+    ])
+    expect([r.interviews, r.offers]).toEqual([0, 1])
+  })
+})
+
+describe("the replies of a reverted event do not give the days", () => {
+  it("a reverted reply is not the earliest reply", () => {
     const a = app({
-      firstReplyAt: day(1),
+      firstReplyAt: day(6),
       events: [
-        ev({ class: "recruiter_screen" }),
-        ev({ class: "interview_invite" }),
-        ev({ class: "assessment" }),
-        ev({ class: "offer", effect: "suggested", resolution: "accepted" }),
+        ev({ receivedAt: day(1), effect: "reverted" }),
+        ev({
+          receivedAt: day(6),
+          effect: "suggested",
+          resolution: "pending",
+          class: "rejection",
+        }),
       ],
     })
-    const r = one([a])
-    expect(r.interviews).toBe(1)
-    expect(r.offers).toBe(1)
+    expect(one([a]).medianDaysToFirstReply).toBe(6)
   })
+})
 
-  it("an acknowledgement is not an interview", () => {
-    expect(one([happened("acknowledgement", "applied")]).interviews).toBe(0)
+describe("the note", () => {
+  it("names the 14 days the page tells you about", () => {
+    expect(RECENT_APPLICATION_DAYS).toBe(14)
   })
 })
 
@@ -463,5 +541,49 @@ describe("toInsightApp: from stored rows", () => {
       names,
     )
     expect(a.events).toEqual([])
+  })
+})
+
+describe("toInsightApp: the status history", () => {
+  const row = (over: Record<string, unknown> = {}) => ({
+    status: "applied",
+    score: 3.7,
+    appliedAt: T0,
+    firstReplyAt: null,
+    cvVariantId: null,
+    searchProfileId: null,
+    job: { source: "s", ats: "a", location: null },
+    events: [],
+    statusChanges: [
+      { status: "interview", source: "owner", reverted: false },
+      { status: "offer", source: "mail", reverted: true },
+    ],
+    ...over,
+  })
+  const names = { variants: new Map(), profiles: new Map() }
+
+  it("takes the status, the source and whether it was reverted", () => {
+    expect(toInsightApp(row(), names).changes).toEqual([
+      { status: "interview", source: "owner", reverted: false },
+      { status: "offer", source: "mail", reverted: true },
+    ])
+  })
+
+  it("a row that is not well formed is dropped; a missing list is empty", () => {
+    expect(
+      toInsightApp(
+        row({
+          statusChanges: [
+            { status: 5, source: "mail", reverted: false },
+            { status: "offer", source: "mail" },
+            null,
+          ],
+        }),
+        names,
+      ).changes,
+    ).toEqual([])
+    expect(
+      toInsightApp(row({ statusChanges: undefined }), names).changes,
+    ).toEqual([])
   })
 })

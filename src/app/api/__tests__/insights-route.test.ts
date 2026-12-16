@@ -19,6 +19,7 @@ const row = (over: Record<string, unknown> = {}) => ({
   firstReplyAt: new Date(T0.getTime() + 2 * 86_400_000),
   cvVariantId: "v1",
   searchProfileId: "p1",
+  statusChanges: [{ status: "interview", source: "mail", reverted: false }],
   job: { source: "greenhouse", ats: "greenhouse", location: "Rome, Italy" },
   events: [
     {
@@ -92,6 +93,7 @@ describe("GET /api/insights", () => {
     expect(arg.where).toEqual({ appliedAt: { not: null } })
     expect(arg.take).toBeLessThanOrEqual(10_000)
     const selected = JSON.stringify(arg.select)
+    expect(selected).toContain("statusChanges")
     expect(selected).not.toMatch(
       /snippet|subject|fromAddr|messageId|summaryText|coverLetter|alias/,
     )

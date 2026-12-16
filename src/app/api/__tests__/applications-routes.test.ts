@@ -15,6 +15,13 @@ const { prismaMock, resolvePacketPdf, markApplied, rerenderPdf } = vi.hoisted(
       },
       cvVariant: { findMany: vi.fn() },
       jobPosting: { update: vi.fn() },
+      statusChange: { create: vi.fn(), findMany: vi.fn(), updateMany: vi.fn() },
+      emailEvent: {
+        findMany: vi.fn(),
+        updateMany: vi.fn(),
+        findFirst: vi.fn(),
+      },
+      $transaction: vi.fn(),
     },
     resolvePacketPdf: vi.fn(),
     markApplied: vi.fn(),
@@ -78,6 +85,11 @@ const row = (over: Record<string, unknown> = {}) => ({
 })
 
 beforeEach(() => {
+  prismaMock.$transaction.mockImplementation(
+    async (fn: (tx: typeof prismaMock) => unknown) => fn(prismaMock),
+  )
+  prismaMock.statusChange.create.mockResolvedValue({})
+  prismaMock.statusChange.findMany.mockResolvedValue([])
   vi.clearAllMocks()
   prismaMock.cvVariant.findMany.mockResolvedValue([
     { id: "v1", name: "Backend" },
@@ -194,6 +206,56 @@ describe("PUT /api/applications/[id]", () => {
       // The owner's own change: mail only suggests after it (manualStatusAt).
       data: { status: "interview", manualStatusAt: expect.any(Date) },
     })
+    // Written down as the owner's own status.
+    expect(prismaMock.statusChange.create).toHaveBeenCalledWith({
+      data: {
+        applicationId: "a1",
+        status: "interview",
+        source: "owner",
+        eventId: null,
+      },
+    })
+  })
+
+  it("setting the status it already has writes no history", async () => {
+    prismaMock.application.findUnique.mockResolvedValue(
+      row({ status: "interview" }),
+    )
+    prismaMock.application.update.mockResolvedValue(
+      row({ status: "interview" }),
+    )
+    await putOne(json("http://x", "PUT", { status: "interview" }), ctx())
+    expect(prismaMock.statusChange.create).not.toHaveBeenCalled()
+  })
+
+  it("moving back below a status a mail applied reverts that mail's change", async () => {
+    prismaMock.application.findUnique.mockResolvedValue(
+      row({ status: "interview" }),
+    )
+    prismaMock.application.update.mockResolvedValue(
+      row({ status: "acknowledged" }),
+    )
+    prismaMock.statusChange.findMany.mockResolvedValue([
+      { id: "c1", status: "interview", eventId: "e1" },
+    ])
+    prismaMock.emailEvent.findMany.mockResolvedValue([
+      { id: "e1", class: "interview_invite" },
+    ])
+    prismaMock.emailEvent.findFirst.mockResolvedValue(null)
+    await putOne(json("http://x", "PUT", { status: "acknowledged" }), ctx())
+    expect(prismaMock.statusChange.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["c1"] } },
+      data: { reverted: true },
+    })
+    expect(prismaMock.emailEvent.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ["e1"] } },
+      data: { effect: "reverted" },
+    })
+    // The first reply came only from it: cleared.
+    expect(prismaMock.application.update).toHaveBeenCalledWith({
+      where: { id: "a1" },
+      data: { firstReplyAt: null },
+    })
   })
 
   it("answers 404, and 409 for a packet that is being prepared", async () => {
@@ -252,6 +314,14 @@ describe("PUT /api/applications/[id]", () => {
     expect(body.status).toBe("applied")
     // Something changed, so the page must not say that nothing did.
     expect(body.alreadyApplied).toBe(false)
+    expect(prismaMock.statusChange.create).toHaveBeenCalledWith({
+      data: {
+        applicationId: "a1",
+        status: "applied",
+        source: "owner",
+        eventId: null,
+      },
+    })
   })
 
   it("says so, with a 200, when the packet is already 'applied': nothing changed", async () => {
@@ -322,18 +392,48 @@ describe("POST /api/applications/[id]/applied", () => {
 describe("POST /api/applications/bulk-status", () => {
   const post = (body: unknown) => bulk(json("http://x", "POST", body))
 
-  it("updates only the given ids, and never a packet that is being prepared", async () => {
-    prismaMock.application.updateMany.mockResolvedValue({ count: 2 })
-    const res = await post({ ids: ["a1", "a2"], status: "no_response" })
+  it("updates only the given ids, never a packet that is being prepared, and writes one history row per packet that changed", async () => {
+    prismaMock.application.findMany.mockResolvedValue([
+      { id: "a1", status: "interview", warnings: [] },
+      { id: "a2", status: "no_response", warnings: [] },
+      { id: "a3", status: "applied", warnings: [PREPARING_MARKER] },
+    ])
+    prismaMock.application.update.mockResolvedValue({})
+    const res = await post({ ids: ["a1", "a2", "a3"], status: "no_response" })
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ updated: 2 })
-    expect(prismaMock.application.updateMany).toHaveBeenCalledWith({
-      where: {
-        id: { in: ["a1", "a2"] },
-        NOT: { warnings: { has: PREPARING_MARKER } },
-      },
+    expect(prismaMock.application.findMany).toHaveBeenCalledWith({
+      where: { id: { in: ["a1", "a2", "a3"] } },
+      select: { id: true, status: true, warnings: true },
+    })
+    const updated = prismaMock.application.update.mock.calls.map(
+      (c) => c[0].where.id,
+    )
+    expect(updated).toEqual(["a1", "a2"])
+    expect(prismaMock.application.update).toHaveBeenCalledWith({
+      where: { id: "a1" },
       data: { status: "no_response", manualStatusAt: expect.any(Date) },
     })
+    // Only a1 changed status: one row.
+    expect(prismaMock.statusChange.create).toHaveBeenCalledTimes(1)
+    expect(prismaMock.statusChange.create).toHaveBeenCalledWith({
+      data: {
+        applicationId: "a1",
+        status: "no_response",
+        source: "owner",
+        eventId: null,
+      },
+    })
+  })
+
+  it("a packet that was NULL-warnings-safe: a row with no warnings list is still updated", async () => {
+    prismaMock.application.findMany.mockResolvedValue([
+      { id: "a1", status: "applied", warnings: [] },
+    ])
+    prismaMock.application.update.mockResolvedValue({})
+    expect(await (await post({ ids: ["a1"], status: "offer" })).json()).toEqual(
+      { updated: 1 },
+    )
   })
 
   it("rejects a status outside the list, an empty or oversized list, bad ids and 'applied'", async () => {

@@ -4,7 +4,8 @@ const { prismaMock } = vi.hoisted(() => ({
   prismaMock: {
     application: { findUnique: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
     jobPosting: { update: vi.fn() },
-    emailEvent: { findFirst: vi.fn() },
+    emailEvent: { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() },
+    statusChange: { create: vi.fn(), findMany: vi.fn(), updateMany: vi.fn() },
     $transaction: vi.fn(),
   },
 }))
@@ -32,6 +33,10 @@ beforeEach(() => {
   prismaMock.application.updateMany.mockResolvedValue({ count: 1 })
   prismaMock.jobPosting.update.mockResolvedValue({})
   prismaMock.emailEvent.findFirst.mockResolvedValue(null)
+  prismaMock.emailEvent.findMany.mockResolvedValue([])
+  prismaMock.emailEvent.update.mockResolvedValue({})
+  prismaMock.statusChange.create.mockResolvedValue({})
+  prismaMock.statusChange.findMany.mockResolvedValue([])
 })
 
 describe("markApplied", () => {
@@ -179,5 +184,92 @@ describe("markApplied", () => {
     expect(await markApplied("a1", () => NOW)).toEqual({ kind: "preparing" })
     expect(prismaMock.application.updateMany).not.toHaveBeenCalled()
     expect(prismaMock.jobPosting.update).not.toHaveBeenCalled()
+  })
+})
+
+describe("markApplied: the status history and replies that came first", () => {
+  const first = () =>
+    prismaMock.application.findUnique
+      .mockResolvedValueOnce(app())
+      .mockResolvedValueOnce(app({ status: "applied", appliedAt: NOW }))
+
+  it("writes the owner's 'applied' down when the status really moves from prepared", async () => {
+    first()
+    await markApplied("a1", () => NOW)
+    expect(prismaMock.statusChange.create).toHaveBeenCalledWith({
+      data: {
+        applicationId: "a1",
+        status: "applied",
+        source: "owner",
+        eventId: null,
+      },
+    })
+  })
+
+  it("writes nothing when the packet had already moved on (only the date is new)", async () => {
+    first()
+    prismaMock.application.updateMany
+      .mockResolvedValueOnce({ count: 1 }) // the date
+      .mockResolvedValueOnce({ count: 0 }) // the status: not "prepared" any more
+    await markApplied("a1", () => NOW)
+    expect(prismaMock.statusChange.create).not.toHaveBeenCalled()
+  })
+
+  it("an alias reply that came BEFORE the click and did nothing becomes a pending suggestion with the status it asks for", async () => {
+    first()
+    prismaMock.emailEvent.findMany.mockResolvedValue([
+      { id: "e1", class: "interview_invite" },
+      { id: "e2", class: "rejection" },
+    ])
+    await markApplied("a1", () => NOW)
+    expect(prismaMock.emailEvent.findMany).toHaveBeenCalledWith({
+      where: {
+        applicationId: "a1",
+        matchedBy: "alias",
+        effect: "none",
+        receivedAt: { lt: NOW },
+        class: { notIn: ["acknowledgement", "other"] },
+      },
+      select: { id: true, class: true },
+    })
+    expect(prismaMock.emailEvent.update).toHaveBeenCalledWith({
+      where: { id: "e1" },
+      data: {
+        effect: "suggested",
+        resolution: "pending",
+        suggestedStatus: "interview",
+      },
+    })
+    expect(prismaMock.emailEvent.update).toHaveBeenCalledWith({
+      where: { id: "e2" },
+      data: {
+        effect: "suggested",
+        resolution: "pending",
+        suggestedStatus: "rejected",
+      },
+    })
+  })
+
+  it("only if the status it asks for is ahead of the packet's: an invitation on a packet that is already at an offer is left alone", async () => {
+    prismaMock.application.findUnique
+      .mockResolvedValueOnce(app({ status: "offer", appliedAt: null }))
+      .mockResolvedValueOnce(app({ status: "offer", appliedAt: NOW }))
+    prismaMock.application.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 })
+    prismaMock.emailEvent.findMany.mockResolvedValue([
+      { id: "e1", class: "interview_invite" },
+    ])
+    await markApplied("a1", () => NOW)
+    expect(prismaMock.emailEvent.update).not.toHaveBeenCalled()
+  })
+
+  it("nothing is looked at for a packet that was applied before", async () => {
+    prismaMock.application.findUnique.mockResolvedValue(
+      app({ status: "interview", appliedAt: new Date("2026-12-01T09:00:00Z") }),
+    )
+    await markApplied("a1", () => NOW)
+    expect(prismaMock.emailEvent.findMany).not.toHaveBeenCalled()
+    expect(prismaMock.statusChange.create).not.toHaveBeenCalled()
   })
 })

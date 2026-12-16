@@ -1,4 +1,5 @@
-import { APPLICATION_STATUSES, PREPARING_MARKER } from "@/lib/apply/status"
+import { APPLICATION_STATUSES, isPreparing } from "@/lib/apply/status"
+import { recordOwnerStatus } from "@/lib/apply/status-change"
 import { prisma } from "@/lib/prisma"
 import { NextResponse } from "next/server"
 import { z } from "zod"
@@ -41,13 +42,25 @@ export async function POST(req: Request) {
       { status: 400 },
     )
   }
-  const { count } = await prisma.application.updateMany({
-    where: {
-      id: { in: parsed.data.ids },
-      NOT: { warnings: { has: PREPARING_MARKER } },
-    },
-    // The owner's own change: mail only suggests after it.
-    data: { status: parsed.data.status, manualStatusAt: new Date() },
+  const rows = await prisma.application.findMany({
+    where: { id: { in: parsed.data.ids } },
+    select: { id: true, status: true, warnings: true },
   })
+  // A packet that is still being prepared is skipped.
+  const targets = rows.filter((r) => !isPreparing(r))
+  const now = new Date()
+  await prisma.$transaction(async (tx) => {
+    for (const r of targets) {
+      // The owner's own change: mail only suggests after it.
+      await tx.application.update({
+        where: { id: r.id },
+        data: { status: parsed.data.status, manualStatusAt: now },
+      })
+      if (r.status !== parsed.data.status) {
+        await recordOwnerStatus(tx, r.id, parsed.data.status)
+      }
+    }
+  })
+  const count = targets.length
   return NextResponse.json({ updated: count })
 }

@@ -1662,6 +1662,123 @@ async function partMail() {
   )
 
   await step(
+    "insights: a corrected spoof stops counting, hand-set statuses count, a pre-applied invitation counts after you accept it",
+    async () => {
+      const { GET: insights } = await import("../src/app/api/insights/route")
+      const { PUT: putStatus } = await import(
+        "../src/app/api/applications/[id]/route"
+      )
+      const { markApplied } = await import("../src/lib/apply/applied")
+      const SRC = "ins-e2e-history"
+      const insPacket = async (status: string, appliedAt: Date | null) => {
+        const a = await packet(status, appliedAt)
+        await prisma.jobPosting.update({
+          where: { id: a.jobId },
+          data: { source: SRC, ats: "ins-ats" },
+        })
+        return a
+      }
+      const put = async (id: string, status: string) => {
+        const res = await putStatus(
+          new Request(`http://x/api/applications/${id}`, {
+            method: "PUT",
+            body: JSON.stringify({ status }),
+          }),
+          { params: Promise.resolve({ id }) },
+        )
+        check(res.status === 200, `PUT ${status} ${res.status}`)
+      }
+      const INVITE = "We would like to schedule an interview"
+
+      // F: a spoofed invitation applied an interview; the owner corrects it back.
+      const pf = await insPacket("applied", day(20))
+      await recordMail(
+        { ...mail(pf, "<hist-f@mail.example>", INVITE), receivedAt: day(17) },
+        deps,
+      )
+      check((await statusOf(pf.id)) === "interview", "the spoof did not apply")
+      await put(pf.id, "applied")
+      const fRow = await prisma.application.findUniqueOrThrow({
+        where: { id: pf.id },
+      })
+      check(fRow.firstReplyAt === null, "firstReplyAt not cleared")
+      const fEvent = await prisma.emailEvent.findUniqueOrThrow({
+        where: { messageId: "<hist-f@mail.example>" },
+      })
+      check(fEvent.effect === "reverted", `F event effect ${fEvent.effect}`)
+      // The same message again (a duplicate sync) does not bring it back.
+      await recordMail(
+        { ...mail(pf, "<hist-f@mail.example>", INVITE), receivedAt: day(17) },
+        deps,
+      )
+      check(
+        (
+          await prisma.emailEvent.findUniqueOrThrow({
+            where: { messageId: "<hist-f@mail.example>" },
+          })
+        ).effect === "reverted",
+        "a duplicate revived the event",
+      )
+
+      // G: statuses set by hand: an interview, and a rejection told on a call.
+      const pg1 = await insPacket("applied", day(20))
+      await put(pg1.id, "interview")
+      const pg2 = await insPacket("applied", day(20))
+      await put(pg2.id, "rejected")
+
+      // B: an invitation before "Mark applied" becomes a suggestion; accepted, it counts.
+      const pb = await insPacket("prepared", null)
+      await recordMail(
+        { ...mail(pb, "<hist-b@mail.example>", INVITE), receivedAt: day(15) },
+        deps,
+      )
+      await markApplied(pb.id, () => day(10))
+      const bEvent = await prisma.emailEvent.findUniqueOrThrow({
+        where: { messageId: "<hist-b@mail.example>" },
+      })
+      check(
+        bEvent.effect === "suggested" && bEvent.resolution === "pending",
+        `B event ${bEvent.effect}/${bEvent.resolution}`,
+      )
+      const before = await insights(
+        new Request("http://localhost/api/insights?dimension=source"),
+      )
+      const beforeRow = (await before.json()).dimensions.source.find(
+        (r: { key: string }) => r.key === SRC,
+      )
+      check(
+        beforeRow.interviews === 1,
+        `before accepting: interviews ${beforeRow.interviews} (only G1)`,
+      )
+      await resolveMod.acceptSuggestion(bEvent.id, () => NOW)
+
+      // H: interview, then offer, both set by hand: one packet counts once in each.
+      const ph = await insPacket("applied", day(20))
+      await put(ph.id, "interview")
+      await put(ph.id, "offer")
+
+      const res = await insights(
+        new Request("http://localhost/api/insights?dimension=source"),
+      )
+      const row = (await res.json()).dimensions.source.find(
+        (r: { key: string }) => r.key === SRC,
+      )
+      // Hand-counted: F, G1, G2, B, H are applied (5).
+      check(row.applied === 5, `applied ${row.applied}`)
+      // Only B has a reply that is still a reply (F's was corrected away).
+      check(row.replied === 1, `replied ${row.replied}`)
+      // G1, B (accepted), H count as interviews; F (corrected) and G2 do not.
+      check(row.interviews === 3, `interviews ${row.interviews}`)
+      check(row.offers === 1, `offers ${row.offers} (H)`)
+      check(row.rejections === 1, `rejections ${row.rejections} (G2)`)
+      check(row.noResponse === 0, `noResponse ${row.noResponse}`)
+      // B's reply came before the applied date: not measured.
+      check(row.daysSample === 0, `daysSample ${row.daysSample}`)
+      return "F spoof corrected 0, G hand-set 1 interview + 1 rejection, B accepted 1, H interview and offer once each: applied 5, replied 1, interviews 3, offers 1, rejections 1"
+    },
+  )
+
+  await step(
     "insights: every dimension, nothing divided by zero, no bare percentage, a bad dimension is 400",
     async () => {
       const { GET: insights } = await import("../src/app/api/insights/route")
@@ -1766,7 +1883,24 @@ INSERT INTO "EmailEvent" (id, "messageId", folder, "receivedAt", "fromAddr", sub
 `,
         )
         exec(seed)
-        for (const n of names.slice(backfillAt))
+        const historyAt = names.findIndex((n) => n.includes("status_change"))
+        for (const n of names.slice(backfillAt, historyAt))
+          exec(join(dir, n, "migration.sql"))
+        // Old data for the status history: a mail that applied an interview, an
+        // accepted rejection, a status set by hand, a dismissed suggestion, and a
+        // packet still "prepared".
+        const seed2 = join(tmp, "seed-history.sql")
+        writeFileSync(
+          seed2,
+          `INSERT INTO "JobPosting" (id, source, "externalId", url, company, title, description, "dedupeKey") VALUES ('j4','e2e','mig-4','https://x','Oldco','Eng','x','mig-4'), ('j5','e2e','mig-5','https://x','Oldco','Eng','x','mig-5'), ('j6','e2e','mig-6','https://x','Oldco','Eng','x','mig-6'), ('j7','e2e','mig-7','https://x','Oldco','Eng','x','mig-7');
+INSERT INTO "Application" (id, "jobId", alias, status) VALUES ('h-mail','j4','old+h1','interview'), ('h-acc','j5','old+h2','rejected'), ('h-hand','j6','old+h3','offer'), ('h-new','j7','old+h4','prepared');
+UPDATE "Application" SET "manualStatusAt" = now() WHERE id = 'h-hand';
+INSERT INTO "EmailEvent" (id, "messageId", folder, "receivedAt", "fromAddr", subject, snippet, class, confidence, "applicationId", effect) VALUES ('hev-1','<h1@x>','INBOX', now(), 'a@b', 's', 'n', 'interview_invite', 0.9, 'h-mail', 'applied');
+INSERT INTO "EmailEvent" (id, "messageId", folder, "receivedAt", "fromAddr", subject, snippet, class, confidence, "applicationId", effect, resolution, "suggestedStatus") VALUES ('hev-2','<h2@x>','INBOX', now(), 'a@b', 's', 'n', 'rejection', 0.9, 'h-acc', 'suggested', 'accepted', 'rejected'), ('hev-3','<h3@x>','INBOX', now(), 'a@b', 's', 'n', 'rejection', 0.9, 'h-hand', 'suggested', 'dismissed', 'rejected');
+`,
+        )
+        exec(seed2)
+        for (const n of names.slice(historyAt))
           exec(join(dir, n, "migration.sql"))
         const db = new PrismaClient({ datasources: { db: { url } } })
         try {
@@ -1813,6 +1947,36 @@ INSERT INTO "EmailEvent" (id, "messageId", folder, "receivedAt", "fromAddr", sub
           check(
             Array.isArray(fresh[0].warnings) && fresh[0].warnings.length === 0,
             "no default for new rows",
+          )
+          const hist = await db.$queryRawUnsafe<Record<string, unknown>[]>(
+            'SELECT "applicationId", status, source, "eventId", reverted FROM "StatusChange" ORDER BY "applicationId"',
+          )
+          check(
+            JSON.stringify(hist) ===
+              JSON.stringify([
+                {
+                  applicationId: "h-acc",
+                  status: "rejected",
+                  source: "mail",
+                  eventId: "hev-2",
+                  reverted: false,
+                },
+                {
+                  applicationId: "h-hand",
+                  status: "offer",
+                  source: "owner",
+                  eventId: null,
+                  reverted: false,
+                },
+                {
+                  applicationId: "h-mail",
+                  status: "interview",
+                  source: "mail",
+                  eventId: "hev-1",
+                  reverted: false,
+                },
+              ]),
+            `backfill: ${JSON.stringify(hist)}`,
           )
           const idx = await db.$queryRawUnsafe<{ indexname: string }[]>(
             `SELECT indexname FROM pg_indexes WHERE tablename = 'EmailEvent'`,

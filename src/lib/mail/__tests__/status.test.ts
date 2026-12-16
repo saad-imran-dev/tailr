@@ -470,6 +470,15 @@ describe("countsAsHappened: what the insights may count", () => {
     expect(countsAsHappened({})).toBe(false)
   })
 
+  it("a reverted event (the owner moved the packet back) does not count, even if it was accepted", () => {
+    expect(countsAsHappened({ effect: "reverted", resolution: "none" })).toBe(
+      false,
+    )
+    expect(
+      countsAsHappened({ effect: "reverted", resolution: "accepted" }),
+    ).toBe(false)
+  })
+
   it("never counts an unknown value", () => {
     expect(
       countsAsHappened({ effect: "APPLIED", resolution: "Accepted" }),

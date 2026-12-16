@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest"
 
 import type { InsightRow } from "../insights"
-import { dimensionTitle, isInsights, rowView } from "../insights-view"
+import {
+  dimensionTitle,
+  insightsNote,
+  isInsights,
+  rowView,
+} from "../insights-view"
 
 const row = (over: Partial<InsightRow> = {}): InsightRow => ({
   key: "Backend",
@@ -42,15 +47,22 @@ describe("rowView: the words of one row", () => {
   })
 
   it("the median says how many replies it is over, and says so when there is none", () => {
-    expect(rowView(row()).days).toBe("3.5 days (over 4 replies)")
+    // replied 5, measured 4: it says so.
+    expect(rowView(row()).days).toBe("3.5 days (over 4 of 5 replies)")
     expect(
-      rowView(row({ medianDaysToFirstReply: 1, daysSample: 1 })).days,
+      rowView(row({ medianDaysToFirstReply: 2, daysSample: 3, replied: 3 }))
+        .days,
+    ).toBe("2 days (over 3 replies)")
+    expect(
+      rowView(row({ medianDaysToFirstReply: 1, daysSample: 1, replied: 1 }))
+        .days,
     ).toBe("1 day (over 1 reply)")
     expect(
       rowView(row({ medianDaysToFirstReply: null, daysSample: 0 })).days,
     ).toBe("not measured")
     expect(
-      rowView(row({ medianDaysToFirstReply: 0.4, daysSample: 2 })).days,
+      rowView(row({ medianDaysToFirstReply: 0.4, daysSample: 2, replied: 2 }))
+        .days,
     ).toBe("0.4 days (over 2 replies)")
   })
 
@@ -114,5 +126,13 @@ describe("isInsights: what the page accepts as an answer", () => {
     ]) {
       expect(isInsights(b), JSON.stringify(b)).toBe(false)
     }
+  })
+})
+
+describe("insightsNote: the fixed plain note", () => {
+  it("is exactly the wording the owner was promised, with the named constant", () => {
+    expect(insightsNote()).toBe(
+      "Applications from the last 14 days have had little time to get a reply. Interviews counts invitations and assessments and the interviews you recorded yourself, not interviews held. Job type comes from the search profile.",
+    )
   })
 })

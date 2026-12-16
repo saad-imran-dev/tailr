@@ -121,6 +121,8 @@ export function countsAsHappened(event: {
   effect?: string | null
   resolution?: string | null
 }): boolean {
+  // An event the owner moved the packet back from no longer counts.
+  if (event.effect === "reverted") return false
   return event.effect === "applied" || event.resolution === "accepted"
 }
 

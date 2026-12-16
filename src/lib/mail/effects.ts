@@ -1,4 +1,5 @@
 import { isPreparing } from "../apply/status"
+import { recordChange } from "../apply/status-change"
 import { prisma } from "../prisma"
 import { applicationIdFromAddresses } from "./alias"
 import {
@@ -338,6 +339,8 @@ async function record(mail: IncomingMail, deps: Deps): Promise<RecordResult> {
         })
         if (count === 1) {
           applied = plan.apply
+          // The history: this mail put the packet here.
+          await recordChange(tx, applicationId, plan.apply, "mail", event.id)
           break
         }
         // Lost: judged again. After the last try it stays a suggestion.
@@ -495,6 +498,15 @@ export async function acceptSuggestion(
         // Moved by an accepted mail: no longer the owner's own setting.
         data: { status: target, manualStatusAt: null },
       })
+      if (count === 1) {
+        await recordChange(
+          tx,
+          event.applicationId as string,
+          target,
+          "mail",
+          eventId,
+        )
+      }
       if (count === 0) {
         // The packet moved meanwhile: give the suggestion back and look again.
         await tx.emailEvent.updateMany({

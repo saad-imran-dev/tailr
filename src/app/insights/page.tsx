@@ -1,6 +1,11 @@
 "use client"
 
-import { dimensionTitle, isInsights, rowView } from "@/lib/insights-view"
+import {
+  dimensionTitle,
+  insightsNote,
+  isInsights,
+  rowView,
+} from "@/lib/insights-view"
 import type { InsightsAnswer } from "@/lib/insights-view"
 import { useEffect, useState } from "react"
 
@@ -39,12 +44,14 @@ export default function InsightsPage() {
       <p className="text-sm text-gray-600">
         A reply means a message from a person about the application: anything
         other than an automatic acknowledgement. Interviews, offers and
-        rejections count only what really happened: a status a rule applied, or
-        a suggestion you accepted (a pending or dismissed suggestion is not
-        counted). Days to the first reply are measured from the day you marked
-        the packet applied to the earliest reply after it. A group of fewer than
-        20 applications is marked as not enough data and shows counts only.
+        rejections count what mail changed, what you accepted in the inbox and
+        what you set yourself; a status you correct stops counting, and a
+        pending or dismissed suggestion is not counted. Days to the first reply
+        are measured from the day you marked the packet applied to the earliest
+        reply after it. A group of fewer than 20 applications is marked as not
+        enough data and shows counts only.
       </p>
+      <p className="text-sm text-gray-600">{insightsNote()}</p>
 
       {error && (
         <p role="alert" className="text-sm text-red-700">

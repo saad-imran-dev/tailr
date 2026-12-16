@@ -1,4 +1,9 @@
-import { INSIGHT_DIMENSIONS, type InsightRow, ratioText } from "./insights"
+import {
+  INSIGHT_DIMENSIONS,
+  type InsightRow,
+  RECENT_APPLICATION_DAYS,
+  ratioText,
+} from "./insights"
 
 // The words of the insights page, as plain data, so what is on the page is
 // tested without a browser. Everything is text.
@@ -44,7 +49,14 @@ const daysText = (row: InsightRow): string => {
     return "not measured"
   }
   const d = Math.round(row.medianDaysToFirstReply * 10) / 10
-  return `${d} ${d === 1 ? "day" : "days"} (over ${row.daysSample} ${row.daysSample === 1 ? "reply" : "replies"})`
+  // Some replies cannot be measured (one that came before "Mark applied", one you
+  // placed yourself): say how many of the replies the median is over.
+  const partial = row.daysSample < row.replied
+  const over = partial
+    ? `${row.daysSample} of ${row.replied}`
+    : String(row.daysSample)
+  const count = partial ? row.replied : row.daysSample
+  return `${d} ${d === 1 ? "day" : "days"} (over ${over} ${count === 1 ? "reply" : "replies"})`
 }
 
 export function rowView(row: InsightRow): RowView {
@@ -98,3 +110,7 @@ export function isInsights(body: unknown): body is InsightsAnswer {
     (rows) => Array.isArray(rows) && rows.every(isRow),
   )
 }
+
+// The fixed note under the heading: what the numbers do not say.
+export const insightsNote = (): string =>
+  `Applications from the last ${RECENT_APPLICATION_DAYS} days have had little time to get a reply. Interviews counts invitations and assessments and the interviews you recorded yourself, not interviews held. Job type comes from the search profile.`

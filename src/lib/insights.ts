@@ -1,15 +1,16 @@
 import { countriesIn } from "./jobs/geo"
 import type { MailClass } from "./mail/classify"
-import { countsAsHappened, isReply } from "./mail/status"
+import { isReply } from "./mail/status"
 
 // What the owner can learn from the applications, as pure counting. The rules
 // (R-C8): only a packet marked applied counts; a reply is a packet with a
 // reply by the alias (firstReplyAt); days to the first reply are measured from
 // the earliest alias-matched reply that came AFTER the applied date (a reply
 // before "Mark applied" would be 0 days: it is replied, but not measured);
-// interviews, offers and rejections count only what happened (a status the rules
-// applied, or a suggestion the owner accepted: never a pending or dismissed
-// one); a group of fewer than 20 applications is "not enough data". Counts come
+// interviews, offers and rejections count what HAPPENED, from the status history:
+// what a mail changed, what the owner accepted, and what the owner set by hand
+// (never a pending or dismissed suggestion, never a change the owner moved the
+// packet back from); a group of fewer than 20 applications is "not enough data". Counts come
 // with what they are counted over: nothing here is a bare percentage.
 
 export const INSIGHT_DIMENSIONS = [
@@ -24,12 +25,15 @@ export const INSIGHT_DIMENSIONS = [
 export type InsightDimension = (typeof INSIGHT_DIMENSIONS)[number]
 
 export const MIN_APPLICATIONS = 20
+// An application this young has had little time to get a reply (said on the page).
+export const RECENT_APPLICATION_DAYS = 14
 const NONE = "(none)"
 const DAY_MS = 86_400_000
-const INTERVIEW_CLASSES = new Set<string>([
-  "recruiter_screen",
-  "interview_invite",
+// The statuses that mean "reached a screen, an interview or an assessment".
+const INTERVIEW_STATUSES = new Set<string>([
+  "screen",
   "assessment",
+  "interview",
 ])
 
 export type InsightEvent = {
@@ -38,6 +42,14 @@ export type InsightEvent = {
   class: string
   effect: string
   resolution: string
+}
+
+// One row of the status history: a status the packet reached, who put it there
+// (owner or mail), and whether the owner later moved the packet back below it.
+export type InsightChange = {
+  status: string
+  source: string
+  reverted: boolean
 }
 
 export type InsightApp = {
@@ -53,6 +65,7 @@ export type InsightApp = {
   appliedAt: Date | null
   firstReplyAt: Date | null
   events: InsightEvent[]
+  changes: InsightChange[]
 }
 
 export type InsightRow = {
@@ -93,25 +106,30 @@ const median = (xs: number[]): number | null => {
   return s.length % 2 === 1 ? s[mid] : (s[mid - 1] + s[mid]) / 2
 }
 
+// ONE test for "is this event a reply": by the alias, of a class that is a reply
+// (not an acknowledgement, not "other"), and not one the owner moved the packet
+// back from.
+const isReplyEvent = (e: InsightEvent): boolean =>
+  e.matchedBy === "alias" &&
+  isReply(e.class as MailClass) &&
+  e.effect !== "reverted"
+
 // The days from applied to the earliest reply by the alias that came after it.
 function daysToFirstReply(a: InsightApp): number | null {
   if (a.appliedAt === null) return null
   const applied = a.appliedAt.getTime()
   const times = a.events
-    .filter(
-      (e) =>
-        e.matchedBy === "alias" &&
-        isReply(e.class as MailClass) &&
-        e.receivedAt.getTime() > applied,
-    )
+    .filter((e) => isReplyEvent(e) && e.receivedAt.getTime() > applied)
     .map((e) => e.receivedAt.getTime())
   if (times.length === 0) return null
   return (Math.min(...times) - applied) / DAY_MS
 }
 
 function rowFor(key: string, apps: InsightApp[]): InsightRow {
-  const happened = (a: InsightApp, test: (cls: string) => boolean) =>
-    a.events.some((e) => countsAsHappened(e) && test(e.class))
+  // A packet counts once per outcome, whoever put it there, unless the owner
+  // moved it back from that change.
+  const happened = (a: InsightApp, test: (status: string) => boolean) =>
+    a.changes.some((c) => !c.reverted && test(c.status))
   const days = apps
     .filter((a) => a.firstReplyAt !== null)
     .map(daysToFirstReply)
@@ -120,11 +138,11 @@ function rowFor(key: string, apps: InsightApp[]): InsightRow {
     key,
     applied: apps.length,
     replied: apps.filter((a) => a.firstReplyAt !== null).length,
-    interviews: apps.filter((a) => happened(a, (c) => INTERVIEW_CLASSES.has(c)))
-      .length,
+    interviews: apps.filter((a) =>
+      happened(a, (c) => INTERVIEW_STATUSES.has(c)),
+    ).length,
     offers: apps.filter((a) => happened(a, (c) => c === "offer")).length,
-    rejections: apps.filter((a) => happened(a, (c) => c === "rejection"))
-      .length,
+    rejections: apps.filter((a) => happened(a, (c) => c === "rejected")).length,
     noResponse: apps.filter((a) => a.status === "no_response").length,
     daysSample: days.length,
     medianDaysToFirstReply: median(days),
@@ -183,6 +201,7 @@ type StoredApp = {
   searchProfileId: string | null
   job: { source: string; ats: string; location: string | null }
   events: Record<string, unknown>[]
+  statusChanges?: Record<string, unknown>[]
 }
 
 export type InsightNames = {
@@ -221,6 +240,18 @@ export function toInsightApp(row: StoredApp, names: InsightNames): InsightApp {
     }
     events.push({ receivedAt: at, matchedBy, class: cls, effect, resolution })
   }
+  const changes: InsightChange[] = []
+  for (const c of row.statusChanges ?? []) {
+    if (
+      c !== null &&
+      typeof c === "object" &&
+      typeof c.status === "string" &&
+      typeof c.source === "string" &&
+      typeof c.reverted === "boolean"
+    ) {
+      changes.push({ status: c.status, source: c.source, reverted: c.reverted })
+    }
+  }
   return {
     cvVariant: row.cvVariantId
       ? (names.variants.get(row.cvVariantId) ?? null)
@@ -238,5 +269,6 @@ export function toInsightApp(row: StoredApp, names: InsightNames): InsightApp {
     appliedAt: row.appliedAt,
     firstReplyAt: row.firstReplyAt,
     events,
+    changes,
   }
 }

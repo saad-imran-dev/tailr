@@ -17,6 +17,7 @@ const { db, prismaMock } = vi.hoisted(() => {
     apps: new Map<string, App>(),
     events: new Map<string, Event>(),
     eventCreates: [] as Record<string, unknown>[],
+    changes: [] as Record<string, unknown>[],
     n: 0,
   }
   const match = (
@@ -107,6 +108,12 @@ const { db, prismaMock } = vi.hoisted(() => {
         db.events.set(row.messageId, row)
         db.eventCreates.push(data)
         return row
+      }),
+    },
+    statusChange: {
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        db.changes.push(data)
+        return data
       }),
     },
     application: {
@@ -218,6 +225,7 @@ beforeEach(() => {
   db.apps.clear()
   db.events.clear()
   db.eventCreates.length = 0
+  db.changes.length = 0
   db.n = 0
   db.apps.set(ID, app(ID))
 })
@@ -963,6 +971,7 @@ describe("I2: text is cut without splitting a character, and one bad mail never 
     await run(mail({ subject: `${"a".repeat(298)}🚀tail` }))
     expect((db.eventCreates[0].subject as string).endsWith("🚀")).toBe(true)
     db.eventCreates.length = 0
+    db.changes.length = 0
     await run(
       mail({ messageId: "<m2@x>", subject: `${"a".repeat(299)}🚀tail` }),
     )
@@ -2384,5 +2393,45 @@ describe("m-3: an acknowledgement waiting in the inbox does not keep a packet al
     expect(await markStale(NOW)).toBe(1)
     expect((db.apps.get("ack") as App).status).toBe("no_response")
     expect((db.apps.get("inv") as App).status).toBe("applied")
+  })
+})
+
+describe("the status history (StatusChange)", () => {
+  it("a status a rule applied is written down as a mail change with its event", async () => {
+    await run(mail(), classifier("interview_invite"))
+    expect(db.changes).toEqual([
+      {
+        applicationId: ID,
+        status: "interview",
+        source: "mail",
+        eventId: stored().id,
+      },
+    ])
+  })
+
+  it("a suggestion writes nothing, and neither does a mail that changed nothing or a duplicate", async () => {
+    await run(mail(), classifier("rejection"))
+    await run(mail({ messageId: "<n@x>" }), classifier("other", 0, "none"))
+    await run(mail(), classifier("rejection"))
+    expect(db.changes).toEqual([])
+  })
+
+  it("accepting a suggestion writes the status it set, with the event", async () => {
+    await run(mail(), classifier("rejection"))
+    const id = stored().id as string
+    await acceptSuggestion(id, () => NOW)
+    expect(db.changes).toEqual([
+      { applicationId: ID, status: "rejected", source: "mail", eventId: id },
+    ])
+    await acceptSuggestion(id, () => NOW)
+    expect(db.changes).toHaveLength(1)
+  })
+
+  it("an accept that is not forward writes nothing", async () => {
+    await run(mail(), classifier("rejection"))
+    const id = stored().id as string
+    db.apps.set(ID, { ...(db.apps.get(ID) as App), status: "offer" })
+    await acceptSuggestion(id, () => NOW)
+    expect(db.changes).toEqual([])
   })
 })

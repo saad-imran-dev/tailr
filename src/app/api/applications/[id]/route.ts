@@ -1,5 +1,6 @@
 import { markApplied } from "@/lib/apply/applied"
 import { isApplicationStatus, isPreparing } from "@/lib/apply/status"
+import { recordOwnerStatus } from "@/lib/apply/status-change"
 import { prisma } from "@/lib/prisma"
 import { NextResponse } from "next/server"
 
@@ -84,9 +85,13 @@ export async function PUT(req: Request, { params }: Ctx) {
       result.kind === "unchanged" &&
       result.application.status !== "applied"
     ) {
-      const back = await prisma.application.update({
-        where: { id },
-        data: { status: "applied", manualStatusAt: new Date() },
+      const back = await prisma.$transaction(async (tx) => {
+        const row = await tx.application.update({
+          where: { id },
+          data: { status: "applied", manualStatusAt: new Date() },
+        })
+        await recordOwnerStatus(tx, id, "applied")
+        return row
       })
       return NextResponse.json({ ...back, alreadyApplied: false })
     }
@@ -110,10 +115,16 @@ export async function PUT(req: Request, { params }: Ctx) {
       { status: 409 },
     )
   }
-  const updated = await prisma.application.update({
-    where: { id },
-    // The owner's own change: mail only suggests after it.
-    data: { status, manualStatusAt: new Date() },
+  const updated = await prisma.$transaction(async (tx) => {
+    const row = await tx.application.update({
+      where: { id },
+      // The owner's own change: mail only suggests after it.
+      data: { status, manualStatusAt: new Date() },
+    })
+    // Written down (and a mail's status above it reverted), so the insights
+    // count what really happened.
+    if (existing.status !== status) await recordOwnerStatus(tx, id, status)
+    return row
   })
   return NextResponse.json(updated)
 }
