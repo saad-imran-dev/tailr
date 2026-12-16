@@ -19,6 +19,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { PrismaClient } from "@prisma/client"
 import JSZip from "jszip"
+import { NextRequest } from "next/server"
 
 const E2E_DB = "tailr_e2e"
 const results: { ok: boolean; name: string; detail: string }[] = []
@@ -457,6 +458,385 @@ async function partA(ctx: { work: string }) {
   })
 }
 
+// ------------------------------------------------------------ part B
+
+const longText = (lines: string[]) => lines.join("\n")
+
+const raw = (over: Record<string, unknown>) => ({
+  source: "fixture",
+  applyUrl: null,
+  remote: null,
+  postedAt: null,
+  salary: null,
+  ...over,
+})
+
+// What the fake sources return. Descriptions name the stack so the fake model
+// can answer by keyword; the postings are made up.
+const FIXTURE_JOBS = {
+  strong: raw({
+    source: "indeed",
+    externalId: "fx-strong",
+    url: "https://it.indeed.com/viewjob?jk=fxstrong",
+    company: "Northwind Srl",
+    title: "Backend Engineer",
+    location: "Milan, Italy",
+    description: longText([
+      "Backend engineer for our platform team in Milan.",
+      "You will build NestJS services in TypeScript on PostgreSQL.",
+      "English is our working language.",
+    ]),
+  }),
+  weak: raw({
+    source: "greenhouse",
+    externalId: "fx-weak",
+    url: "https://boards.greenhouse.io/fixtureco/jobs/2",
+    company: "Fixture Co",
+    title: "Backend Engineer (Java)",
+    location: "Rome, Italy",
+    description: longText([
+      "Backend engineer in Rome. Visa sponsorship is available.",
+      "You will write Java and Spring services.",
+    ]),
+  }),
+  closed: raw({
+    source: "greenhouse",
+    externalId: "fx-closed",
+    url: "https://boards.greenhouse.io/fixtureco/jobs/3/closed",
+    company: "Fixture Co",
+    title: "Backend Engineer (closed)",
+    location: "Rome, Italy",
+    description: longText([
+      "Backend engineer in Rome. Visa sponsorship is available.",
+      "NestJS and TypeScript.",
+    ]),
+  }),
+  remoteWorld: raw({
+    source: "remotive",
+    externalId: "fx-remote-world",
+    url: "https://remotive.com/remote-jobs/software-dev/fx-remote-world",
+    company: "Globex Remote",
+    title: "Full Stack Developer",
+    location: "Worldwide",
+    remote: true,
+    description: longText([
+      "Remote full stack developer, work from anywhere.",
+      "TypeScript and NestJS on the backend, PostgreSQL for data.",
+    ]),
+  }),
+  remoteUs: raw({
+    source: "remotive",
+    externalId: "fx-remote-us",
+    url: "https://remotive.com/remote-jobs/software-dev/fx-remote-us",
+    company: "Initech US",
+    title: "Backend Engineer",
+    location: "Remote - US",
+    remote: true,
+    description: longText([
+      "Remote backend engineer, US only.",
+      "TypeScript and NestJS on the backend, PostgreSQL for data.",
+    ]),
+  }),
+}
+
+async function partB() {
+  const { prisma } = await import("../src/lib/prisma")
+  const { GET: listJobs } = await import("../src/app/api/jobs/route")
+  const { GET: listRuns } = await import("../src/app/api/jobs/runs/route")
+  const { POST: createStarters } = await import(
+    "../src/app/api/search-profiles/starters/route"
+  )
+  const { GET: listProfiles } = await import(
+    "../src/app/api/search-profiles/route"
+  )
+  const { PUT: updateProfile } = await import(
+    "../src/app/api/search-profiles/[id]/route"
+  )
+  const { runDiscovery } = await import("../src/lib/jobs/discover")
+  const { scoreNewJobs } = await import("../src/lib/jobs/score-runner")
+  const { scoreJob } = await import("../src/lib/jobs/fit")
+  const { ReadinessError } = await import("../src/lib/readiness")
+  type RawJobs = Awaited<
+    ReturnType<typeof import("../src/lib/jobs/sources/ats").fetchBoard>
+  >["jobs"]
+  const asRaw = (jobs: unknown[]) => jobs as RawJobs
+
+  await step(
+    "not ready before a search profile has work-rights answers",
+    async () => {
+      const res = await (
+        await listJobs(new NextRequest("http://x/api/jobs"))
+      ).json()
+      check(res.ready === false, "/jobs said ready")
+      check(
+        res.missing.includes("A search profile with work-rights answers"),
+        `missing ${JSON.stringify(res.missing)}`,
+      )
+      let refused = false
+      try {
+        await runDiscovery({ env: {} })
+      } catch (err) {
+        refused = err instanceof ReadinessError
+      }
+      check(refused, "discovery ran without the readiness checklist")
+      return `missing: ${res.missing.join("; ")}`
+    },
+  )
+
+  await step(
+    "add the starter profiles, set work-rights answers, put Italy in the remote profile",
+    async () => {
+      const res = await createStarters()
+      const { created } = await res.json()
+      check(created.length === 4, `starters ${JSON.stringify(created)}`)
+      const profiles = await (await listProfiles()).json()
+      const put = (id: string, body: unknown) =>
+        updateProfile(
+          new Request(`http://x/api/search-profiles/${id}`, {
+            method: "PUT",
+            body: JSON.stringify(body),
+          }),
+          { params: Promise.resolve({ id }) },
+        )
+      for (const p of profiles) {
+        const body: Record<string, unknown> = {
+          workRightsAuthorized: "No, I need a visa",
+          workRightsNeedsSponsorship: "Yes",
+        }
+        if (p.name === "remote-foreign") body.countries = ["Italy"]
+        const r = await put(p.id, body)
+        check(r.status === 200, `${p.name}: status ${r.status}`)
+      }
+      const again = await (await createStarters()).json()
+      check(again.created.length === 0, "the starters were added twice")
+      await prisma.companyPortal.create({
+        data: { company: "Fixture Co", ats: "greenhouse", slug: "fixtureco" },
+      })
+      const res2 = await (
+        await listJobs(new NextRequest("http://x/api/jobs"))
+      ).json()
+      check(
+        res2.ready === true,
+        `still not ready: ${JSON.stringify(res2.missing)}`,
+      )
+    },
+  )
+
+  const calls = { jobspy: 0, board: 0, remotive: 0, remoteok: 0 }
+  const discoveryDeps = {
+    env: {} as Record<string, string | undefined>,
+    jobspy: async () => {
+      calls.jobspy++
+      return { jobs: asRaw([FIXTURE_JOBS.strong]), errors: [] }
+    },
+    board: async () => {
+      calls.board++
+      return {
+        jobs: asRaw([FIXTURE_JOBS.weak, FIXTURE_JOBS.closed]),
+        errors: [],
+      }
+    },
+    remotive: async () => {
+      calls.remotive++
+      return {
+        jobs: asRaw([FIXTURE_JOBS.remoteWorld, FIXTURE_JOBS.remoteUs]),
+        errors: [],
+      }
+    },
+    remoteok: async () => {
+      calls.remoteok++
+      return { jobs: [], errors: [] }
+    },
+  }
+
+  await step("discovery against fixture sources", async () => {
+    const summary = await runDiscovery(discoveryDeps)
+    check(summary.profiles.length === 4, `profiles ${summary.profiles.length}`)
+    const sitesAsked = calls.jobspy > 0
+    check(
+      sitesAsked && calls.board > 0 && calls.remotive > 0,
+      `calls ${JSON.stringify(calls)}`,
+    )
+    const byId = async (externalId: string) =>
+      prisma.jobPosting.findUnique({ where: { externalId } })
+    for (const id of ["fx-strong", "fx-weak", "fx-closed", "fx-remote-world"]) {
+      const job = await byId(id)
+      check(
+        job?.status === "new",
+        `${id} is ${job?.status}/${job?.filterReason}`,
+      )
+    }
+    const us = await byId("fx-remote-us")
+    check(
+      us?.status === "filtered_out" && us.filterReason === "location",
+      `'Remote - US' is ${us?.status}/${us?.filterReason}, expected filtered_out/location`,
+    )
+    const errors = summary.profiles.flatMap((p) => p.errors)
+    check(errors.length === 0, `errors ${JSON.stringify(errors)}`)
+    return `${await prisma.jobPosting.count()} rows`
+  })
+
+  await step("discovery again: no new rows, no duplicates", async () => {
+    const before = await prisma.jobPosting.count()
+    const summary = await runDiscovery(discoveryDeps)
+    const created = summary.profiles.reduce((n, p) => n + p.created, 0)
+    check(created === 0, `${created} created on the second run`)
+    check((await prisma.jobPosting.count()) === before, "the row count changed")
+    const seen = await prisma.jobPosting.findUnique({
+      where: { externalId: "fx-strong" },
+    })
+    // A repeat run must not count as a second sighting: seenCount feeds a ghost signal.
+    check(
+      seen?.seenCount === 1,
+      `seenCount ${seen?.seenCount} after a second run`,
+    )
+  })
+
+  // The model is faked by keyword; what it is shown is recorded so the profile
+  // can be checked not to be in it.
+  const prompts: string[] = []
+  const fakeLlm = (async (req: {
+    user: string
+    schema: { parse: (x: unknown) => unknown }
+  }) => {
+    prompts.push(req.user)
+    const text = req.user
+    const wants: {
+      text: string
+      must: boolean
+      kind: string
+      core: boolean
+    }[] = []
+    if (/Java\b/.test(text)) {
+      wants.push({ text: "Java", must: true, kind: "skill", core: true })
+      wants.push({ text: "Spring", must: true, kind: "skill", core: false })
+    } else {
+      wants.push({ text: "TypeScript", must: true, kind: "skill", core: true })
+      wants.push({ text: "NestJS", must: true, kind: "skill", core: false })
+      wants.push({ text: "PostgreSQL", must: true, kind: "skill", core: false })
+    }
+    if (/English/.test(text)) {
+      wants.push({
+        text: "Fluent English",
+        must: true,
+        kind: "language",
+        core: false,
+      })
+    }
+    return req.schema.parse({ requirements: wants, summary: "fixture summary" })
+  }) as never
+  const live = async (job: { url: string }) =>
+    job.url.endsWith("/closed") ? ("closed" as const) : ("open" as const)
+
+  let scoring: Awaited<ReturnType<typeof scoreNewJobs>>
+  await step("score with a fake model and fake liveness", async () => {
+    scoring = await scoreNewJobs(
+      {},
+      {
+        live,
+        score: (job, snapshot, signals, now) =>
+          scoreJob(job, snapshot, signals, now, fakeLlm),
+      },
+    )
+    check(
+      scoring.errors.length === 0,
+      `errors ${JSON.stringify(scoring.errors)}`,
+    )
+    check(scoring.closed === 1, `closed ${scoring.closed}`)
+    check(scoring.scored === 3, `scored ${scoring.scored}`)
+    const strong = await prisma.jobPosting.findUnique({
+      where: { externalId: "fx-strong" },
+      include: { score: true },
+    })
+    check(
+      strong?.status === "shortlisted",
+      `strong is ${strong?.status} (${strong?.score?.score})`,
+    )
+    check(
+      (strong?.score?.score ?? 0) >= 4,
+      `strong scored ${strong?.score?.score}`,
+    )
+    const weak = await prisma.jobPosting.findUnique({
+      where: { externalId: "fx-weak" },
+      include: { score: true },
+    })
+    check(weak?.status === "scored", `weak is ${weak?.status}`)
+    check(
+      (weak?.score?.score ?? 5) <= 2.9,
+      `weak scored ${weak?.score?.score} (an uncovered core caps at 2.9)`,
+    )
+    const closed = await prisma.jobPosting.findUnique({
+      where: { externalId: "fx-closed" },
+    })
+    check(
+      closed?.filterReason === "closed",
+      `closed job is ${closed?.status}/${closed?.filterReason}`,
+    )
+    return `scored ${scoring.scored}, shortlisted ${scoring.shortlisted}, closed ${scoring.closed}`
+  })
+
+  await step("the model saw only postings, never the profile", async () => {
+    check(prompts.length === 3, `${prompts.length} model calls`)
+    const all = prompts.join("\n")
+    for (const secret of [
+      "Test Candidate",
+      "test@example.com",
+      "Aperture",
+      "Padova",
+      "Elementary",
+    ]) {
+      check(!all.includes(secret), `"${secret}" reached the model`)
+    }
+  })
+
+  await step("score again: nothing is scored twice", async () => {
+    const again = await scoreNewJobs(
+      {},
+      { live, score: () => Promise.reject(new Error("scored twice")) },
+    )
+    check(
+      again.scored === 0 && again.errors.length === 0,
+      `second run ${JSON.stringify(again)}`,
+    )
+  })
+
+  await step(
+    "/jobs shows the shortlist with evidence; the run state is served",
+    async () => {
+      const res = await (
+        await listJobs(new NextRequest("http://x/api/jobs"))
+      ).json()
+      check(res.ready === true, "not ready")
+      const ids = res.jobs.map((j: { title: string }) => j.title)
+      check(
+        res.jobs.length >= 1 && ids.includes("Backend Engineer"),
+        `shortlist ${JSON.stringify(ids)}`,
+      )
+      const top = res.jobs[0]
+      check(
+        top.score?.requirements?.some(
+          (r: { covered: boolean; evidence: string | null }) =>
+            r.covered && r.evidence,
+        ),
+        "no coverage evidence on the top job",
+      )
+      const filtered = await (
+        await listJobs(new NextRequest("http://x/api/jobs?status=filtered_out"))
+      ).json()
+      check(
+        filtered.jobs.length === 2,
+        `filtered_out ${filtered.jobs.length} (the closed job and Remote - US)`,
+      )
+      const runs = await (await listRuns()).json()
+      check(
+        runs.discover && runs.score && runs.score.running === false,
+        "run state shape",
+      )
+      return `${res.jobs.length} shortlisted`
+    },
+  )
+}
+
 // ------------------------------------------------------------ main
 
 async function main() {
@@ -469,6 +849,7 @@ async function main() {
     await withDatabase(async (url) => {
       process.env.DATABASE_URL = url
       await partA({ work })
+      await partB()
       const { prisma } = await import("../src/lib/prisma")
       await prisma.$disconnect()
     })

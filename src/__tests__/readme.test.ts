@@ -132,3 +132,69 @@ describe("README: profile slice", () => {
     }
   })
 })
+
+describe("README: search and shortlist", () => {
+  it("continues the first-run steps in order up to /jobs", () => {
+    expect(
+      inOrder(firstRun, [
+        "/cv-variants",
+        "/search-profiles",
+        "Italy",
+        "readiness checklist",
+        "portals:seed",
+        "jobs:discover",
+        "jobs:score",
+        "/jobs",
+      ]),
+    ).toBeNull()
+  })
+
+  it("says the scraper boards are off by default and spacing is in the sidecar", () => {
+    expect(readme).toContain("JOBSPY_SITES")
+    expect(readme).toMatch(
+      /LinkedIn and Glassdoor discovery are off by default/,
+    )
+    expect(readme).toMatch(/spacing is enforced in the sidecar/)
+  })
+
+  it("requires the undici lookup filter before a cloud host", () => {
+    expect(readme).toMatch(/undici lookup filter/)
+    expect(readme).toMatch(/cloud host/)
+    expect(readme).toMatch(/DNS rebinding/)
+  })
+
+  it("says scoring is frozen and the model never sees the profile", () => {
+    expect(readme).toMatch(/Scoring is frozen/)
+    expect(readme).toMatch(/model never sees the profile/)
+  })
+
+  it("explains every calibration counter of the scoring summary", () => {
+    for (const counter of [
+      "partialRequirements",
+      "unjudgedRequirements",
+      "noCoreItems",
+      "languagesMissing",
+      "shortlistedAbove4",
+    ]) {
+      expect(readme).toContain(counter)
+    }
+    expect(readme).toMatch(/at least 20 real scored postings/)
+    expect(readme).toContain("kind")
+    expect(readme).toContain("core")
+  })
+
+  it("documents the job scripts and the sidecar command", () => {
+    for (const script of ["jobs:discover", "jobs:score", "portals:seed"]) {
+      expect(scripts).toContain(script)
+      expect(readme).toContain(script)
+    }
+    expect(readme).toContain("--profile jobspy")
+    expect(readme).toContain("JOBSPY_URL")
+  })
+
+  it("says what the end-to-end check cannot automate", () => {
+    expect(readme).toMatch(/real job sources/i)
+    expect(readme).toMatch(/background-run buttons/i)
+    expect(readme).toMatch(/not covered by an automated browser test/)
+  })
+})

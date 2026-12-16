@@ -6,9 +6,9 @@ What is built:
 
 - **Profile and CV** (the original app): `/profile`, `/generate`.
 - **Profile slice**: LinkedIn import (`/import`), a candidate-bullet generator fed by Shortcut and GitHub (`npm run gen:candidates`) with a review page (`/candidates`), and named CV variants (`/cv-variants`).
-- **Search and shortlist**: search profiles, job discovery, scoring and the shortlist page. (Documented below under "Job search and shortlist".)
+- **Search and shortlist**: search profiles (`/search-profiles`), job discovery, scoring and the shortlist page (`/jobs`). See "Job search and shortlist".
 
-Not built yet: the apply engine and email tracking.
+Not built yet: the apply engine and email tracking (`npm run mail:sync` and the IMAP variables in `.env.example` belong to that later work; the script does not exist yet).
 
 ## Stack
 
@@ -33,7 +33,14 @@ Do these in order. Nothing here is hard-coded to one person: your names, clients
 9. **Review.** Open `/candidates`: edit the text, skills and metric, pick the experience or project it belongs to, then Accept (a bullet is created on the profile) or Reject. Hide puts a card away for this session only.
 10. **Create CV variants** at `/cv-variants` (for example Backend, Full-stack, Student).
 
-The first run continues with search profiles, discovery and scoring (see "Job search and shortlist").
+11. **Create Search Profiles** at `/search-profiles` (button "Add starter profiles", then edit). Nothing is hard-coded: queries, locations, countries, job types, exclusions and the minimum score are all yours. Set the work-rights answers on at least one profile. **Put your own country (for example Italy) in the countries of the remote profile**: a remote job that names another country ("Remote - US") is rejected only when the profile lists countries and none of them matches; with an empty list it is accepted.
+12. **Check the readiness checklist.** `/jobs` shows what is missing, and discovery and scoring refuse to run until it is empty: a profile, one role with at least 3 bullets, one CV variant, and one enabled search profile with both work-rights answers.
+13. **Seed the company boards** (once): `npm run portals:seed`.
+14. **Discover**: `npm run jobs:discover` (or "Discover now" on `/jobs`). Read the per-profile summary and its `errors`.
+15. **Score**: `npm run jobs:score` (or "Score new" on `/jobs`), then read the scoring summary (see "Reading the scoring summary").
+16. **Open `/jobs`**, check the shortlist on a handful of real jobs, then run discovery again and confirm no new duplicates.
+
+Before the first real run, read "Caveats" and "Calibrating the first real run".
 
 ## Pages
 
@@ -44,6 +51,8 @@ The first run continues with search profiles, discovery and scoring (see "Job se
 | `/import` | Upload a LinkedIn export ZIP; shows what was created and what was skipped |
 | `/candidates` | Review the generated bullet candidates; Accept, Reject, Hide; a failed save of the decision can be retried without creating a second bullet |
 | `/cv-variants` | Named CV variants (which skills and bullets each one shows) |
+| `/search-profiles` | Create, edit and delete search profiles; "Add starter profiles" adds four examples you then edit |
+| `/jobs` | Readiness checklist, "Discover now" and "Score new" buttons (the page polls the background run every 3 s), and the jobs by status with score, coverage evidence, ghost chips and liveness; Dismiss |
 
 ## Environment variables
 
@@ -54,6 +63,8 @@ The first run continues with search profiles, discovery and scoring (see "Job se
 | `GEMINI_API_KEY` | `/generate` (tailoring, cover letters) |
 | `SHORTCUT_API_TOKEN` | Shortcut collector (`gen:candidates`) |
 | `GITHUB_TOKEN`, `GITHUB_TOKEN_PERSONAL` | GitHub collector; each account in `ingest.config.json` names its token variable in `tokenEnv` |
+| `JOBSPY_URL` | the job-board sidecar (default `http://127.0.0.1:8099`) |
+| `JOBSPY_SITES` | which boards the sidecar is asked for, comma-separated from `indeed,linkedin,glassdoor`; **default `indeed`** (not listed in `.env.example`; add it only when you opt in) |
 
 ## Client names (`ingest.config.json`)
 
@@ -81,15 +92,62 @@ Before work data is sent to a model, `sanitizeText` replaces secrets and your cl
 
 ## End-to-end check
 
-`npx tsx --env-file=.env scripts/e2e-check.ts` runs the profile slice against a throwaway database and prints one PASS or FAIL line per step (it exits non-zero on a failure). It needs `docker compose up -d` and no API key and no network. It creates a database called `tailr_e2e` on the local Postgres, applies the migrations to it, drives the real route handlers, and drops the database at the end; your own database and your `saved/` folder are never touched.
+`npx tsx --env-file=.env scripts/e2e-check.ts` runs the whole chain against a throwaway database and prints one PASS or FAIL line per step (it exits non-zero on a failure). It needs `docker compose up -d` and no API key and no network. It creates a database called `tailr_e2e` on the local Postgres from `DATABASE_URL` (it refuses a non-local host), applies the migrations to it, drives the real route handlers and runners, and drops the database at the end, even when a step fails. Your own database and your `saved/` folder are never touched. The model, the job sources and the liveness check are replaced by fakes.
 
-What it checks: creating the profile; importing a fixture LinkedIn ZIP and importing it again (nothing created the second time); a non-ZIP upload is refused; candidate generation with a fake model (a client name never reaches the model prompt; an invented number is dropped and counted); the candidates API; accepting a candidate with a typed metric puts the bullet on the profile with its skills; accepting it again creates nothing; rejecting creates no bullet; creating three CV variants and refusing a duplicate name.
+What it checks:
+
+- **Profile slice:** creating the profile; importing a fixture LinkedIn ZIP and importing it again (nothing created the second time); a non-ZIP upload is refused; candidate generation with a fake model (a client name never reaches the model prompt; an invented number is dropped and counted); the candidates API; accepting a candidate with a typed metric puts the bullet on the profile with its skills; accepting it again creates nothing; rejecting creates no bullet; creating three CV variants and refusing a duplicate name.
+- **Search and shortlist:** `/jobs` says not ready until a search profile has work-rights answers, and discovery refuses to run; the starter profiles are added (once), work-rights answers are set, Italy is put in the remote profile; discovery against fixture sources stores the right jobs and rejects "Remote - US"; a second discovery creates no rows and does not inflate `seenCount`; scoring with a fake model and fake liveness shortlists the strong job, caps the wrong-stack job below 2.9 and drops the closed job; the model's prompts never contain the profile; a second scoring run scores nothing; `/jobs` serves the shortlist with coverage evidence, and the run state is served.
 
 What it cannot check, so do these yourself on the first real run:
 
 - **Your real LinkedIn export.** The fixture is hand-made. Upload your real ZIP at `/import`; if a CSV header differs from what the parser expects (`Positions.csv`: Company Name, Title, Description, Location, Started On, Finished On; `Education.csv`: School Name, Degree Name, Start Date, End Date; `Skills.csv`: Name; `Languages.csv`: Name, Proficiency), nothing is imported for that file; report it and add a parser test for the real header.
-- **The real model and your real data.** Run `npm run gen:candidates` with your keys and read the bullets: do they sound like your work, and is any client name left in them?
-- **The pages in a browser.** `/import`, `/candidates` and `/cv-variants` are not covered by an automated browser test; click through them once.
+- **The real model and your real data.** Run `npm run gen:candidates` with your keys and read the bullets: do they sound like your work, and is any client name left in them? Run scoring and calibrate as described above: the fake model answers by keyword, so the real model's `kind` and `core` labels are untested.
+- **The real job sources.** The sources, the sidecar and the liveness check are fakes here. The real boards, their response formats and the sidecar's behaviour (including its LinkedIn spacing) are covered only by unit tests with recorded fixtures. Check the `errors` lines of the first real `jobs:discover`.
+- **The background-run buttons.** `/api/jobs/discover` and `/api/jobs/score` start the real sources and the real model, so the check calls the runners directly and only reads the run state.
+- **The pages in a browser.** `/import`, `/candidates`, `/cv-variants`, `/search-profiles` and `/jobs` are not covered by an automated browser test; click through each once, and check on five real jobs that the scores, coverage evidence, ghost chips and liveness look right.
+
+## Job search and shortlist
+
+**Search profiles** describe one kind of search: job types, locations, countries, remote mode, queries, excluded keywords and companies, a maximum of hours per week, whether a sponsorship signal is required, the work-rights answers, a salary floor and the minimum score a job needs to be shortlisted (default 3). The four starters (`italy-internship-parttime`, `italy-fulltime-sponsor`, `eu-fulltime-sponsor`, `remote-foreign`) are examples to edit, not defaults the app depends on.
+
+**Discovery** (`npm run jobs:discover`, or "Discover now" on `/jobs`) runs every enabled profile against: the company boards (Greenhouse, Lever, Ashby) seeded by `npm run portals:seed` (`data/portals.seed.json`), Remotive and RemoteOK for remote profiles, and the JobSpy sidecar for job boards. Jobs are filtered by the profile (description present, excluded companies and keywords, a query word in the title, language, location, sponsorship, hours), de-duplicated across sources and profiles, and stored. Jobs that fail a filter are kept as `filtered_out` with the reason, so a second run does not fetch and judge them again. Running it twice creates no duplicates.
+
+**The JobSpy sidecar** is optional and off by default. Start it with `docker compose --profile jobspy up -d --build jobspy` (it listens on `127.0.0.1:8099` only), and stop it with `docker compose --profile jobspy stop jobspy`. Without it, discovery still runs the company boards and the remote sources and reports the sidecar as an error line.
+
+**Scoring** (`npm run jobs:score`, or "Score new" on `/jobs`) takes the newest 40 `new` jobs. For each one it checks whether the posting is still open (a plain GET for company-board jobs; a job that is closed becomes `filtered_out` with the reason `closed`), asks Claude Haiku to list what the posting asks for, matches those requirements against your profile in code, and stores a score from 1 to 5 with the evidence. A job is shortlisted when its score reaches the profile's minimum and nothing blocks it. Each job is scored once.
+
+## Caveats
+
+- **LinkedIn and Glassdoor discovery are off by default.** `JOBSPY_SITES` defaults to `indeed`. Both boards can block or ban scraping and LinkedIn's terms forbid it; turning them on (`JOBSPY_SITES=indeed,linkedin`) is your decision and your risk. LinkedIn spacing is enforced in the sidecar (at least 20 s between two LinkedIn scrapes, across requests), not in Tailr. Known limits when LinkedIn is on: the 20 s gap is counted from the moment a scrape timed out, not from when the abandoned scrape really ended; a scrape that never finishes blocks LinkedIn until the sidecar restarts while `/health` stays green; the gap sleep holds the sidecar's global lock; string salary amounts are untested.
+- **Before running Tailr on a cloud host, add the undici lookup filter. This is required, and it is not built yet.** The liveness check refuses non-public hosts by looking at the URL, but a hostname that resolves to a private address after that check (DNS rebinding) is not caught. On a machine that only you use, with the database and sidecar on `127.0.0.1`, the gap is low risk. On a cloud host it would let a hostile job link reach the host's internal network. The fix is a connection-level check (an undici `lookup` that rejects private, loopback and link-local addresses) applied to the liveness fetch.
+- **The sanitizer is fail-closed.** `npm run gen:candidates` aborts before any data is collected when `ingest.config.json` is missing or invalid or the model key is missing.
+- **Scoring is frozen.** A job's fit comes from the posting's requirements matched against your profile in code, and the model never sees the profile: it is given only the title, company and description of the posting (the e2e check asserts this). The rules in short: a requirement has a kind (skill, years, education, language, soft, other); up to 3 skill requirements are flagged core, and an uncovered core caps the score at 2.9; an "and" line earns a share of its parts (core lines are strict); common implied skills are known (for example TypeScript implies JavaScript); languages are compared with CEFR levels and only a gap of two levels or an unlisted language gates a job (an "or" line gates only when every alternative does; with no languages on the profile the requirement is not judged); a years requirement above your experience costs up to 3 points; a ghost signal (old posting, listed on 3 or more boards, very short description, no location) is free once and costs 0.5 from the second. Do not tune these by hand on one job: calibrate on a batch (next section).
+- **Your language levels matter.** Fluent English is C1 and needs "Full professional proficiency" or "Native" on your LinkedIn profile; check your English and Italian levels before the first import.
+- **What leaves your machine.** Postings go to Anthropic for requirement extraction. Your profile does not.
+
+## Reading the scoring summary
+
+`npm run jobs:score` prints one line per counter, and `/jobs` shows the same after a run. They do not change a score; they tell you whether the scoring is behaving. Counts cover the jobs scored in that run.
+
+| Counter | Meaning | What a bad value means |
+|---|---|---|
+| `Scored`, `Closed` | jobs scored, and jobs dropped because the posting was closed | `Closed` far above a few percent: check the closed-notice patterns against a real closed page |
+| `Short descriptions` | scored jobs with under 300 characters | a source that returns only snippets: those jobs are penalised and hidden together |
+| `partialRequirements` | requirements that earned partial credit (strictly between 0 and 1) | 0 across many postings: "and" lines are not being split; a large share: the model groups too many technologies in one line |
+| `unjudgedRequirements` | requirements left out because they could not be judged | high with `languagesMissing` low: the model labels many lines `other` that should be skills |
+| `noCoreItems` | scored jobs where the model flagged no core skill | a high share: the extraction prompt has regressed and wrong-stack jobs are no longer capped at 2.9 |
+| `languagesMissing` | jobs with a language requirement left unjudged because your profile lists no languages | above 0: your profile lists no languages; import your LinkedIn export, whose Languages file carries them |
+| `shortlistedAbove4` | shortlisted jobs scoring 4.0 or more | 0 across a real batch: the full tier is unreachable; nearly all shortlisted jobs: the scale is too generous |
+
+## Calibrating the first real run
+
+The scoring rules were tested against fixture postings and a fake model, so the one thing nobody has seen is the real model's labels on your real postings. Before trusting the shortlist:
+
+1. Run discovery, then scoring, until you have at least 20 real scored postings from your own profiles.
+2. For each, open `/jobs`, read the requirement list, and compare the model's `kind` and `core` labels with what you would label by hand, and with the fixtures in `src/lib/jobs/__fixtures__/fit-postings.ts` (the postings the rules were written against). Look for: a defining technology not flagged core; many technologies grouped in one requirement; a language or degree labelled `skill`; a soft quality labelled `skill`.
+3. Read the counters above over the same 20 or more postings. Do not judge from one run of five jobs.
+4. If the labels are wrong in a pattern, change the extraction prompt in `src/lib/jobs/fit.ts` (the `SYSTEM_PROMPT`), then add the posting to the fixtures with the labels you expect and re-run `npx vitest run`. If the labels are right but the scores feel wrong, that is a decision about the scoring rules, which are frozen: raise it rather than editing them.
 
 ## Usage (original app)
 
@@ -101,9 +159,10 @@ What it cannot check, so do these yourself on the first real run:
 ```
 src/
   app/
-    api/                  REST routes for each entity, /api/tailor, /api/import, /api/candidates, /api/cv-variants
+    api/                  REST routes for each entity, /api/tailor, /api/import, /api/candidates, /api/cv-variants, /api/search-profiles, /api/jobs
     profile/ generate/    the original pages
     import/ candidates/ cv-variants/   the profile-slice pages
+    search-profiles/ jobs/             the search pages
   lib/
     prisma.ts             PrismaClient singleton
     sanitize.ts           client-name and secret redaction (see "Client names")
@@ -111,12 +170,15 @@ src/
     linkedin/             export parser and importer
     collect/              Shortcut and GitHub collectors
     candidates/           drafting, building, the review store and the decision logic
+    jobs/                 discovery, sources, filters, scoring (fit.ts), liveness and ghost signals
+    readiness.ts          the checklist that gates discovery and scoring
     llm/                  completeJson: the one Claude wrapper (parses and validates the reply)
     tailoring.ts          tailorCV(profile, jd) (Gemini, zod-validated)
     profile-snapshot.ts   pulls the profile from the DB into the shape the tailor consumes
   templates/cv-template.tsx   the fixed CV template
 prisma/                   schema, migrations, seed
-scripts/                  gen-candidates.ts, e2e-check.ts (and the job scripts, see below)
+scripts/                  gen-candidates, jobs-discover, jobs-score, seed-portals, e2e-check
+services/jobspy/          the optional job-board sidecar (python-jobspy)
 ```
 
 ### Where to plug in the real CV template
@@ -139,6 +201,10 @@ scripts/                  gen-candidates.ts, e2e-check.ts (and the job scripts, 
 | `npm run db:seed` | Reset and load sample data (wipes the profile tables: not for a real database) |
 | `npm run db:reset` | Drop, re-migrate, re-seed |
 | `npm run gen:candidates` | Generate bullet candidates from Shortcut and GitHub |
+| `npm run portals:seed` | Load the company boards from `data/portals.seed.json` (safe to repeat) |
+| `npm run jobs:discover` | Run discovery for every enabled search profile and print the summary |
+| `npm run jobs:score` | Score the newest new jobs and print the summary and its counters |
+| `npm run mail:sync` | Not built yet (the script does not exist) |
 | `npx tsx --env-file=.env scripts/e2e-check.ts` | The end-to-end check above |
 
 Seeding wipes profile data, so on a non-empty database run `npx prisma db seed -- --force`.
