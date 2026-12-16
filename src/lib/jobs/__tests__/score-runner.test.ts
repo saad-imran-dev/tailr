@@ -357,6 +357,9 @@ describe("scoreNewJobs flags a run where no job has a core item", () => {
         shortDescriptions: 0,
         noCoreItems: 2,
         languagesMissing: 0,
+        partialRequirements: 0,
+        unjudgedRequirements: 0,
+        shortlistedAbove4: 0,
         errors: [],
       }),
     ).toContain("Scored with no core item: 2")
@@ -428,9 +431,121 @@ describe("scoreNewJobs reports language requirements it could not judge", () => 
         shortDescriptions: 0,
         noCoreItems: 0,
         languagesMissing: 2,
+        partialRequirements: 0,
+        unjudgedRequirements: 0,
+        shortlistedAbove4: 0,
         errors: [],
       }),
     ).toContain("Language requirements not judged (add your languages): 2")
+  })
+})
+
+describe("scoreNewJobs counts for calibrating the first real run", () => {
+  const req = (over: Record<string, unknown>) => ({
+    text: "x",
+    must: true,
+    kind: "skill",
+    core: false,
+    covered: true,
+    bulletId: null,
+    evidence: null,
+    ...over,
+  })
+
+  it("counts partly credited requirements, unjudged requirements and shortlisted jobs at 4.0 or more", async () => {
+    db.jobs = [job("j1"), job("j2"), job("j3"), job("j4")]
+    const out = await scoreNewJobs(
+      {},
+      deps({
+        score: fakeScore((j) => {
+          switch (j.title) {
+            case "Title j1": // shortlisted, 4.5, one partial and one unjudged
+              return result({
+                score: 4.5,
+                requirements: [
+                  req({ credit: 0.5, partial: true }),
+                  req({ judged: false, covered: false }),
+                  req({}),
+                ],
+              })
+            case "Title j2": // shortlisted at exactly 4.0, two partials (0.75 and 0.25)
+              return result({
+                score: 4,
+                requirements: [
+                  req({ credit: 0.75, partial: true }),
+                  req({ credit: 0.25, partial: true, covered: false }),
+                ],
+              })
+            case "Title j3": // shortlisted at 3.5: not 4.0 or more
+              return result({ score: 3.5 })
+            default: // scored (a blocker), 4.8: never counted as shortlisted
+              return result({ score: 4.8, blockers: ["b"] })
+          }
+        }),
+      }),
+    )
+    expect(out).toMatchObject({
+      scored: 4,
+      shortlisted: 3,
+      shortlistedAbove4: 2,
+      partialRequirements: 3,
+      unjudgedRequirements: 1,
+    })
+  })
+
+  it("counts a credit of exactly 0 or 1 as neither partial nor missing credit", async () => {
+    db.jobs = [job("j1")]
+    const out = await scoreNewJobs(
+      {},
+      deps({
+        score: fakeScore(() =>
+          result({
+            requirements: [
+              req({ credit: 1 }),
+              req({ credit: 0, covered: false }),
+              req({}),
+            ],
+          }),
+        ),
+      }),
+    )
+    expect(out.partialRequirements).toBe(0)
+  })
+
+  it("keeps the existing counters, and adds nothing for jobs that were closed or failed", async () => {
+    db.jobs = [job("j1"), job("j2")]
+    const live = vi.fn(async (j: { url: string }) =>
+      j.url.endsWith("/j1") ? "closed" : "open",
+    ) as unknown as Live
+    const out = await scoreNewJobs(
+      {},
+      deps({
+        live,
+        score: fakeScore(() => {
+          throw new Error("boom")
+        }),
+      }),
+    )
+    expect(out).toMatchObject({
+      closed: 1,
+      partialRequirements: 0,
+      unjudgedRequirements: 0,
+      shortlistedAbove4: 0,
+      noCoreItems: 0,
+    })
+  })
+
+  it("has the counters as numbers only, never text", async () => {
+    db.jobs = [job("j1")]
+    const out = await scoreNewJobs({}, deps())
+    for (const key of [
+      "partialRequirements",
+      "unjudgedRequirements",
+      "shortlistedAbove4",
+      "noCoreItems",
+    ] as const) {
+      expect(typeof out[key]).toBe("number")
+    }
   })
 })
 
@@ -643,6 +758,9 @@ describe("runScoring and formatSummary", () => {
       shortDescriptions: 1,
       noCoreItems: 0,
       languagesMissing: 0,
+      partialRequirements: 4,
+      unjudgedRequirements: 2,
+      shortlistedAbove4: 1,
       errors: ["Scoring failed for job j1: Model output was cut off"],
     })
     expect(lines).toEqual([
@@ -651,6 +769,9 @@ describe("runScoring and formatSummary", () => {
       "Short descriptions (under 300 characters): 1",
       "Scored with no core item: 0",
       "Language requirements not judged (add your languages): 0",
+      "Partly covered requirements: 4",
+      "Requirements not judged: 2",
+      "Shortlisted at 4.0 or more: 1",
       "Errors: 1",
       "  Scoring failed for job j1: Model output was cut off",
     ])

@@ -556,24 +556,30 @@ function JobRow({
                   className={
                     r.state === "covered"
                       ? "text-green-700"
-                      : r.state === "missing"
-                        ? "text-red-700"
-                        : "text-gray-500"
+                      : r.state === "partial"
+                        ? "text-yellow-700"
+                        : r.state === "missing"
+                          ? "text-red-700"
+                          : "text-gray-500"
                   }
                 >
                   <span aria-hidden="true">
                     {r.state === "covered"
                       ? "✓"
-                      : r.state === "missing"
-                        ? "✗"
-                        : "–"}
+                      : r.state === "partial"
+                        ? "◐"
+                        : r.state === "missing"
+                          ? "✗"
+                          : "–"}
                   </span>
                   <span className="sr-only">
                     {r.state === "covered"
                       ? "Covered:"
-                      : r.state === "missing"
-                        ? "Missing:"
-                        : "Not judged:"}
+                      : r.state === "partial"
+                        ? "Partly covered:"
+                        : r.state === "missing"
+                          ? "Missing:"
+                          : "Not judged:"}
                   </span>
                 </span>{" "}
                 {r.text}
@@ -584,11 +590,22 @@ function JobRow({
                 {r.state === "not_judged" && (
                   <span className="ml-1 text-xs text-gray-500">not judged</span>
                 )}
-                {r.state === "covered" && r.evidence && (
-                  <span className="block pl-5 text-xs text-gray-600">
-                    {r.evidence}
+                {r.partialLabel && (
+                  <span className="ml-1 text-xs text-yellow-700">
+                    {r.partialLabel}
                   </span>
                 )}
+                {r.note && (
+                  <span className="block pl-5 text-xs text-gray-500">
+                    {r.note}
+                  </span>
+                )}
+                {(r.state === "covered" || r.state === "partial") &&
+                  r.evidence && (
+                    <span className="block pl-5 text-xs text-gray-600">
+                      {r.evidence}
+                    </span>
+                  )}
                 {r.gaps.map((g) => (
                   <span key={g} className="block pl-5 text-xs text-red-700">
                     {g}

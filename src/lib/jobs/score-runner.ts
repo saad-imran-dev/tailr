@@ -20,6 +20,12 @@ export type ScoreRunSummary = {
   // Scored jobs with a language requirement that was left unjudged because the
   // profile lists no languages.
   languagesMissing: number
+  // For calibrating a real run on counts: requirements with credit strictly
+  // between 0 and 1, requirements left out as not judged, and shortlisted jobs
+  // that scored 4.0 or more (the full tier). Counts of the scored jobs only.
+  partialRequirements: number
+  unjudgedRequirements: number
+  shortlistedAbove4: number
   errors: string[]
 }
 
@@ -82,6 +88,9 @@ async function run(
     shortDescriptions: 0,
     noCoreItems: 0,
     languagesMissing: 0,
+    partialRequirements: 0,
+    unjudgedRequirements: 0,
+    shortlistedAbove4: 0,
     errors: [],
   }
 
@@ -170,6 +179,13 @@ async function run(
           summary.shortDescriptions++
         }
         if (result.coreCount === 0) summary.noCoreItems++
+        if (shortlisted && result.score >= 4) summary.shortlistedAbove4++
+        for (const r of result.requirements) {
+          if (r.credit !== undefined && r.credit > 0 && r.credit < 1) {
+            summary.partialRequirements++
+          }
+          if (r.judged === false) summary.unjudgedRequirements++
+        }
         if (
           result.requirements.some(
             (r) => r.kind === "language" && r.judged === false,
@@ -201,6 +217,9 @@ export function formatSummary(s: ScoreRunSummary): string[] {
     `Short descriptions (under ${SHORT_DESCRIPTION} characters): ${s.shortDescriptions}`,
     `Scored with no core item: ${s.noCoreItems}`,
     `Language requirements not judged (add your languages): ${s.languagesMissing}`,
+    `Partly covered requirements: ${s.partialRequirements}`,
+    `Requirements not judged: ${s.unjudgedRequirements}`,
+    `Shortlisted at 4.0 or more: ${s.shortlistedAbove4}`,
     `Errors: ${s.errors.length}`,
     ...s.errors.map((e) => `  ${e}`),
   ]

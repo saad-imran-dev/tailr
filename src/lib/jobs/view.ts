@@ -26,12 +26,16 @@ export function readinessChecklist(missing: string[]): ChecklistItem[] {
 
 export type RequirementView = {
   text: string
-  state: "covered" | "missing" | "not_judged"
+  state: "covered" | "partial" | "missing" | "not_judged"
   evidence: string | null
   core: boolean
   must: boolean
   kind: string
   gaps: string[]
+  // "partly covered, 2 of 3" for a requirement that earned part of its credit
+  partialLabel: string | null
+  // why the matcher left a requirement out (plain text), or null
+  note: string | null
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -44,8 +48,29 @@ const gapText = (g: unknown): string | null => {
   return `${g.language}${asked} (you have ${have})`
 }
 
+// A credit as the share of parts it comes from: 2/3 is "2 of 3". Credits are
+// covered parts over technical parts, so a small denominator fits; anything else
+// is shown as a percentage.
+function partialLabel(credit: number): string {
+  for (let parts = 2; parts <= 12; parts++) {
+    const covered = Math.round(credit * parts)
+    if (
+      covered > 0 &&
+      covered < parts &&
+      Math.abs(credit * parts - covered) < 0.01
+    ) {
+      return `partly covered, ${covered} of ${parts}`
+    }
+  }
+  return `partly covered, ${Math.round(credit * 100)}%`
+}
+
+const isPartial = (r: Record<string, unknown>) =>
+  typeof r.credit === "number" && r.credit > 0 && r.credit < 1
+
 // The stored JobScore.requirements, as the page shows them. A years line with
-// no number to read was never judged: it is not a tick and not a cross.
+// no number to read was never judged: it is not a tick and not a cross. A
+// requirement that earned part of its credit is shown as partly covered.
 export function requirementViews(requirements: unknown): RequirementView[] {
   if (!Array.isArray(requirements)) return []
   return requirements.filter(isRecord).map((r) => ({
@@ -53,9 +78,16 @@ export function requirementViews(requirements: unknown): RequirementView[] {
     state:
       r.judged === false
         ? "not_judged"
-        : r.covered === true
-          ? "covered"
-          : "missing",
+        : isPartial(r)
+          ? "partial"
+          : r.covered === true
+            ? "covered"
+            : "missing",
+    partialLabel:
+      r.judged !== false && isPartial(r)
+        ? partialLabel(r.credit as number)
+        : null,
+    note: typeof r.note === "string" ? r.note : null,
     evidence: typeof r.evidence === "string" ? r.evidence : null,
     core: r.core === true,
     must: r.must !== false,
@@ -128,6 +160,12 @@ export function formatRunSummary(
   if (short !== null) lines.push(`Short descriptions ${short}`)
   const noCore = count(summary.noCoreItems)
   if (noCore !== null) lines.push(`Scored with no core item ${noCore}`)
+  const partial = count(summary.partialRequirements)
+  if (partial !== null) lines.push(`Partly covered requirements ${partial}`)
+  const unjudged = count(summary.unjudgedRequirements)
+  if (unjudged !== null) lines.push(`Requirements not judged ${unjudged}`)
+  const above4 = count(summary.shortlistedAbove4)
+  if (above4 !== null) lines.push(`Shortlisted at 4.0 or more ${above4}`)
   lines.push(
     `Errors ${Array.isArray(summary.errors) ? summary.errors.length : 0}`,
   )

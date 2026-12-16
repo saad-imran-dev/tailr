@@ -208,6 +208,23 @@ describe("POST /api/jobs/score", () => {
     expect(runsSnapshot().score.lastSummary).toEqual(summary)
   })
 
+  it("serves the calibration counters through the runs endpoint, additively", async () => {
+    const withCounters = {
+      ...summary,
+      partialRequirements: 7,
+      unjudgedRequirements: 2,
+      shortlistedAbove4: 1,
+    }
+    run.mockResolvedValueOnce(withCounters)
+    await score()
+    await settled()
+    const body = await (await runs()).json()
+    expect(body.score.lastSummary).toEqual(withCounters)
+    expect(Object.keys(body.score).sort()).toEqual(
+      ["lastFailed", "lastFinishedAt", "lastSummary", "running"].sort(),
+    )
+  })
+
   it("answers 409 { running: true } while a run is in progress, without starting another", async () => {
     const d = deferred()
     run.mockReturnValue(d.promise)

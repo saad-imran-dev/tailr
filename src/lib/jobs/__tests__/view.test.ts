@@ -71,8 +71,74 @@ describe("requirementViews", () => {
         must: true,
         kind: "skill",
         gaps: [],
+        partialLabel: null,
+        note: null,
       },
     ])
+  })
+
+  it.each([
+    [0.5, "partly covered, 1 of 2"],
+    [0.75, "partly covered, 3 of 4"],
+    [2 / 3, "partly covered, 2 of 3"],
+    [0.25, "partly covered, 1 of 4"],
+    [0.6, "partly covered, 3 of 5"],
+    [1 / 3, "partly covered, 1 of 3"],
+    [3 / 7, "partly covered, 3 of 7"],
+    [0.123, "partly covered, 12%"],
+  ])("shows a credit of %s as '%s', as its own state", (credit, label) => {
+    const [v] = requirementViews([
+      req({ credit, partial: true, covered: credit >= 0.5 }),
+    ])
+    expect(v.state).toBe("partial")
+    expect(v.partialLabel).toBe(label)
+  })
+
+  it("shows a partly covered requirement with its evidence, and counts under half as partial too", () => {
+    const [covered] = requirementViews([req({ credit: 0.5, partial: true })])
+    expect(covered).toMatchObject({
+      state: "partial",
+      evidence: "Built a thing",
+    })
+    const [under] = requirementViews([
+      req({ credit: 0.25, partial: true, covered: false, evidence: null }),
+    ])
+    expect(under).toMatchObject({
+      state: "partial",
+      partialLabel: "partly covered, 1 of 4",
+    })
+  })
+
+  it("does not call a credit of 0 or 1, or a missing one, partial", () => {
+    expect(requirementViews([req({ credit: 1 })])[0].state).toBe("covered")
+    expect(
+      requirementViews([req({ credit: 0, covered: false })])[0].state,
+    ).toBe("missing")
+    expect(requirementViews([req()])[0].partialLabel).toBeNull()
+  })
+
+  it("shows the note the matcher set, as plain text", () => {
+    const [v] = requirementViews([
+      req({
+        kind: "language",
+        covered: false,
+        judged: false,
+        evidence: null,
+        note: "Add your languages to judge language requirements",
+      }),
+    ])
+    expect(v.state).toBe("not_judged")
+    expect(v.note).toBe("Add your languages to judge language requirements")
+    // a note that is not text is ignored
+    expect(requirementViews([req({ note: 42 })])[0].note).toBeNull()
+  })
+
+  it("not judged wins over a credit", () => {
+    expect(
+      requirementViews([
+        req({ judged: false, covered: false, credit: 0.5, partial: true }),
+      ])[0].state,
+    ).toBe("not_judged")
   })
 
   it("shows a missing requirement without evidence", () => {
@@ -225,6 +291,32 @@ describe("formatRunSummary", () => {
       "Short descriptions 3",
       "Scored with no core item 1",
       "Errors 1",
+    ])
+  })
+
+  it("prints the calibration counts when present", () => {
+    expect(
+      formatRunSummary("score", {
+        scored: 10,
+        shortlisted: 4,
+        closed: 1,
+        shortDescriptions: 0,
+        noCoreItems: 2,
+        languagesMissing: 1,
+        partialRequirements: 7,
+        unjudgedRequirements: 3,
+        shortlistedAbove4: 2,
+        errors: [],
+      }),
+    ).toEqual([
+      "Scored 10 (shortlisted 4)",
+      "Closed 1",
+      "Short descriptions 0",
+      "Scored with no core item 2",
+      "Partly covered requirements 7",
+      "Requirements not judged 3",
+      "Shortlisted at 4.0 or more 2",
+      "Errors 0",
     ])
   })
 
