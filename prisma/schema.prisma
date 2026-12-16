@@ -108,3 +108,125 @@ model CvVariant {
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 }
+
+model SearchProfile {
+  id                         String       @id @default(cuid())
+  name                       String       @unique
+  enabled                    Boolean      @default(true)
+  jobTypes                   String[]
+  countries                  String[]
+  locations                  String[]
+  remote                     String       @default("any") // onsite|hybrid|remote|any
+  queries                    String[]
+  excludeKeywords            String[]
+  excludeCompanies           String[]
+  languages                  String[]     @default(["en"])
+  maxHoursPerWeek            Int?
+  requireSponsorshipSignal   Boolean      @default(false)
+  workRightsAuthorized       String?
+  workRightsNeedsSponsorship String?
+  availabilityAnswer         String?
+  salaryFloor                Int?
+  salaryAnswer               String?
+  minScore                   Float        @default(3.0)
+  cvVariantIds               String[]
+  createdAt                  DateTime     @default(now())
+  updatedAt                  DateTime     @updatedAt
+  jobs                       JobPosting[]
+}
+
+model JobPosting {
+  id              String         @id @default(cuid())
+  searchProfileId String?
+  searchProfile   SearchProfile? @relation(fields: [searchProfileId], references: [id], onDelete: SetNull)
+  source          String
+  externalId      String         @unique
+  url             String
+  applyUrl        String?
+  ats             String         @default("unknown")
+  company         String
+  title           String
+  location        String?
+  remote          Boolean?
+  language        String         @default("unknown")
+  sponsorship     String         @default("unknown")
+  hoursPerWeek    Int?
+  description     String         @db.Text
+  postedAt        DateTime?
+  fetchedAt       DateTime       @default(now())
+  seenCount       Int            @default(1)
+  dedupeKey       String
+  status          String         @default("new") // new|filtered_out|scored|shortlisted|dismissed|applied
+  filterReason    String?
+  liveStatus      String         @default("unknown")
+  liveCheckedAt   DateTime?
+  score           JobScore?
+  application     Application?
+
+  @@index([dedupeKey])
+}
+
+model JobScore {
+  id           String     @id @default(cuid())
+  jobId        String     @unique
+  job          JobPosting @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  score        Float
+  requirements Json
+  blockers     String[]
+  signals      String[]
+  summary      String     @db.Text
+  model        String
+  createdAt    DateTime   @default(now())
+}
+
+model CompanyPortal {
+  id      String  @id @default(cuid())
+  company String
+  ats     String // greenhouse|lever|ashby
+  slug    String
+  enabled Boolean @default(true)
+
+  @@unique([ats, slug])
+}
+
+model Application {
+  id              String       @id @default(cuid())
+  jobId           String       @unique
+  job             JobPosting   @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  searchProfileId String?
+  cvVariantId     String?
+  score           Float?
+  status          String       @default("prepared") // prepared|applied|acknowledged|screen|assessment|interview|offer|rejected|no_response|withdrawn
+  alias           String       @unique
+  summaryText     String       @default("") @db.Text
+  coverLetterText String       @default("") @db.Text
+  answers         Json         @default("[]")
+  pdfPath         String?
+  warnings        String[]
+  appliedAt       DateTime?
+  firstReplyAt    DateTime?
+  createdAt       DateTime     @default(now())
+  events          EmailEvent[]
+}
+
+model EmailEvent {
+  id            String       @id @default(cuid())
+  messageId     String       @unique
+  applicationId String?
+  application   Application? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+  folder        String
+  receivedAt    DateTime
+  fromAddr      String
+  subject       String
+  snippet       String       @db.Text
+  class         String
+  confidence    Float
+  createdAt     DateTime     @default(now())
+}
+
+model MailSync {
+  id          String @id @default(cuid())
+  folder      String @unique
+  uidValidity String
+  lastUid     Int    @default(0)
+}
