@@ -9,6 +9,13 @@ import type { ProfileSnapshot } from "../types"
 import { type VariantLike, cvFromVariant } from "./cv"
 import type { renderCvPdf } from "./render-cv"
 import {
+  PACKET_ID_SHAPE,
+  PDF_FAILED_WARNING,
+  PREPARING_MARKER,
+  STALE_AFTER_MS,
+  isPreparing,
+} from "./status"
+import {
   type EvidencePair,
   type WritingInput,
   writeCoverLetter,
@@ -40,20 +47,11 @@ export class PacketError extends Error {
 }
 
 const MAX_PAIRS = 8
-const ID_SHAPE = /^[a-z0-9]{8,32}$/
 const PACKETS_DIR = path.join("saved", "applications")
 
-// A row is created before the texts are written (the writers take a while), and
-// its warnings hold this marker until the final update replaces them. So
-// "being prepared" means exactly "the final update has not happened yet": a
-// row without the marker is finished, whatever its texts say.
-export const PREPARING_MARKER = "Being prepared"
-// A marker older than this is a run that died (a restart, a crash, a request
-// that hit its time limit): the row is removed and prepared again.
-export const STALE_AFTER_MS = 5 * 60 * 1000
-
-export const isPreparing = (application: { warnings: string[] }) =>
-  application.warnings.includes(PREPARING_MARKER)
+// The marker, the stale limit and the id shape live in ./status (a page can
+// import that file); they are exported from here as before.
+export { PREPARING_MARKER, STALE_AFTER_MS, isPreparing }
 
 // ------------------------------------------------------------------- alias
 
@@ -175,11 +173,17 @@ export function buildAnswers(args: {
     sp.workRightsNeedsSponsorship,
     "work_rights",
   )
+  // The search profile stores a number with no currency. A written answer is
+  // used as it is; a number from the floor says so in its label, so the
+  // currency is added by the person, not guessed.
+  const written = sp.salaryAnswer?.trim()
   add(
     "salary",
-    "Expected salary",
-    sp.salaryAnswer?.trim()
-      ? sp.salaryAnswer
+    written || sp.salaryFloor == null
+      ? "Expected salary"
+      : "Expected salary (minimum per year; no currency is stored: add it)",
+    written
+      ? written
       : sp.salaryFloor != null
         ? `Minimum ${sp.salaryFloor} per year`
         : null,
@@ -302,7 +306,7 @@ async function discard(
     where: { id, warnings: { has: PREPARING_MARKER } },
   })
   if (count === 0) return prisma.application.findUnique({ where: { id } })
-  if (ID_SHAPE.test(id)) {
+  if (PACKET_ID_SHAPE.test(id)) {
     await rm(path.join(packetsRoot, id), { recursive: true, force: true })
   }
   return null
@@ -382,7 +386,7 @@ export async function prepareApplication(
 
   // The id is made here, so the alias can be stored with the row in one write.
   const id = (deps.newId ?? (() => randomBytes(8).toString("hex")))()
-  if (!ID_SHAPE.test(id))
+  if (!PACKET_ID_SHAPE.test(id))
     throw new PacketError("bad_id", "The application id is not a plain id")
   const alias = aliasFor(mailbox, id)
 
@@ -478,7 +482,7 @@ export async function prepareApplication(
         typeof e?.code === "string" ? e.code : "none",
       )
       pdfPath = null
-      warnings.push("The CV PDF could not be rendered")
+      warnings.push(PDF_FAILED_WARNING)
     }
 
     if (letter.text) {

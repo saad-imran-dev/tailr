@@ -50,7 +50,10 @@ export async function POST(req: Request) {
     })
     // Another request is still writing this packet: nothing to show yet.
     if (isPreparing(application)) {
-      return NextResponse.json({ preparing: true }, { status: 202 })
+      return NextResponse.json(
+        { preparing: true, applicationId: application.id },
+        { status: 202 },
+      )
     }
     return NextResponse.json(application)
   } catch (err) {

@@ -1,0 +1,101 @@
+import { markApplied } from "@/lib/apply/applied"
+import { isApplicationStatus, isPreparing } from "@/lib/apply/status"
+import { prisma } from "@/lib/prisma"
+import { NextResponse } from "next/server"
+
+export const dynamic = "force-dynamic"
+
+type Ctx = { params: Promise<{ id: string }> }
+
+export async function GET(_req: Request, { params }: Ctx) {
+  const { id } = await params
+  const application = await prisma.application.findUnique({
+    where: { id },
+    include: {
+      job: {
+        select: {
+          company: true,
+          title: true,
+          url: true,
+          applyUrl: true,
+          source: true,
+          ats: true,
+          location: true,
+        },
+      },
+    },
+  })
+  if (!application) {
+    return NextResponse.json(
+      { error: "Application not found" },
+      { status: 404 },
+    )
+  }
+  const variant = application.cvVariantId
+    ? await prisma.cvVariant.findMany({
+        where: { id: application.cvVariantId },
+        select: { id: true, name: true },
+      })
+    : []
+  return NextResponse.json({
+    ...application,
+    variantName: variant[0]?.name ?? null,
+    preparing: isPreparing(application),
+    hasPdf: application.pdfPath !== null,
+  })
+}
+
+export async function PUT(req: Request, { params }: Ctx) {
+  const { id } = await params
+  let body: unknown
+  try {
+    body = await req.json()
+  } catch {
+    return NextResponse.json(
+      { error: "A JSON body is required" },
+      { status: 400 },
+    )
+  }
+  const status = (body as { status?: unknown } | null)?.status
+  if (!isApplicationStatus(status)) {
+    return NextResponse.json({ error: "Unknown status" }, { status: 400 })
+  }
+
+  // "Applied" also sets the date and the job's status: the same rule as the
+  // button, so the two cannot disagree.
+  if (status === "applied") {
+    const result = await markApplied(id)
+    if (result.kind === "not_found") {
+      return NextResponse.json(
+        { error: "Application not found" },
+        { status: 404 },
+      )
+    }
+    if (result.kind === "preparing") {
+      return NextResponse.json(
+        { error: "This packet is still being prepared", preparing: true },
+        { status: 409 },
+      )
+    }
+    return NextResponse.json(result.application)
+  }
+
+  const existing = await prisma.application.findUnique({ where: { id } })
+  if (!existing) {
+    return NextResponse.json(
+      { error: "Application not found" },
+      { status: 404 },
+    )
+  }
+  if (isPreparing(existing)) {
+    return NextResponse.json(
+      { error: "This packet is still being prepared", preparing: true },
+      { status: 409 },
+    )
+  }
+  const updated = await prisma.application.update({
+    where: { id },
+    data: { status },
+  })
+  return NextResponse.json(updated)
+}

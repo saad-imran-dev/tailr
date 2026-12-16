@@ -289,6 +289,8 @@ describe("README: Node and the PDF renderer", () => {
     expect(pkg.engines.node).toBe(">=22.3")
     expect(readFileSync(".nvmrc", "utf8").trim()).toBe("22")
     expect(readme).toContain(".nvmrc")
+    // npm refuses an install on a Node that package.json does not allow.
+    expect(readFileSync(".npmrc", "utf8")).toMatch(/^engine-strict=true$/m)
   })
 
   it("says to start from the repository root and what a standalone build needs", () => {

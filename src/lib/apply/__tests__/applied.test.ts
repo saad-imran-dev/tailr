@@ -1,0 +1,87 @@
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+const { prismaMock } = vi.hoisted(() => ({
+  prismaMock: {
+    application: { findUnique: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
+    jobPosting: { update: vi.fn() },
+    $transaction: vi.fn(),
+  },
+}))
+vi.mock("@/lib/prisma", () => ({ prisma: prismaMock }))
+
+import { markApplied } from "../applied"
+import { PREPARING_MARKER } from "../status"
+
+const NOW = new Date("2026-12-16T12:00:00Z")
+const app = (over: Record<string, unknown> = {}) => ({
+  id: "a1",
+  jobId: "j1",
+  status: "prepared",
+  appliedAt: null,
+  warnings: [],
+  ...over,
+})
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  // The transaction runs its steps against the same fake.
+  prismaMock.$transaction.mockImplementation(
+    async (fn: (tx: typeof prismaMock) => unknown) => fn(prismaMock),
+  )
+  prismaMock.application.updateMany.mockResolvedValue({ count: 1 })
+  prismaMock.jobPosting.update.mockResolvedValue({})
+})
+
+describe("markApplied", () => {
+  it("sets the status and the date, and the job's status, once", async () => {
+    prismaMock.application.findUnique
+      .mockResolvedValueOnce(app())
+      .mockResolvedValueOnce(app({ status: "applied", appliedAt: NOW }))
+    const out = await markApplied("a1", () => NOW)
+    expect(out).toMatchObject({ kind: "marked" })
+    expect(prismaMock.application.updateMany).toHaveBeenCalledWith({
+      where: { id: "a1", appliedAt: null },
+      data: { status: "applied", appliedAt: NOW },
+    })
+    expect(prismaMock.jobPosting.update).toHaveBeenCalledTimes(1)
+    expect(prismaMock.jobPosting.update).toHaveBeenCalledWith({
+      where: { id: "j1" },
+      data: { status: "applied" },
+    })
+  })
+
+  it("a packet that was applied before is returned as it is: no date change, no job update", async () => {
+    const first = new Date("2026-12-01T09:00:00Z")
+    prismaMock.application.findUnique.mockResolvedValue(
+      app({ status: "interview", appliedAt: first }),
+    )
+    const out = await markApplied("a1", () => NOW)
+    expect(out).toMatchObject({ kind: "unchanged" })
+    expect(prismaMock.application.updateMany).not.toHaveBeenCalled()
+    expect(prismaMock.jobPosting.update).not.toHaveBeenCalled()
+    expect(prismaMock.application.update).not.toHaveBeenCalled()
+  })
+
+  it("two clicks at once change the job once: the guarded update lets one through", async () => {
+    prismaMock.application.findUnique.mockResolvedValue(app())
+    prismaMock.application.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValueOnce({ count: 0 })
+    await Promise.all([
+      markApplied("a1", () => NOW),
+      markApplied("a1", () => NOW),
+    ])
+    expect(prismaMock.jobPosting.update).toHaveBeenCalledTimes(1)
+  })
+
+  it("answers not found and preparing without writing", async () => {
+    prismaMock.application.findUnique.mockResolvedValueOnce(null)
+    expect(await markApplied("a1", () => NOW)).toEqual({ kind: "not_found" })
+    prismaMock.application.findUnique.mockResolvedValueOnce(
+      app({ warnings: [PREPARING_MARKER] }),
+    )
+    expect(await markApplied("a1", () => NOW)).toEqual({ kind: "preparing" })
+    expect(prismaMock.application.updateMany).not.toHaveBeenCalled()
+    expect(prismaMock.jobPosting.update).not.toHaveBeenCalled()
+  })
+})

@@ -198,7 +198,7 @@ Before a commit, all of these pass: `npx tsc --noEmit`, `npx vitest run`, `npm r
 
 The CV PDF renderer has two environment requirements (a packet is still made without them, with the warning "The CV PDF could not be rendered" and a line in the server log that names the kind of failure):
 
-- **Node 22.3 or newer.** The renderer loads `react-dom/server` with `process.getBuiltinModule`, which older Node does not have.
+- **Node 22.3 or newer** (`.npmrc` sets `engine-strict=true`, so `npm install` and `npm ci` refuse an older Node). The renderer loads `react-dom/server` with `process.getBuiltinModule`, which older Node does not have.
 - **Start Tailr from the repository root.** The renderer is resolved from the process working directory (the folder with `node_modules`), like the `saved/` folder. A standalone or Docker build must include `node_modules/react-dom` (or run `next start` from a full checkout), because the file tracer of a standalone build does not see it.
 
 ## Scripts

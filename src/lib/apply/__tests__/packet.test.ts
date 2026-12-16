@@ -293,6 +293,14 @@ describe("buildAnswers", () => {
       value: "45k to 50k",
     })
     expect(byKey(buildAnswers(args())).salary.value).toContain("40000")
+    // No currency is stored: the label says so, and a written answer needs no note.
+    expect(byKey(buildAnswers(args())).salary.label).toMatch(
+      /no currency is stored/,
+    )
+    expect(
+      byKey(buildAnswers(args({ sp: { ...sp, salaryAnswer: "45k EUR" } })))
+        .salary.label,
+    ).toBe("Expected salary")
     expect(
       byKey(
         buildAnswers(

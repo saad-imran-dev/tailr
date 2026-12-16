@@ -55,7 +55,7 @@ describe("POST /api/applications/prepare", () => {
     })
     const res = await post({ jobId: "j1" })
     expect(res.status).toBe(202)
-    expect(await res.json()).toEqual({ preparing: true })
+    expect(await res.json()).toEqual({ preparing: true, applicationId: "a1" })
   })
 
   it("answers 200 with the application once the marker is gone", async () => {
