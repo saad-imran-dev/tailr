@@ -23,6 +23,12 @@ export type MatchedRequirement = Requirement & {
   covered: boolean
   bulletId: string | null
   evidence: string | null
+  // A language the requirement asks for and the profile does not meet.
+  languageGaps?: {
+    language: string
+    asked: string | null
+    have: string | null
+  }[]
 }
 
 const STOP_WORDS = new Set(
@@ -208,50 +214,116 @@ function profileVocabulary(snapshot: ProfileSnapshot): Set<string> {
       ...p.bullets.map((b) => `${b.text} ${b.skills.join(" ")}`),
     ]),
   ].join("\n")
-  return tokens(text)
+  const vocabulary = tokens(text)
+  // A skill written one way is known in every spelling ("Go" is "Golang").
+  for (const skill of snapshot.skills) {
+    const group = GROUP_OF.get(skill.name.trim().toLowerCase())
+    if (group) vocabulary.add(squeeze(group[0]))
+  }
+  // Names of one or two letters ("Go", "R", "CI") are not tokens; they are kept
+  // apart so a requirement naming one can be checked against the profile.
+  for (const raw of text.match(WORD_RE) ?? []) {
+    if (raw.length <= 2) vocabulary.add(`short:${raw.toLowerCase()}`)
+  }
+  return vocabulary
 }
 
-// A technology name is written with a capital inside the sentence ("Airflow"),
-// with capitals or digits inside the word ("gRPC", "SSIS"), never as plain
-// lower case.
-const looksTechnical = (raw: string, first: boolean) =>
-  /\p{Lu}/u.test(raw.slice(1)) ||
-  /\d/.test(raw) ||
-  (!first && /^\p{Lu}/u.test(raw))
+// Words that open a sentence and are not technologies ("Experience with ...").
+const SENTENCE_STARTERS = new Set(
+  `experience strong solid knowledge proficiency familiarity hands building designing writing
+  production advanced basic good excellent deep working ability understanding expert extensive
+  proven practical relevant prior previous minimum required preferred commercial professional
+  backend frontend fullstack software cloud mobile web junior senior lead`
+    .split(/\s+/)
+    .filter(Boolean),
+)
+// Short English words that are capitalised only at the start of a sentence.
+const SHORT_WORDS = new Set(
+  "a an as at be by do i if in is it of on or so to we no my us up".split(" "),
+)
+const ORDINARY_ENDING = /(?:ing|ed|tion|sion|ment|ics|ity|ness)$/
+const VERSION_RE = /^v?\d[\d.x+]*$/i
+
+// A technology name is written with a capital inside the sentence ("Airflow",
+// "Go", "R"), with capitals or digits inside the word ("gRPC", "SSIS"), never as
+// plain lower case. A capitalised first word counts too, unless it is one of
+// the words that start a sentence.
+const looksTechnical = (raw: string, first: boolean) => {
+  if (/\p{Lu}/u.test(raw.slice(1)) || /\d/.test(raw)) return true
+  if (!/^\p{Lu}/u.test(raw)) return false
+  const word = raw.toLowerCase()
+  if (SHORT_WORDS.has(word)) return false
+  // An ordinary word opening the sentence: a listed starter, or one shaped like
+  // a gerund, participle or abstract noun ("Scripting", "Deployed", "Statistics").
+  return !(first && (SENTENCE_STARTERS.has(word) || ORDINARY_ENDING.test(word)))
+}
+
+// An unknown word in brackets right after a known skill qualifies it ("Postgres
+// (RDS)", "AWS (Lambda, SQS)"); after anything else it is another requirement.
+const dropQualifiers = (text: string, vocabulary: Set<string>) =>
+  text.replace(
+    /([\p{L}\p{N}.+#]+)\s*\(([^)]*)\)/gu,
+    (_m, word: string, inner: string) => {
+      const t = canonToken(word)
+      return t && vocabulary.has(t) ? word : `${word}, ${inner}`
+    },
+  )
 
 // "SQL Server" is not SQL, "React Native mobile apps" is not React, "Python for
-// data engineering with Airflow" is not Python. A requirement that names a
-// skill of the profile counts as met by it only when, in one of its
-// alternatives ("A or B", "A and B", "A, B"), the skill is mentioned and the
-// technologies the profile does not show are fewer than the ones it does.
-function mentionIsTheSkill(
+// data engineering with Airflow" is not Python, and "Rust and TypeScript" is not
+// TypeScript. A requirement is split into alternatives ("A or B", "A/B", and the
+// commas of "A, B or C"), and each alternative into parts that must ALL hold
+// ("A and B", "A with B", "A & B", "A, B"). A part holds when the technologies
+// it names that the profile does not show are fewer than the ones it does (a
+// part that names none holds). One alternative that holds is enough.
+// Returns whether the requirement can be covered at all, and whether a named
+// skill sits in an alternative that holds.
+function technicalCheck(
   text: string,
   named: { skill: { name: string }; mentions: (text: string) => boolean }[],
   vocabulary: Set<string>,
-): boolean {
-  const alternatives = canonText(text).split(/\s+(?:or|and)\s+|\s*[/,;]\s*/i)
-  return alternatives.some((alternative) => {
-    const mentioned = named.filter(({ mentions }) => mentions(alternative))
-    if (mentioned.length === 0) return false
-    // Only a technology or a named skill counts as shown: a plain word the
-    // profile happens to use ("app") proves nothing.
-    const skillWords = new Set(
-      mentioned.flatMap(({ skill }) => [...tokens(skill.name)]),
-    )
-    let known = 0
-    let unknown = 0
-    let first = true
-    for (const raw of alternative.match(WORD_RE) ?? []) {
-      const t = canonToken(raw)
-      const isFirst = first
-      first = false
-      if (!t || GENERIC_WORDS.has(t)) continue
-      const technical = looksTechnical(raw, isFirst)
-      if (vocabulary.has(t) && (technical || skillWords.has(t))) known++
-      else if (technical && !vocabulary.has(t)) unknown++
+): { ok: boolean; named: boolean } {
+  const cleaned = dropQualifiers(canonText(text), vocabulary)
+  const series = /,[\s\S]*\bor\b/i.test(cleaned)
+  const alternatives = cleaned.split(
+    series ? /\s+or\s+|\s*[/,;]\s*/i : /\s+or\s+|\s*\/\s*/i,
+  )
+  const skillWords = new Set(
+    named.flatMap(({ skill }) => [...tokens(skill.name)]),
+  )
+  let ok = false
+  let namedHolds = false
+  alternatives.forEach((alternative, a) => {
+    const parts = alternative.split(/\s+(?:and|with)\s+|\s*&\s*|\s*[,;]\s*/i)
+    let holds = true
+    let mentioned = false
+    parts.forEach((part, p) => {
+      if (named.some(({ mentions }) => mentions(part))) mentioned = true
+      let known = 0
+      let unknown = 0
+      let first = a === 0 && p === 0
+      for (const raw of part.match(WORD_RE) ?? []) {
+        const isFirst = first
+        first = false
+        if (VERSION_RE.test(raw.replace(/\.+$/, ""))) continue
+        let t = canonToken(raw)
+        const short = !t && raw.length <= 2
+        if (short) t = `short:${raw.toLowerCase()}`
+        if (!t || GENERIC_WORDS.has(t)) continue
+        const technical = looksTechnical(raw, isFirst)
+        if (short && !technical) continue
+        if (vocabulary.has(t) && (technical || skillWords.has(t) || short))
+          known++
+        else if (technical && !vocabulary.has(t)) unknown++
+      }
+      if (unknown > 0 && unknown >= known) holds = false
+    })
+    if (holds) {
+      ok = true
+      if (mentioned) namedHolds = true
     }
-    return unknown === 0 || unknown < known
   })
+  return { ok, named: namedHolds }
 }
 
 const fold = (s: string) =>
@@ -297,7 +369,8 @@ const DEGREE_LEVELS: [number, RegExp][] = [
 ]
 const ENROLLED =
   /\b(enrolled|enrol?lment|students?|studente|iscritto|pursuing|studying|laureando)\b/
-const COMPUTING = /comput|informat|software|\bict\b|information tech|telecom/
+const COMPUTING =
+  /comput|informat|software|\bict\b|\bcs\b|\bit\b|\bstem\b|technical|engineering|information tech|telecom/
 const GENERIC_FIELD_WORDS = new Set(
   "engineering science sciences field related relevant similar equivalent studies and or in of the a".split(
     " ",
@@ -313,7 +386,7 @@ const levelOf = (text: string): number =>
 function requiredLevel(text: string): number {
   const found = DEGREE_LEVELS.filter(([, re]) => re.test(text)).map(([n]) => n)
   if (found.length === 0) return 1
-  return /\bor\b/.test(text) ? Math.min(...found) : Math.max(...found)
+  return /\bor\b|\//.test(text) ? Math.min(...found) : Math.max(...found)
 }
 
 const fieldWords = (text: string) =>
@@ -328,6 +401,8 @@ function fieldFits(phrase: string | null, field: string | null): boolean {
   const have = fold(field)
   if (COMPUTING.test(phrase)) return COMPUTING.test(have)
   const wanted = new Set(fieldWords(phrase))
+  // Nothing specific asked ("a related field"): any field matches.
+  if (wanted.size === 0) return true
   return fieldWords(have).some((w) => wanted.has(w))
 }
 
@@ -359,33 +434,98 @@ function matchEducation(
   }
 }
 
-const FLUENT_ASKED =
-  /\b(fluent|fluency|native|mother tongue|madrelingua|bilingual|c1|c2|professional|proficient|advanced)\b/
-const FLUENT_HELD =
-  /\b(fluent|native|mother tongue|madrelingua|bilingual|c1|c2|professional)\b/
+// Levels on the CEFR scale, 1 (A1) to 6 (C2).
+const CEFR_LABELS = ["A1", "A2", "B1", "B2", "C1", "C2"]
+const LANGUAGE_NAMES =
+  `english italian german french spanish portuguese dutch urdu hindi
+  arabic chinese mandarin cantonese japanese korean russian polish swedish danish norwegian
+  finnish greek turkish romanian czech hungarian ukrainian`
+    .split(/\s+/)
+    .filter(Boolean)
 
-// A listed language with no proficiency counts as covered.
+// What the profile says (LinkedIn's wording, or a CEFR code). A level it does
+// not recognise is no level at all, and counts as met.
+function profileLevel(proficiency: string | null): number | null {
+  const p = fold(proficiency ?? "")
+  if (!p.trim()) return null
+  const code = /\b([abc][12])\b/.exec(p)
+  if (code) return CEFR_LABELS.indexOf(code[1].toUpperCase()) + 1
+  if (/native|bilingual|mother/.test(p)) return 6
+  if (/full professional|fluent|advanced/.test(p)) return 5
+  if (/professional/.test(p)) return 4
+  if (/limited working|intermediate|conversational/.test(p)) return 3
+  if (/elementary|basic|beginner/.test(p)) return 2
+  return null
+}
+
+// What the posting asks for; 0 when it names no level.
+function askedLevel(text: string): number {
+  const code = /\b([abc][12])\b/.exec(text)
+  if (code) return CEFR_LABELS.indexOf(code[1].toUpperCase()) + 1
+  if (/native|mother tongue|madrelingua|bilingual/.test(text)) return 6
+  if (/fluent|fluency|advanced|proficient/.test(text)) return 5
+  if (/professional/.test(text)) return 4
+  if (/working knowledge|good|conversational|intermediate/.test(text)) return 3
+  if (/basic|elementary|beginner/.test(text)) return 2
+  return 0
+}
+
+const nameRe = (name: string) =>
+  new RegExp(`\\b${escapeRegex(fold(name.trim()))}\\b`)
+const capitalised = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+
+// Every language the requirement names must be met at or above the level asked
+// ("Fluent Italian and English" needs both at C1); "A or B" needs one. A language
+// listed with no proficiency counts as covered.
 function matchLanguage(
   req: Requirement,
   snapshot: ProfileSnapshot,
 ): MatchedRequirement {
   const text = fold(req.text)
-  const fluentAsked = FLUENT_ASKED.test(text)
-  const hit = (snapshot.languages ?? []).find(
-    (l) =>
-      new RegExp(`\\b${escapeRegex(fold(l.name.trim()))}\\b`).test(text) &&
-      (!fluentAsked ||
-        !l.proficiency?.trim() ||
-        FLUENT_HELD.test(fold(l.proficiency))),
-  )
-  if (!hit) return uncovered(req)
+  const held = snapshot.languages ?? []
+  const names = [
+    ...new Set([...LANGUAGE_NAMES, ...held.map((l) => fold(l.name.trim()))]),
+  ].filter((n) => n && nameRe(n).test(text))
+  if (names.length === 0) return uncovered(req)
+
+  // A level written next to a language is that language's; one written once
+  // ("Fluent Italian and English") applies to the others.
+  const segments = text.split(/\band\b|&|,|\bor\b|\//)
+  const shared = segments.map(askedLevel).find((n) => n > 0) ?? 0
+  const checks = names.map((name) => {
+    const segment = segments.find((seg) => nameRe(name).test(seg)) ?? text
+    const asked = askedLevel(segment) || shared
+    const entry = held.find((l) => fold(l.name.trim()) === name)
+    const have = entry ? profileLevel(entry.proficiency) : null
+    const met = !!entry && (have === null || have >= asked)
+    return { name, asked, entry, have, met }
+  })
+  const any = /\bor\b/.test(text)
+  const covered = any ? checks.some((c) => c.met) : checks.every((c) => c.met)
+  if (covered) {
+    const shown = checks.find((c) => c.met)?.entry
+    return {
+      ...req,
+      covered: true,
+      bulletId: null,
+      evidence: shown?.proficiency?.trim()
+        ? `Language: ${shown.name} (${shown.proficiency.trim()})`
+        : `Language: ${shown?.name}`,
+    }
+  }
   return {
-    ...req,
-    covered: true,
-    bulletId: null,
-    evidence: hit.proficiency?.trim()
-      ? `Language: ${hit.name} (${hit.proficiency.trim()})`
-      : `Language: ${hit.name}`,
+    ...uncovered(req),
+    languageGaps: checks
+      .filter((c) => !c.met)
+      .map((c) => ({
+        language: capitalised(c.name),
+        asked: c.asked > 0 ? CEFR_LABELS[c.asked - 1] : null,
+        have: c.entry
+          ? c.have
+            ? CEFR_LABELS[c.have - 1]
+            : (c.entry.proficiency?.trim() ?? null)
+          : null,
+      })),
   }
 }
 
@@ -410,13 +550,15 @@ export function matchRequirement(
     const mentions = skillMatcher(skill.name)
     return mentions?.(req.text) ? [{ skill, mentions }] : []
   })
-  const named = mentionIsTheSkill(
+  // A technology the profile does not show, in a part that must hold, leaves
+  // the requirement uncovered by any route.
+  const check = technicalCheck(
     req.text,
     skillsNamed,
     profileVocabulary(snapshot),
   )
-    ? skillsNamed
-    : []
+  if (!check.ok) return uncovered(req)
+  const named = check.named ? skillsNamed : []
 
   const bullets = [
     ...snapshot.experiences.flatMap((e) =>
@@ -576,6 +718,16 @@ export function computeScore(input: {
       `Missing core stack: ${missingCore.map((r) => r.text).join("; ")}`,
     )
   }
+  // A must-have language the profile does not meet gates the job like a core
+  // item does.
+  const languageGaps = basis
+    .filter((r) => r.must && !r.covered)
+    .flatMap((r) => r.languageGaps ?? [])
+  for (const gap of languageGaps) {
+    blockers.push(
+      `Requires ${gap.language}${gap.asked ? ` ${gap.asked}` : ""}; you have ${gap.have ?? "none"}`,
+    )
+  }
 
   // One ghost signal is shown but is too common ("Listed on 3 or more boards",
   // "No location") to cost anything; two or more cost half a point.
@@ -591,7 +743,9 @@ export function computeScore(input: {
   // above "weak", whatever else is covered.
   const score =
     Math.round(
-      (missingCore.length > 0 ? Math.min(clamped, 2.9) : clamped) * 10,
+      (missingCore.length > 0 || languageGaps.length > 0
+        ? Math.min(clamped, 2.9)
+        : clamped) * 10,
     ) / 10
   return { score, blockers }
 }

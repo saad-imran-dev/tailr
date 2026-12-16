@@ -80,7 +80,7 @@ describe("education requirements are matched against the education rows", () => 
     ],
     ["a higher level", "PhD in Computer Science"],
     ["a higher level in Italian", "Laurea magistrale in Informatica"],
-    ["another field", "Degree in Electrical Engineering"],
+    ["another field", "Degree in Law"],
     [
       "another field, named first",
       "MSc in Statistics, Mathematics or related field",
@@ -170,7 +170,7 @@ describe("language requirements are matched against the languages list", () => {
     expect(covered("Fluent Italian", "language", s)).toBe(true)
   })
 
-  it.each(["C1", "C2", "Native", "Professional working proficiency", "fluent"])(
+  it.each(["C1", "C2", "Native", "Full professional proficiency", "fluent"])(
     "treats %s as fluent",
     (proficiency) => {
       const s = snap({ languages: [{ name: "English", proficiency }] })

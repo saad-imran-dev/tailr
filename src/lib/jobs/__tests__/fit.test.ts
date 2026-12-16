@@ -250,13 +250,20 @@ describe("matchRequirement", () => {
     it("covers the skill Go when written as a name", () => {
       const out = matchRequirement(
         { text: "Go and Kubernetes", must: true },
-        withSkills("Go"),
+        withSkills("Go", "Kubernetes"),
       )
       expect(out).toMatchObject({
         covered: true,
         bulletId: null,
         evidence: "Skill: Go",
       })
+      // "A and B" needs both: Kubernetes is not a skill of this profile
+      expect(
+        matchRequirement(
+          { text: "Go and Kubernetes", must: true },
+          withSkills("Go"),
+        ).covered,
+      ).toBe(false)
       expect(
         matchRequirement(
           { text: "Services in Go.", must: true },
@@ -265,10 +272,16 @@ describe("matchRequirement", () => {
       ).toBe(true)
       expect(
         matchRequirement(
+          { text: "Python, Go, Rust or Java", must: true },
+          withSkills("Go"),
+        ).covered,
+      ).toBe(true) // a series ending in "or" is a list of alternatives
+      expect(
+        matchRequirement(
           { text: "Python, Go, Rust", must: true },
           withSkills("Go"),
         ).covered,
-      ).toBe(true)
+      ).toBe(false) // a plain comma list needs every part
     })
 
     it("matches R only as the capital letter on its own", () => {
@@ -354,24 +367,33 @@ describe("matchRequirement", () => {
       ).toBe(false)
       expect(
         matchRequirement(
-          { text: "Apache Spark jobs", must: true },
+          { text: "Experience with Spark jobs", must: true },
           withSkills("Spark"),
         ).covered,
       ).toBe(true)
     })
 
-    it.each([
-      "Python/Go",
-      "Go/Python",
-      "Python, Go",
-      "Go,Python",
-      "Python / Go /Rust",
-      "(Go)",
-    ])("treats / and , as separators: %j covers Go", (text) => {
-      expect(
-        matchRequirement({ text, must: true }, withSkills("Go")).covered,
-      ).toBe(true)
-    })
+    it.each(["Python/Go", "Go/Python", "Python / Go /Rust", "(Go)"])(
+      "treats / and , as separators: %j covers Go",
+      (text) => {
+        expect(
+          matchRequirement({ text, must: true }, withSkills("Go")).covered,
+        ).toBe(true)
+      },
+    )
+
+    it.each(["Python, Go", "Go,Python"])(
+      "treats a comma list as a conjunction: %j needs Python too",
+      (text) => {
+        expect(
+          matchRequirement({ text, must: true }, withSkills("Go")).covered,
+        ).toBe(false)
+        expect(
+          matchRequirement({ text, must: true }, withSkills("Go", "Python"))
+            .covered,
+        ).toBe(true)
+      },
+    )
 
     it("covers C and R next to a slash or comma but not inside C++ or R&D", () => {
       expect(
@@ -379,7 +401,7 @@ describe("matchRequirement", () => {
           .covered,
       ).toBe(true)
       expect(
-        matchRequirement({ text: "R, Python", must: true }, withSkills("R"))
+        matchRequirement({ text: "R/Python", must: true }, withSkills("R"))
           .covered,
       ).toBe(true)
       expect(

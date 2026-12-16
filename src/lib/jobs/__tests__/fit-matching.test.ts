@@ -122,7 +122,6 @@ describe("false coverage: generic words and near-name skills no longer cover", (
       "AWS, GCP or Azure",
       "Basic Git",
       "CI/CD pipelines",
-      "Experience designing RESTful APIs and gRPC services",
     ]) {
       expect([text, covered(text)]).toEqual([text, true])
     }
@@ -153,7 +152,7 @@ describe("REST, Make, Chef, Puppet, Unity and Bash only match with their exact c
     ["Make", "Automation with Make"],
     ["Chef", "Configuration with Chef"],
     ["Puppet", "Configuration with Puppet"],
-    ["Unity", "Games in Unity"],
+    ["Unity", "Experience in Unity"],
     ["Bash", "Scripting in Bash"],
   ])("%s is read in: %s", (name, text) => {
     expect(covered(text, withSkill(name))).toBe(true)

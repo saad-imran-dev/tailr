@@ -358,4 +358,97 @@ export const postings: FitPosting[] = [
       must("Fluent English", "language"),
     ],
   },
+  // Hawk's impact postings (round 6): each has a requirement that the matcher
+  // used to cover wrongly, or to miss, and moved the whole score.
+  {
+    id: "J13",
+    title: "Backend Developer (Python / Django)",
+    company: "Web Agency",
+    description:
+      "Python and Django backend for client sites. Requirements: Python and Django; PostgreSQL; REST APIs; Docker. Celery is a plus.",
+    requirements: [
+      must("Python and Django", "skill", true),
+      must("PostgreSQL"),
+      must("REST APIs"),
+      must("Docker"),
+      nice("Celery"),
+    ],
+  },
+  {
+    id: "J14",
+    title: "Rust Backend Engineer",
+    company: "Infra Startup",
+    description:
+      "Rust services with a TypeScript admin tool. Requirements: Rust and TypeScript; PostgreSQL; Docker; AWS.",
+    requirements: [
+      must("Rust and TypeScript", "skill", true),
+      must("PostgreSQL"),
+      must("Docker"),
+      must("AWS"),
+    ],
+  },
+  {
+    id: "J15",
+    title: "Frontend Engineer (Angular)",
+    company: "Retail Group",
+    description:
+      "Angular single-page apps. Requirements: Angular and TypeScript; REST APIs; Git.",
+    requirements: [
+      must("Angular and TypeScript", "skill", true),
+      must("REST APIs"),
+      must("Git"),
+    ],
+  },
+  {
+    id: "J16",
+    title: "Backend Engineer (Node.js / TypeScript), Italian speakers",
+    company: "Local Fintech",
+    description:
+      "Node.js and TypeScript backend for Italian customers. Requirements: Node.js and TypeScript; PostgreSQL; AWS; Italian, mother tongue.",
+    requirements: [
+      must("Node.js and TypeScript", "skill", true),
+      must("PostgreSQL"),
+      must("AWS"),
+      must("Italian mother tongue", "language"),
+    ],
+  },
+  {
+    id: "J17",
+    title: "Backend Engineer (Node.js / TypeScript), bilingual",
+    company: "Cross-border Payments",
+    description:
+      "Node.js and TypeScript backend. Requirements: Node.js and TypeScript; PostgreSQL; AWS; fluent Italian and English.",
+    requirements: [
+      must("Node.js and TypeScript", "skill", true),
+      must("PostgreSQL"),
+      must("AWS"),
+      must("Fluent Italian and English", "language"),
+    ],
+  },
+  {
+    id: "J18",
+    title: "Node.js Engineer",
+    company: "Logistics Platform",
+    description:
+      "Node.js 18+ and TypeScript services on Postgres (RDS) with Docker.",
+    requirements: [
+      must("Node.js 18+", "skill", true),
+      must("TypeScript", "skill", true),
+      must("Postgres (RDS)"),
+      must("Docker"),
+    ],
+  },
+  {
+    id: "J19",
+    title: "Backend Engineer (Node.js / TypeScript)",
+    company: "Health Platform",
+    description:
+      "Node.js and TypeScript backend. Requirements: Node.js and TypeScript; PostgreSQL; REST APIs; Bachelor's degree in CS or related field.",
+    requirements: [
+      must("Node.js and TypeScript", "skill", true),
+      must("PostgreSQL"),
+      must("REST APIs"),
+      must("Bachelor's degree in CS or related field", "education"),
+    ],
+  },
 ]
