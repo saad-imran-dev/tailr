@@ -229,13 +229,44 @@ describe("cvFromVariant with stale or odd variants", () => {
     expect(cv.selectedSkills.map((s) => s.name)).toEqual(["TypeScript"])
   })
 
-  // Pinned as it behaves today: a name listed twice is listed twice.
-  it("keeps a skill name that appears twice in skillOrder twice", () => {
+  it("lists a skill once when skillOrder names it twice, keeping the first place", () => {
     const cv = cvFromVariant(
-      variant({ skillOrder: ["Docker", "Docker"] }),
+      variant({ skillOrder: ["Docker", "TypeScript", "Docker"] }),
       snapshot,
       "S",
     )
-    expect(cv.selectedSkills.map((s) => s.name)).toEqual(["Docker", "Docker"])
+    expect(cv.selectedSkills.map((s) => s.name)).toEqual([
+      "Docker",
+      "TypeScript",
+    ])
+  })
+
+  it("treats names that differ only in case as the same skill", () => {
+    const twoCases: ProfileSnapshot = {
+      ...snapshot,
+      skills: [
+        ...snapshot.skills,
+        {
+          id: "s9",
+          name: "docker",
+          category: "Tools",
+          proficiency: 1,
+          yearsExperience: 0,
+          notes: null,
+        },
+      ],
+    }
+    const cv = cvFromVariant(
+      variant({ skillOrder: ["docker", "Docker"] }),
+      twoCases,
+      "S",
+    )
+    expect(cv.selectedSkills.map((s) => s.name)).toEqual(["docker"])
+    const all = cvFromVariant(variant({ skillOrder: [] }), twoCases, "S")
+    expect(all.selectedSkills.map((s) => s.name)).toEqual([
+      "TypeScript",
+      "NestJS",
+      "Docker",
+    ])
   })
 })

@@ -5,10 +5,13 @@ import type { ProfileSnapshot } from "./types"
 // them) would otherwise come back in any order, and a CV could change between
 // two renders.
 //
+// The metric of a bullet is only for checking and writing application text, and
+// is likewise left out (the key is absent, not null) unless asked for.
+//
 // Languages are only for scoring a job: the snapshot that goes to Gemini for
 // tailoring is exactly what it was before, so they are left out unless asked for.
 export async function loadProfileSnapshot(
-  opts: { includeLanguages?: boolean } = {},
+  opts: { includeLanguages?: boolean; includeMetrics?: boolean } = {},
 ): Promise<ProfileSnapshot> {
   const [profile, skills, experiences, projects, education, languages] =
     await Promise.all([
@@ -76,6 +79,7 @@ export async function loadProfileSnapshot(
         id: b.id,
         text: b.text,
         skills: b.skills.map((s) => s.name),
+        ...(opts.includeMetrics ? { metric: b.metric ?? null } : {}),
       })),
     })),
     projects: projects.map((p) => ({
@@ -88,6 +92,7 @@ export async function loadProfileSnapshot(
         id: b.id,
         text: b.text,
         skills: b.skills.map((s) => s.name),
+        ...(opts.includeMetrics ? { metric: b.metric ?? null } : {}),
       })),
     })),
     education: education.map((e) => ({

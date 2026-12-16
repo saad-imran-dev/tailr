@@ -327,3 +327,129 @@ describe("loadProfileSnapshot ordering", () => {
     expect(second).toEqual(first)
   })
 })
+
+describe("loadProfileSnapshot metrics", () => {
+  const DEFAULT_JSON =
+    '{"profile":{"name":"Ada","email":"a@x.io","phone":null,"location":"Milan, Italy","summary":"S","githubUrl":null,"linkedinUrl":null,"portfolioUrl":null},"skills":[{"id":"s1","name":"TypeScript","category":"Languages","proficiency":5,"yearsExperience":3,"notes":null}],"experiences":[{"id":"e1","company":"Aperture","role":"Engineer","location":null,"startDate":"2025-01-01","endDate":null,"bullets":[{"id":"b1","text":"Built services","skills":["TypeScript"]},{"id":"b2","text":"Wrote tests","skills":[]}]}],"projects":[{"id":"p1","name":"Tailr","description":"d","techUsed":"Next.js","link":null,"bullets":[{"id":"pb1","text":"Scores jobs","skills":[]}]}],"education":[{"id":"d1","institution":"University of Padova","degree":"MSc","field":null,"country":"Italy","startDate":"2024-09-01","endDate":null}]}'
+
+  const withRows = () => {
+    prismaMock.profile.findFirst.mockResolvedValue({
+      name: "Ada",
+      email: "a@x.io",
+      phone: null,
+      location: "Milan, Italy",
+      summary: "S",
+      githubUrl: null,
+      linkedinUrl: null,
+      portfolioUrl: null,
+    })
+    prismaMock.skill.findMany.mockResolvedValue([
+      {
+        id: "s1",
+        name: "TypeScript",
+        category: "Languages",
+        proficiency: 5,
+        yearsExperience: 3,
+        notes: null,
+      },
+    ])
+    prismaMock.experience.findMany.mockResolvedValue([
+      {
+        id: "e1",
+        company: "Aperture",
+        role: "Engineer",
+        location: null,
+        startDate: new Date("2025-01-01"),
+        endDate: null,
+        bullets: [
+          {
+            id: "b1",
+            text: "Built services",
+            metric: "40% fewer errors",
+            skills: [{ name: "TypeScript" }],
+          },
+          { id: "b2", text: "Wrote tests", metric: null, skills: [] },
+        ],
+      },
+    ])
+    prismaMock.project.findMany.mockResolvedValue([
+      {
+        id: "p1",
+        name: "Tailr",
+        description: "d",
+        techUsed: "Next.js",
+        link: null,
+        bullets: [
+          {
+            id: "pb1",
+            text: "Scores jobs",
+            metric: "20 jobs a day",
+            skills: [],
+          },
+        ],
+      },
+    ])
+    prismaMock.education.findMany.mockResolvedValue([
+      {
+        id: "d1",
+        institution: "University of Padova",
+        degree: "MSc",
+        field: null,
+        country: "Italy",
+        startDate: new Date("2024-09-01"),
+        endDate: null,
+      },
+    ])
+  }
+
+  it("leaves the default snapshot byte-identical to what it was before metrics existed", async () => {
+    withRows()
+    const json = JSON.stringify(await loadProfileSnapshot())
+    expect(json).toBe(DEFAULT_JSON)
+    expect(json).not.toContain("metric")
+  })
+
+  it("has no metric key at all when the option is off or false", async () => {
+    withRows()
+    for (const opts of [{}, { includeMetrics: false }]) {
+      const snapshot = await loadProfileSnapshot(opts)
+      for (const b of [
+        ...snapshot.experiences[0].bullets,
+        ...snapshot.projects[0].bullets,
+      ]) {
+        expect("metric" in b).toBe(false)
+      }
+    }
+  })
+
+  it("adds each bullet's metric, null when it has none, when asked", async () => {
+    withRows()
+    const snapshot = await loadProfileSnapshot({ includeMetrics: true })
+    expect(snapshot.experiences[0].bullets.map((b) => b.metric)).toEqual([
+      "40% fewer errors",
+      null,
+    ])
+    expect(snapshot.projects[0].bullets.map((b) => b.metric)).toEqual([
+      "20 jobs a day",
+    ])
+    // Everything else is unchanged.
+    expect(snapshot.experiences[0].bullets[0]).toMatchObject({
+      id: "b1",
+      text: "Built services",
+      skills: ["TypeScript"],
+    })
+  })
+
+  it("can be combined with languages", async () => {
+    withRows()
+    prismaMock.language.findMany.mockResolvedValue([
+      { name: "English", proficiency: "Native" },
+    ])
+    const snapshot = await loadProfileSnapshot({
+      includeLanguages: true,
+      includeMetrics: true,
+    })
+    expect(snapshot.languages).toHaveLength(1)
+    expect(snapshot.experiences[0].bullets[0].metric).toBe("40% fewer errors")
+  })
+})

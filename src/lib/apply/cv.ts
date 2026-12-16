@@ -40,13 +40,19 @@ export function cvFromVariant(
     }))
 
   const byName = new Map(snapshot.skills.map((s) => [s.name, s]))
-  const selectedSkills =
+  const wanted =
     variant.skillOrder.length === 0
-      ? snapshot.skills.map((s) => ({ name: s.name, category: s.category }))
-      : variant.skillOrder.flatMap((name) => {
-          const skill = byName.get(name)
-          return skill ? [{ name: skill.name, category: skill.category }] : []
-        })
+      ? snapshot.skills
+      : variant.skillOrder.flatMap((name) => byName.get(name) ?? [])
+  // A skill is listed once, at its first place; names that differ only in case
+  // are the same skill.
+  const seen = new Set<string>()
+  const selectedSkills = wanted.flatMap((s) => {
+    const key = s.name.toLowerCase()
+    if (seen.has(key)) return []
+    seen.add(key)
+    return [{ name: s.name, category: s.category }]
+  })
 
   return {
     selectedSummary: summary,

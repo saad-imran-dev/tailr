@@ -24,7 +24,13 @@ export type ProfileSnapshot = {
     location: string | null
     startDate: string
     endDate: string | null
-    bullets: { id: string; text: string; skills: string[] }[]
+    bullets: {
+      id: string
+      text: string
+      skills: string[]
+      // Only when the snapshot was loaded with includeMetrics (never for Gemini).
+      metric?: string | null
+    }[]
   }[]
   projects: {
     id: string
@@ -32,7 +38,13 @@ export type ProfileSnapshot = {
     description: string
     techUsed: string
     link: string | null
-    bullets: { id: string; text: string; skills: string[] }[]
+    bullets: {
+      id: string
+      text: string
+      skills: string[]
+      // Only when the snapshot was loaded with includeMetrics (never for Gemini).
+      metric?: string | null
+    }[]
   }[]
   education: {
     id: string
