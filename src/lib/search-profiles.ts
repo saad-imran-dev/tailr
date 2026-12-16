@@ -1,5 +1,11 @@
 import { z } from "zod"
 
+export const parseListField = (text: string): string[] =>
+  text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+
 const list = z.array(z.string().trim().min(1))
 const optionalText = z.string().nullish()
 

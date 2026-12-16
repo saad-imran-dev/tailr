@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest"
-import { STARTER_PROFILES, SearchProfileInput } from "../search-profiles"
+import {
+  STARTER_PROFILES,
+  SearchProfileInput,
+  parseListField,
+} from "../search-profiles"
 
 describe("SearchProfileInput", () => {
   const base = { name: "x", jobTypes: ["internship"], remote: "any" }
@@ -77,4 +81,20 @@ describe("STARTER_PROFILES", () => {
     expect(eu.requireSponsorshipSignal).toBe(true)
     expect(remote.remote).toBe("remote")
   })
+})
+
+describe("parseListField", () => {
+  it("trims each line and drops blanks", () => {
+    expect(
+      parseListField("backend engineer\n  full stack developer  \n\n"),
+    ).toEqual(["backend engineer", "full stack developer"])
+  })
+
+  it("keeps inner spaces of multi-word entries", () => {
+    expect(parseListField("backend  engineer \nfull stack developer")).toEqual([
+      "backend  engineer",
+      "full stack developer",
+    ])
+  })
+})
 })

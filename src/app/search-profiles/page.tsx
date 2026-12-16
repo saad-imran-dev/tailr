@@ -1,5 +1,6 @@
 "use client"
 
+import { parseListField } from "@/lib/search-profiles"
 import { useEffect, useState } from "react"
 
 type SearchProfile = {
@@ -30,11 +31,20 @@ type CvVariant = { id: string; name: string }
 const JOB_TYPES = ["internship", "part_time", "student_job", "full_time"]
 const REMOTE = ["any", "onsite", "hybrid", "remote"]
 
-const lines = (v: string) =>
-  v
-    .split("\n")
-    .map((s) => s.trim())
-    .filter(Boolean)
+const LIST_KEYS = [
+  "countries",
+  "locations",
+  "queries",
+  "excludeKeywords",
+  "excludeCompanies",
+] as const
+type ListKey = (typeof LIST_KEYS)[number]
+
+const toListText = (p: SearchProfile) =>
+  Object.fromEntries(LIST_KEYS.map((k) => [k, p[k].join("\n")])) as Record<
+    ListKey,
+    string
+  >
 
 const orNull = (v: string | null) => (v?.trim() ? v.trim() : null)
 const numOrNull = (v: string) => (v.trim() === "" ? null : Number(v))
@@ -126,8 +136,12 @@ function ProfileCard({
   onChanged: () => void
 }) {
   const [p, setP] = useState(profile)
+  const [listText, setListText] = useState(toListText(profile))
   const [error, setError] = useState("")
-  useEffect(() => setP(profile), [profile])
+  useEffect(() => {
+    setP(profile)
+    setListText(toListText(profile))
+  }, [profile])
 
   const missingRights =
     !p.workRightsAuthorized?.trim() || !p.workRightsNeedsSponsorship?.trim()
@@ -140,12 +154,12 @@ function ProfileCard({
         name: p.name,
         enabled: p.enabled,
         jobTypes: p.jobTypes,
-        countries: p.countries,
-        locations: p.locations,
+        countries: parseListField(listText.countries),
+        locations: parseListField(listText.locations),
         remote: p.remote,
-        queries: p.queries,
-        excludeKeywords: p.excludeKeywords,
-        excludeCompanies: p.excludeCompanies,
+        queries: parseListField(listText.queries),
+        excludeKeywords: parseListField(listText.excludeKeywords),
+        excludeCompanies: parseListField(listText.excludeCompanies),
         languages: p.languages,
         maxHoursPerWeek: p.maxHoursPerWeek,
         requireSponsorshipSignal: p.requireSponsorshipSignal,
@@ -180,20 +194,12 @@ function ProfileCard({
     }))
   }
 
-  const listField = (
-    label: string,
-    key:
-      | "countries"
-      | "locations"
-      | "queries"
-      | "excludeKeywords"
-      | "excludeCompanies",
-  ) => (
+  const listField = (label: string, key: ListKey) => (
     <Field label={`${label} (one per line)`}>
       <textarea
         className={`${inp} h-24`}
-        value={p[key].join("\n")}
-        onChange={(e) => setP({ ...p, [key]: lines(e.target.value) })}
+        value={listText[key]}
+        onChange={(e) => setListText({ ...listText, [key]: e.target.value })}
       />
     </Field>
   )
