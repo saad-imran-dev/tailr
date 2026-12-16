@@ -23,6 +23,24 @@ export default function RootLayout({ children }: { children: ReactNode }) {
               Profile
             </Link>
             <Link
+              href="/import"
+              className="text-sm text-gray-700 hover:text-black"
+            >
+              Import
+            </Link>
+            <Link
+              href="/candidates"
+              className="text-sm text-gray-700 hover:text-black"
+            >
+              Candidates
+            </Link>
+            <Link
+              href="/cv-variants"
+              className="text-sm text-gray-700 hover:text-black"
+            >
+              CV variants
+            </Link>
+            <Link
               href="/search-profiles"
               className="text-sm text-gray-700 hover:text-black"
             >
