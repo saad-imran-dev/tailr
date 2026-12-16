@@ -233,7 +233,7 @@ export const postings: FitPosting[] = [
       "Statistical modelling and machine learning for pricing. Requirements: statistics in R or Python; building machine learning models; SQL; MSc in Statistics, Mathematics or a related field. Spark is a plus.",
     requirements: [
       must("Statistics in R or Python", "skill", true),
-      must("Building machine learning models"),
+      must("Building machine learning models", "skill", true),
       must("SQL"),
       must("MSc in Statistics, Mathematics or related field", "education"),
       nice("Experience with Spark"),

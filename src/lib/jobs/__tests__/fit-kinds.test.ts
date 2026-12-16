@@ -410,7 +410,14 @@ describe("scoreJob with kinds", () => {
     ]) {
       expect(system).toContain(`"${kind}"`)
     }
-    expect(system).toMatch(/core/)
+    expect(system).toMatch(
+      /core is true for the one to three must-haves that DEFINE the role/,
+    )
+    expect(system).toContain("main programming language or framework")
+    expect(system).toContain("defining domain skill")
+    expect(system).toContain("machine learning for a data-science role")
+    expect(system).toContain("iOS development for a mobile role")
+    expect(system).toContain("embedded firmware for an embedded role")
     expect(user).not.toContain("TypeScript")
     expect(user).not.toContain("Wrote")
   })

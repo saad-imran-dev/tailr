@@ -38,7 +38,7 @@ describe("fit score on twelve realistic postings", () => {
       J1: 5,
       J2: 1,
       J3: 2.6,
-      J4: 3.4,
+      J4: 2.9,
       J5: 1.7,
       J6: 5,
       J7: 1,
@@ -99,11 +99,14 @@ describe("fit score on twelve realistic postings", () => {
   })
 
   describe("rulings R26 to R28", () => {
-    // J4 is NOT met: its core item "R or Python" is covered by the Python skill
-    // (a real skill of the profile), so the core cap (R26) does not apply, and
-    // "R or Python" (core, double) plus "SQL" are 3 of 5 weight: 3.4.
-    it.fails("J4 scores under 3.0", async () => {
-      expect((await score("J4")).score).toBeLessThan(3)
+    // J4: the defining skill of a data-science role is machine learning, which
+    // the profile lacks; with it flagged core the cap (R26) applies (R29).
+    it("J4 scores under 3.0 (core cap)", async () => {
+      const out = await score("J4")
+      expect(out.score).toBeLessThan(3)
+      expect(out.blockers).toEqual([
+        "Missing core stack: Building machine learning models",
+      ])
     })
 
     // J11: the Java/Spring core is missed, so the score is capped at 2.9 (R26).

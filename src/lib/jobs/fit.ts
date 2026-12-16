@@ -617,7 +617,7 @@ Return JSON only, in this shape: {"requirements":[{"text":string,"must":boolean,
 Rules:
 - List at most 15 concrete requirements (skills, tools, experience, qualifications), each as a short phrase taken from the posting, written in English (translate lines in other languages).
 - kind is one of: "skill" (a technology, tool, programming language, framework or technical practice), "years" (an amount of experience, such as "3+ years in backend development"; when the line also names one specific technology, use "skill" and keep the years in the text), "education" (a degree, a field of study or being a student), "language" (a spoken or written human language, such as "Fluent English"), "soft" (a personal quality such as communication, teamwork or initiative), "other" (anything else, such as location, availability or a work permit).
-- core is true for the one to three must-haves that name the posting's main programming language or framework, and false for everything else.
+- core is true for the one to three must-haves that DEFINE the role: its main programming language or framework, or its defining domain skill (for example machine learning for a data-science role, iOS development for a mobile role, embedded firmware for an embedded role), and false for everything else.
 - must is true for requirements the posting states as required, minimum or essential; false for nice-to-have, preferred or bonus items.
 - summary is one or two neutral sentences describing the role.
 - Use only what the posting says. Do not invent requirements and do not score or judge the role.
