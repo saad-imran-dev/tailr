@@ -129,7 +129,7 @@ What it cannot check, so do these yourself on the first real run:
 
 ## Reading the scoring summary
 
-`npm run jobs:score` prints one line per counter, and `/jobs` shows the same after a run. The first column is the line the script prints, the second the name in the code. They do not change a score; they tell you whether the scoring is behaving. Counts cover the jobs scored in that run. "Per job" counters count jobs, "per requirement" counters count the lines the model listed for those jobs.
+`npm run jobs:score` prints one line per counter (9 lines, the script prints all of them). `/jobs` shows 8 of the 9 lines after a run: there is no `languagesMissing` line on the page, so check the script's output for it. The first column is the line the script prints, the second the name in the code. They do not change a score; they tell you whether the scoring is behaving. Counts cover the jobs scored in that run. "Per job" counters count jobs, "per requirement" counters count the lines the model listed for those jobs.
 
 | Printed line | Code name | Counts | What a value means |
 |---|---|---|---|

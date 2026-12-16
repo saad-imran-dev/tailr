@@ -256,3 +256,28 @@ describe("README environment variables", () => {
     expect(missing).toEqual([])
   })
 })
+
+describe(".env.example secrets", () => {
+  const lines = readFileSync(".env.example", "utf8").split("\n")
+  const secretLines = lines.filter((l) =>
+    /^[A-Z0-9_]*(KEY|TOKEN|PASSWORD|SECRET)[A-Z0-9_]*=/.test(l),
+  )
+
+  it("finds the secret placeholders", () => {
+    expect(secretLines.length).toBeGreaterThanOrEqual(6)
+  })
+
+  it("leaves every secret placeholder empty, never a dummy value", () => {
+    for (const line of secretLines) {
+      expect(line.replace(/^[^=]*=/, "").replace(/^"|"$/g, ""), line).toBe("")
+    }
+  })
+})
+
+describe("README: what /jobs shows of the scoring summary", () => {
+  it("says /jobs omits the languagesMissing line and the script prints all of them", () => {
+    expect(readme).toMatch(/`\/jobs` shows 8 of the 9 lines/)
+    expect(readme).toMatch(/no `languagesMissing` line/)
+    expect(readme).toMatch(/script prints all of them/)
+  })
+})
