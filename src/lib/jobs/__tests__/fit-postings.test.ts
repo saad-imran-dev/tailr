@@ -147,16 +147,13 @@ describe("fit score on twelve realistic postings", () => {
     })
   })
 
-  // J3 is NOT met: "Experience designing RESTful APIs and gRPC services" is one
-  // requirement joined by "and", gRPC is not a skill of the profile, so the line
-  // is uncovered (I1) and with the Go core missed J3 is 1.8, below the old 2.5
-  // to 3.5 band. A model that splits the line in two would give 2.6.
-  describe("targets not met", () => {
-    it.fails("J3 scores between 2.5 and 3.5", async () => {
-      const { score: s } = await score("J3")
-      expect(s).toBeGreaterThanOrEqual(2.5)
-      expect(s).toBeLessThanOrEqual(3.5)
-    })
+  // J3 (R30): "Experience designing RESTful APIs and gRPC services" is one line
+  // joined by "and" and gRPC is not a skill of the profile, so the line is
+  // uncovered under the all-parts rule and, with the Go core missed, J3 is 1.8.
+  // Any score under the 3.0 apply threshold means the same for the shortlist, so
+  // the band is "under 3.0" and no partial credit is added for 2.6.
+  it("J3 scores under 3.0", async () => {
+    expect((await score("J3")).score).toBeLessThan(3)
   })
 
   describe("rulings R26 to R28", () => {

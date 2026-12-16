@@ -176,6 +176,38 @@ describe("language levels on the CEFR scale (I3)", () => {
     }
   })
 
+  // R31: LinkedIn's Professional working proficiency is B2, and C1 needs Full
+  // professional. "Fluent" in a posting is C1.
+  it("does not meet 'Fluent English' (C1) with Professional working (B2), but does with Full professional or Native", () => {
+    const has = (proficiency: string, text: string) =>
+      covered(
+        text,
+        withLanguages([{ name: "English", proficiency }]),
+        "language",
+      )
+    expect(has("Professional working proficiency", "Fluent English")).toBe(
+      false,
+    )
+    expect(has("Full professional proficiency", "Fluent English")).toBe(true)
+    expect(has("Native or bilingual proficiency", "Fluent English")).toBe(true)
+  })
+
+  it("meets a 'good command' or B2 English requirement with Professional working", () => {
+    const has = (text: string) =>
+      covered(
+        text,
+        withLanguages([
+          { name: "English", proficiency: "Professional working proficiency" },
+        ]),
+        "language",
+      )
+    expect(has("Good command of English")).toBe(true)
+    expect(has("English (B2)")).toBe(true)
+    expect(has("English (B1)")).toBe(true)
+    expect(has("Professional English")).toBe(true)
+    expect(has("English (C1)")).toBe(false)
+  })
+
   it("meets English (C1) with Full professional or native, not with Professional working (B2)", () => {
     const has = (proficiency: string) =>
       covered(
