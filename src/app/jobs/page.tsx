@@ -1,5 +1,6 @@
 "use client"
 
+import { apiErrorText } from "@/lib/apply/view"
 import { LOST_CONTACT_TEXT, initialPoll, nextPollState } from "@/lib/jobs/poll"
 import {
   dismissMessage,
@@ -223,6 +224,45 @@ export default function JobsPage() {
     }
   }
 
+  // The packet prepared from each job: its application id, and whether it is
+  // still being written. Preparing again returns the same packet.
+  const [packets, setPackets] = useState<
+    Record<string, { id: string | null; busy: boolean; preparing: boolean }>
+  >({})
+
+  async function preparePacket(jobId: string) {
+    setError("")
+    setPackets((p) => ({
+      ...p,
+      [jobId]: { id: p[jobId]?.id ?? null, busy: true, preparing: false },
+    }))
+    let id: string | null = packets[jobId]?.id ?? null
+    let preparing = false
+    try {
+      const res = await fetch("/api/applications/prepare", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jobId }),
+      })
+      const body = await res.json().catch(() => null)
+      if (res.status === 409 && Array.isArray(body?.missing)) {
+        setError(
+          `Not ready to prepare a packet. Missing: ${body.missing.filter((m: unknown) => typeof m === "string").join(", ")}`,
+        )
+      } else if (res.status === 202) {
+        id = typeof body?.applicationId === "string" ? body.applicationId : id
+        preparing = true
+      } else if (res.ok) {
+        id = typeof body?.id === "string" ? body.id : id
+      } else {
+        setError(apiErrorText(body, "Could not prepare the packet"))
+      }
+    } catch {
+      setError("Could not reach the server")
+    }
+    setPackets((p) => ({ ...p, [jobId]: { id, busy: false, preparing } }))
+  }
+
   async function dismiss(id: string) {
     setError("")
     let status: number | null = null
@@ -371,6 +411,8 @@ export default function JobsPage() {
                   open={expanded.has(job.id)}
                   onToggle={() => toggle(job.id)}
                   onDismiss={() => dismiss(job.id)}
+                  packet={packets[job.id]}
+                  onPrepare={() => preparePacket(job.id)}
                 />
               ))}
             </div>
@@ -458,11 +500,15 @@ function JobRow({
   open,
   onToggle,
   onDismiss,
+  packet,
+  onPrepare,
 }: {
   job: Job
   open: boolean
   onToggle: () => void
   onDismiss: () => void
+  packet: { id: string | null; busy: boolean; preparing: boolean } | undefined
+  onPrepare: () => void
 }) {
   const link = safePostingUrl(job.applyUrl, job.url)
   const score = job.score
@@ -536,6 +582,21 @@ function JobRow({
           <button type="button" className={btnGhost} onClick={onDismiss}>
             Dismiss
           </button>
+        )}
+        {score && job.status !== "dismissed" && (
+          <button
+            type="button"
+            className={btnGhost}
+            onClick={onPrepare}
+            disabled={packet?.busy}
+          >
+            {packet?.busy ? "Preparing…" : "Prepare packet"}
+          </button>
+        )}
+        {packet?.id && (
+          <Link className={btnSm} href={`/applications/${packet.id}`}>
+            {packet.preparing ? "Open packet (being prepared)" : "Open packet"}
+          </Link>
         )}
         {score && (
           <button

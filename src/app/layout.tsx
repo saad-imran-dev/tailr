@@ -53,6 +53,12 @@ export default function RootLayout({ children }: { children: ReactNode }) {
               Jobs
             </Link>
             <Link
+              href="/applications"
+              className="text-sm text-gray-700 hover:text-black"
+            >
+              Applications
+            </Link>
+            <Link
               href="/generate"
               className="text-sm text-gray-700 hover:text-black"
             >
