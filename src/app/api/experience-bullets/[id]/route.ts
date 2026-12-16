@@ -12,6 +12,7 @@ export async function PUT(
     where: { id },
     data: {
       text: data.text,
+      metric: data.metric,
       order: Number(data.order ?? 0),
       skills: { set: skillIds.map((sid) => ({ id: sid })) },
     },

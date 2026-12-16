@@ -12,6 +12,7 @@ export async function POST(
     data: {
       experienceId: id,
       text: data.text,
+      metric: data.metric,
       order: Number(data.order ?? 0),
       skills: { connect: skillIds.map((sid) => ({ id: sid })) },
     },

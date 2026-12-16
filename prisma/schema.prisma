@@ -48,6 +48,7 @@ model ExperienceBullet {
   experienceId String
   experience   Experience @relation(fields: [experienceId], references: [id], onDelete: Cascade)
   text         String     @db.Text
+  metric       String?
   order        Int        @default(0)
   skills       Skill[]    @relation("ExperienceBulletSkills")
 }
@@ -67,6 +68,7 @@ model ProjectBullet {
   projectId String
   project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
   text      String  @db.Text
+  metric    String?
   order     Int     @default(0)
   skills    Skill[] @relation("ProjectBulletSkills")
 }
@@ -80,4 +82,29 @@ model Education {
   startDate   DateTime
   endDate     DateTime?
   order       Int      @default(0)
+}
+
+model Certification {
+  id     String    @id @default(cuid())
+  name   String
+  issuer String?
+  date   DateTime?
+  url    String?
+}
+
+model Language {
+  id          String  @id @default(cuid())
+  name        String  @unique
+  proficiency String?
+}
+
+model CvVariant {
+  id                  String   @id @default(cuid())
+  name                String   @unique
+  summary             String   @default("") @db.Text
+  skillOrder          String[]
+  experienceBulletIds String[]
+  projectIds          String[]
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 }
