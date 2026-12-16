@@ -290,7 +290,9 @@ describe("POST /api/candidates/decide: accept", () => {
     )
     const res = await decidePOST(post(accept()))
     expect(res.status).toBe(500)
-    expect(await res.text()).not.toContain("postgres://")
+    const text = await res.text()
+    expect(text).not.toContain("postgres://")
+    expect(JSON.parse(text).bulletCreated).toBe(false)
     expect(store.markDecided).not.toHaveBeenCalled()
   })
 
@@ -298,7 +300,10 @@ describe("POST /api/candidates/decide: accept", () => {
     store.markDecided.mockRejectedValue(new Error("disk full"))
     const res = await decidePOST(post(accept()))
     expect(res.status).toBe(500)
-    expect((await res.json()).error).toMatch(/bullet was created/)
+    const body = await res.json()
+    expect(body.error).toMatch(/bullet was created/)
+    // the page follows this field, not the wording
+    expect(body.bulletCreated).toBe(true)
     expect(prisma.experienceBullet.create).toHaveBeenCalledTimes(1)
   })
 })

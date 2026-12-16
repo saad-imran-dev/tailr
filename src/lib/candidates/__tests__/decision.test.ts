@@ -39,12 +39,16 @@ function fakeServer(
       return { status: 409, error: "This candidate was already decided" }
     if (body.action === "accept") {
       if (opts.createFails)
-        return { status: 500, error: "Could not create the bullet" }
+        return {
+          status: 500,
+          error: "Could not create the bullet",
+          bulletCreated: false,
+        }
       s.bullets++
       s.decisionAttempts++
       if (decisionFails > 0) {
         decisionFails--
-        return { status: 500, error: CREATED }
+        return { status: 500, error: CREATED, bulletCreated: true }
       }
       s.decided = true
       return { status: 200 }
@@ -285,18 +289,51 @@ describe("every other reply", () => {
     })
   })
 
-  it("only a 500 with the 'bullet was created' sentence means a bullet exists", () => {
+  it("only the bulletCreated field means a bullet exists, not the wording", () => {
     const started = startDecision(initialCard, "accept") as { state: CardState }
+    const finish = (reply: Reply) =>
+      finishDecision(started.state, "accept", reply)
+    // the field says so: unsaved, whatever the sentence is
+    for (const error of [
+      CREATED,
+      "Anything else entirely",
+      "",
+      "Le puce est créée",
+    ]) {
+      expect(finish({ status: 500, error, bulletCreated: true })).toMatchObject(
+        {
+          phase: "unsaved",
+          bulletCreated: true,
+        },
+      )
+    }
+    // the sentence without the field: no bullet is assumed
+    expect(finish({ status: 500, error: CREATED }).phase).toBe("editing")
     expect(
-      finishDecision(started.state, "accept", { status: 400, error: CREATED })
-        .phase,
+      finish({ status: 500, error: CREATED, bulletCreated: false }).phase,
     ).toBe("editing")
+    // the field false: the card stays editable
     expect(
-      finishDecision(started.state, "accept", {
+      finish({
         status: 500,
         error: "Could not create the bullet",
+        bulletCreated: false,
       }).bulletCreated,
     ).toBe(false)
+  })
+
+  it("changing the sentence does not break the card logic, dropping the field does", () => {
+    const server = fakeServer({ decisionFails: 1 })
+    const reply = server.handle({ action: "accept" })
+    const reworded = { ...reply, error: "Different words, same meaning" }
+    const started = startDecision(initialCard, "accept") as { state: CardState }
+    expect(finishDecision(started.state, "accept", reworded).phase).toBe(
+      "unsaved",
+    )
+    const { bulletCreated: _dropped, ...withoutField } = reply
+    expect(finishDecision(started.state, "accept", withoutField).phase).toBe(
+      "editing",
+    )
   })
 
   it("never mutates the state it is given", () => {
@@ -335,10 +372,12 @@ describe("what is sent", () => {
 describe("contract with the route", () => {
   const route = readFileSync("src/app/api/candidates/decide/route.ts", "utf8")
 
-  it("the route still says 'The bullet was created but the decision could not be saved'", () => {
-    expect(route).toContain(
-      "The bullet was created but the decision could not be saved",
-    )
+  it("the route sends bulletCreated: true when the bullet exists and its decision was not saved, and false when it could not be created", () => {
+    const last = route.lastIndexOf("await markDecided(id)")
+    const saved = route.slice(last)
+    expect(saved).toMatch(/bulletCreated: true/)
+    const created = route.slice(route.indexOf("create failed"), last)
+    expect(created).toMatch(/bulletCreated: false/)
   })
 
   it("the route's reject path marks the decision without touching the bullet tables", () => {

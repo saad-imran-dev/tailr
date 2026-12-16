@@ -18,8 +18,13 @@ const acceptBody = head.extend({
   }),
 })
 
-const fail = (error: string, status: number) =>
-  NextResponse.json({ error }, { status })
+// bulletCreated is sent only where it matters: whether accepting got as far as
+// creating the bullet. The page follows this field, never the wording.
+const fail = (
+  error: string,
+  status: number,
+  extra: { bulletCreated?: boolean } = {},
+) => NextResponse.json({ error, ...extra }, { status })
 
 const isDuplicateKey = (err: unknown) =>
   (err as { code?: string } | null)?.code === "P2002"
@@ -124,7 +129,7 @@ async function decide(id: string, action: "accept" | "reject", json: unknown) {
         "[/api/candidates/decide] create failed",
         (err as { code?: string })?.code,
       )
-      return fail("Could not create the bullet", 500)
+      return fail("Could not create the bullet", 500, { bulletCreated: false })
     }
   }
 
@@ -134,6 +139,7 @@ async function decide(id: string, action: "accept" | "reject", json: unknown) {
     return fail(
       "The bullet was created but the decision could not be saved. Do not accept it again: refresh the page and check the profile.",
       500,
+      { bulletCreated: true },
     )
   }
   return NextResponse.json({ ok: true, bullet })

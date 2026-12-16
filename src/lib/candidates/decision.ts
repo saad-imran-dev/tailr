@@ -18,8 +18,14 @@ export type CardState = {
   bulletCreated: boolean
 }
 
-// status null: no answer from the server at all
-export type Reply = { status: number | null; error?: string }
+// status null: no answer from the server at all. bulletCreated is the route's
+// own statement that accepting created the bullet (it is only sent on failures
+// that happen after that point or because of it).
+export type Reply = {
+  status: number | null
+  error?: string
+  bulletCreated?: boolean
+}
 
 export const initialCard: CardState = {
   phase: "editing",
@@ -28,10 +34,6 @@ export const initialCard: CardState = {
 }
 
 const SAVE_FAILED = "Could not save the decision"
-
-// The route's sentence for "the bullet was created but the decision was not
-// saved" (a test keeps this in step with the route).
-const BULLET_CREATED = /bullet was created/i
 
 // Whether this intent may be sent now; null when it must be ignored: while a
 // request is in flight (a double click), once done, a retry with no unsaved
@@ -63,11 +65,9 @@ export function finishDecision(
   if (intent === "retry") {
     return { phase: "unsaved", error, bulletCreated: true }
   }
-  if (
-    intent === "accept" &&
-    reply.status === 500 &&
-    BULLET_CREATED.test(error)
-  ) {
+  // The route says whether the bullet exists; the wording of its message is
+  // not read.
+  if (intent === "accept" && reply.bulletCreated === true) {
     return { phase: "unsaved", error, bulletCreated: true }
   }
   return { phase: "editing", error, bulletCreated: false }

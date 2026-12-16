@@ -208,6 +208,7 @@ function CandidateCard({
     })
     let status: number | null = null
     let error: string | undefined
+    let bulletCreated: boolean | undefined
     try {
       const res = await fetch("/api/candidates/decide", {
         method: "POST",
@@ -218,11 +219,16 @@ function CandidateCard({
       if (!res.ok) {
         const result = await res.json().catch(() => ({}))
         error = typeof result.error === "string" ? result.error : undefined
+        bulletCreated = result.bulletCreated === true ? true : undefined
       }
     } catch {
       // no answer: status stays null
     }
-    const next = finishDecision(stateRef.current, intent, { status, error })
+    const next = finishDecision(stateRef.current, intent, {
+      status,
+      error,
+      bulletCreated,
+    })
     setState(next)
     if (next.phase === "done") onDecided()
   }
