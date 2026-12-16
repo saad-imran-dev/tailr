@@ -13,10 +13,17 @@ import type { IngestConfig } from "./ingest-config"
 //     as a word: it may be followed by a separator, a digit, a plural "s" or a
 //     camelCase / UPPER_SNAKE continuation, and may be preceded by a separator or
 //     a camelCase start, but not sit inside a lowercase word.
+//   - OPT-IN SUBSTRING MARKER. A blocked name written with a trailing "*"
+//     ("Acme*") matches as a SUBSTRING whatever its length, and the whole word
+//     around it is redacted: "acmeportal", "feature/acmesync", "api.acmeins.com"
+//     and "MYACME_SERVICE" all go. Use it for a short client name that shows up
+//     glued into repo, branch and domain names; the cost is that it also redacts
+//     inside ordinary words ("Kin*" hits "making"), so use it only where needed.
 //   - False-positive trade-off: with "Acme" and "Corp" blocked, "acne",
 //     "academy" and "corporate" are left alone, while "Acme", "acme_x",
 //     "AcmeIntegration", "Corp." and "corp-dev" are redacted. A short name that is
-//     lowercase and glued to other lowercase letters ("acmeist") is not caught.
+//     lowercase and glued to other lowercase letters ("acmeist") is not caught
+//     unless it is written with the "*" marker.
 //     A long common-word name (say "Chase") is a substring match and also
 //     redacts "purchase": list such names knowing that.
 // The placeholder and "[redacted]" are never matched again, so a second pass
@@ -31,24 +38,46 @@ const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 // ---------------------------------------------------------------- secrets
 
-const isLetter = (c: string | undefined) => c !== undefined && /\p{L}/u.test(c)
-const isDigit = (c: string | undefined) => c !== undefined && /\p{N}/u.test(c)
+// ASCII is checked by code, so scanning a megabyte of text stays cheap.
+const isLetter = (c: string | undefined) => {
+  if (c === undefined) return false
+  const code = c.charCodeAt(0)
+  if (code < 128)
+    return (code >= 65 && code <= 90) || (code >= 97 && code <= 122)
+  return /\p{L}/u.test(c)
+}
+const isDigit = (c: string | undefined) => {
+  if (c === undefined) return false
+  const code = c.charCodeAt(0)
+  if (code < 128) return code >= 48 && code <= 57
+  return /\p{N}/u.test(c)
+}
 const isAlnum = (c: string | undefined) => isLetter(c) || isDigit(c)
 const isUpper = (c: string) => c !== c.toLowerCase()
 const isLower = (c: string) => c !== c.toUpperCase()
 
-type Rule = { re: RegExp; replace?: () => string }
+type Rule = { re: RegExp; replace?: (match: string) => string }
 
 // Order matters: whole PEM blocks and known token shapes go before the generic
 // key/value rule so the generic rule never sees half-redacted secrets. Each
 // pattern starts with a literal, so none of them rescans the text from every
 // position (no quadratic backtracking on long inputs).
+const URL_CREDENTIALS = /:\/\/[^\s]{0,300}@/g
+const USER_PASSWORD = /^[^\s/@:]*:(?!\d+\/)/
+
+function replaceUrlCredentials(match: string): string {
+  return USER_PASSWORD.test(match.slice(3, -1)) ? `://${REDACTED}@` : match
+}
+
 const RULES: Rule[] = [
   {
     re: /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)/g,
   },
-  // scheme://user:password@host: only the credentials are replaced.
-  { re: /:\/\/[^\s:/@]*:[^\s@/]+@/g, replace: () => `://${REDACTED}@` },
+  // scheme://user:password@host: only the credentials are replaced. The password
+  // may itself contain "/" or "@", so everything up to the LAST "@" of the run is
+  // taken (bounded, so a long run without "@" stays cheap) and then checked: it
+  // must read as user:password, not as host:port/path.
+  { re: URL_CREDENTIALS, replace: replaceUrlCredentials },
   { re: /\beyJ[\w-]+\.[\w-]+\.[\w-]*/g },
   { re: /\bA(?:KIA|SIA)[0-9A-Z]{16}/g },
   { re: /gh[pousr]_[A-Za-z0-9]+/g },
@@ -175,7 +204,10 @@ type Skeleton = { text: string; start: number[]; end: number[] }
 // entities (AT&amp;T, Acme&nbsp;Corp) read as a separator, so a name in a link
 // or in escaped markup is still found.
 const PERCENT_RUN = /(?:%[0-9a-fA-F]{2})+/y
-const ENTITY = /&(?:[a-zA-Z][a-zA-Z0-9]{1,31}|#\d{1,7}|#[xX][0-9a-fA-F]{1,6});/y
+const ENTITY =
+  /&(?:([a-zA-Z][a-zA-Z0-9]{1,31})|#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6}));/y
+// Entities that stand for invisible characters: dropped, like a zero-width space.
+const INVISIBLE_ENTITIES = new Set(["shy", "zwj", "zwnj", "lrm", "rlm"])
 
 function skeleton(src: string): Skeleton {
   let text = ""
@@ -208,6 +240,18 @@ function skeleton(src: string): Skeleton {
         } catch {
           folded = " " // not valid UTF-8: keep it as a separator
         }
+      } else {
+        const [, named, decimal, hex] = match
+        if (named !== undefined) {
+          // Named: invisible ones vanish, the rest read as a separator.
+          if (INVISIBLE_ENTITIES.has(named.toLowerCase())) folded = ""
+        } else {
+          // &#109; and &#x6D; are the character itself ("Ac&#109;e" is "Acme").
+          const code =
+            decimal !== undefined ? Number(decimal) : Number.parseInt(hex, 16)
+          if (code > 0 && code <= 0x10ffff)
+            folded = foldChar(String.fromCodePoint(code))
+        }
       }
       emit(folded, i, i + match[0].length)
       i += match[0].length
@@ -224,7 +268,10 @@ type NamePattern = { re: RegExp; substring: boolean }
 
 function compileNames(names: string[]): NamePattern[] {
   const out: { pattern: NamePattern; length: number }[] = []
-  for (const name of names) {
+  for (const raw of names) {
+    // A trailing "*" opts the name in to substring matching, whatever its length.
+    const marked = /\*\s*$/.test(raw)
+    const name = marked ? raw.replace(/\*\s*$/, "") : raw
     const parts = skeleton(name)
       .text.split(/[^\p{L}\p{N}]+/u)
       .filter(Boolean)
@@ -237,26 +284,37 @@ function compileNames(names: string[]): NamePattern[] {
           parts.map(escapeRegex).join(`[^\\p{L}\\p{N}]{0,${MAX_JOINER}}`),
           "gu",
         ),
-        substring: length >= SUBSTRING_THRESHOLD,
+        substring: marked || length >= SUBSTRING_THRESHOLD,
       },
     })
   }
   return out.sort((a, b) => b.length - a.length).map((o) => o.pattern)
 }
 
-// Offsets of the exact placeholder and "[redacted]" in the original text.
+// Offsets of the placeholder (in any letter case: a sentence can start with
+// it) and of "[redacted]". Sorted and non-overlapping.
+const PROTECTED = new RegExp(
+  `${escapeRegex(CLIENT_PLACEHOLDER)}|${escapeRegex(REDACTED)}`,
+  "gi",
+)
+
 function protectedSpans(text: string): [number, number][] {
-  const spans: [number, number][] = []
-  for (const needle of [CLIENT_PLACEHOLDER, REDACTED]) {
-    for (
-      let at = text.indexOf(needle);
-      at !== -1;
-      at = text.indexOf(needle, at + needle.length)
-    ) {
-      spans.push([at, at + needle.length])
-    }
+  return [...text.matchAll(PROTECTED)].map(
+    (m) => [m.index ?? 0, (m.index ?? 0) + m[0].length] as [number, number],
+  )
+}
+
+// Whether [start, end) touches a guard span. Guards are sorted and do not
+// overlap, so a binary search finds the first one that ends after `start`.
+function overlapsGuard(guards: [number, number][], start: number, end: number) {
+  let lo = 0
+  let hi = guards.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (guards[mid][1] <= start) lo = mid + 1
+    else hi = mid
   }
-  return spans
+  return lo < guards.length && guards[lo][0] < end
 }
 
 function findNameSpans(src: string, names: NamePattern[]): [number, number][] {
@@ -289,6 +347,10 @@ function findNameSpans(src: string, names: NamePattern[]): [number, number][] {
         // Redact the whole word around the match.
         while (a > 0 && isAlnum(sk.text[a - 1])) a--
         while (b < sk.text.length && isAlnum(sk.text[b])) b++
+        // The word is redacted whole, so matches inside it add nothing: resume
+        // after it (searching from just after the match is quadratic on a long
+        // word that contains the name many times).
+        re.lastIndex = Math.max(re.lastIndex, b)
       } else {
         const plural = sk.text[b] === "s" && breaksAfter(b + 1)
         if (!breaksBefore(a) || !(breaksAfter(b) || plural)) {
@@ -313,7 +375,7 @@ function redactNames(
   if (names.length === 0) return text
   const guards = protectedSpans(text)
   const spans = findNameSpans(text, names)
-    .filter(([s, e]) => !guards.some(([gs, ge]) => s < ge && e > gs))
+    .filter(([s, e]) => !overlapsGuard(guards, s, e))
     .sort((x, y) => x[0] - y[0] || y[1] - x[1])
 
   let out = ""
@@ -342,9 +404,10 @@ export function sanitizeText(
   let out = text
 
   for (const { re, replace } of RULES) {
-    out = out.replace(re, () => {
-      hit()
-      return replace ? replace() : REDACTED
+    out = out.replace(re, (match) => {
+      const next = replace ? replace(match) : REDACTED
+      if (next !== match) hit() // a match the rule leaves alone is not a finding
+      return next
     })
   }
   out = redactAssignments(out, hit)

@@ -605,3 +605,273 @@ describe("performance on long, adversarial input", () => {
     },
   )
 })
+
+describe("the * marker: opt in to substring matching for a short name", () => {
+  const marked = ["Acme*"]
+
+  it.each([
+    ["acmeportal", PH],
+    ["ApertureInsurance/acmeportal", `ApertureInsurance/${PH}`],
+    ["feature/acmesync", `feature/${PH}`],
+    ["api.acmeins.com", `api.${PH}.com`],
+    ["MYACME_SERVICE", `${PH}_SERVICE`],
+    ["myacme-service", `${PH}-service`],
+    ["ACMESYNC_JOB", `${PH}_JOB`],
+    ["ACMEINTEGRATION", PH],
+    ["acmeapi repo", `${PH} repo`],
+    ["Acme and acmeist", `${PH} and ${PH}`],
+    ["x(MyAcmeService)y", `x(${PH})y`],
+  ])("redacts %j", (text, expected) => {
+    expect(run(text, marked)).toEqual({ text: expected, redacted: true })
+  })
+
+  it("leaves the same four forms alone without the asterisk (word rule unchanged)", () => {
+    for (const text of [
+      "acmeportal",
+      "feature/acmesync",
+      "api.acmeins.com",
+      "MYACME_SERVICE",
+    ]) {
+      expect(run(text, ["Acme"])).toEqual({ text, redacted: false })
+    }
+    // ...and the word forms still work with or without it
+    expect(run("ACME_INTEGRATION and AcmeIntegration", ["Acme"]).text).toBe(
+      `${PH}_INTEGRATION and ${PH}Integration`,
+    )
+    expect(run("ACME_INTEGRATION", marked).text).toBe(`${PH}_INTEGRATION`)
+  })
+
+  it("accepts spaces before the asterisk and works for multi-word and long names", () => {
+    expect(run("acmeportal", ["Acme *"]).text).toBe(PH)
+    expect(run("acmecorpportal and acme-corp-x", ["Acme Corp*"]).text).toBe(
+      `${PH} and ${PH}-x`,
+    )
+    expect(run("globexsync", ["Globex*"]).text).toBe(PH)
+  })
+
+  it("is opt-in and honest about its cost: it also redacts inside ordinary words", () => {
+    // Whole words are redacted: "making" and "kinetic" go too.
+    expect(run("making a kinetic kin", ["Kin*"]).text).toBe(
+      `${PH} a ${PH} ${PH}`,
+    )
+    expect(run("making a kinetic kin", ["Kin"]).text).toBe(
+      `making a kinetic ${PH}`,
+    )
+  })
+
+  it("ignores a name that is only an asterisk or blank", () => {
+    for (const name of ["*", " * ", "**", ""]) {
+      expect(run("anything at all", [name])).toEqual({
+        text: "anything at all",
+        redacted: false,
+      })
+    }
+  })
+
+  it("is idempotent", () => {
+    const once = run("acmeportal and MYACME_SERVICE", marked)
+    expect(run(once.text, marked)).toEqual({ text: once.text, redacted: false })
+  })
+})
+
+describe("long words that contain a blocked name many times (quadratic cost)", () => {
+  const names = ["Zurich", "Acme Corp", "Acme*", "AT&T"]
+  const timed = (text: string) => {
+    const started = performance.now()
+    const out = sanitizeText(text, { blockedClientNames: names })
+    return { out, ms: performance.now() - started }
+  }
+
+  it.each([
+    ["100 KB of zurich repeated", "zurich".repeat(16_667)],
+    ["1 MB of zurich repeated", "zurich".repeat(166_667)],
+    ["100 KB of acmecorp repeated", "acmecorp".repeat(12_500)],
+    ["1 MB of acmecorp repeated", "acmecorp".repeat(125_000)],
+    ["100 KB of acme repeated (marker)", "acme".repeat(25_000)],
+    [
+      "1 MB: one word, the name every 100 characters",
+      `${"x".repeat(100)}acme`.repeat(9_600),
+    ],
+    [
+      "1 MB: one word, the name every 3 KB",
+      `${"x".repeat(3_000)}zurich`.repeat(333),
+    ],
+    [
+      "100 KB: hundreds of names inside one word",
+      `${"q".repeat(250)}ZURICH`.repeat(390),
+    ],
+  ])(
+    "%s finishes in under a second and redacts the whole word",
+    (_label, text) => {
+      const { out, ms } = timed(text)
+      expect(ms).toBeLessThan(1000)
+      expect(out.text).toBe(PH)
+      expect(out.redacted).toBe(true)
+    },
+  )
+
+  it("1 MB of mixed near-misses finishes in under a second", () => {
+    const { out, ms } = timed("Acme Cor Zuric acm AT& ".repeat(43_500))
+    expect(ms).toBeLessThan(1000)
+    expect(out.redacted).toBe(true)
+  })
+
+  it("1 MB of names, placeholders and [redacted] markers finishes in under a second", () => {
+    const { ms } = timed(`[redacted] ${PH} Zurich `.repeat(40_000))
+    expect(ms).toBeLessThan(1000)
+  })
+
+  it("1 MB of prose with no match finishes in under a second and is unchanged", () => {
+    const text = "The quick brown fox jumps over the lazy dog. ".repeat(23_000)
+    const { out, ms } = timed(text)
+    expect(ms).toBeLessThan(1000)
+    expect(out).toEqual({ text, redacted: false })
+  })
+
+  it("keeps the text around a long word intact", () => {
+    const { out } = timed(
+      `before ${"zurich".repeat(1000)} after, and ${"acmecorp".repeat(500)}.`,
+    )
+    expect(out.text).toBe(`before ${PH} after, and ${PH}.`)
+  })
+
+  it("still finds separate words in a long text", () => {
+    const text = Array.from(
+      { length: 5_000 },
+      (_, i) => `word${i} zurich${i}`,
+    ).join(" ")
+    const { out, ms } = timed(text)
+    expect(ms).toBeLessThan(1000)
+    expect(out.text.split(PH).length - 1).toBe(5_000)
+  })
+})
+
+describe("URL credentials with / or @ in the password", () => {
+  const none = { blockedClientNames: [] as string[] }
+
+  it.each([
+    ["postgres://u:ab/cd@host/db", "postgres://[redacted]@host/db"],
+    ["postgres://u:p@ss@host", "postgres://[redacted]@host"],
+    [
+      "postgres://u:p@ss@word@host:5432/db",
+      "postgres://[redacted]@host:5432/db",
+    ],
+    ["postgres://u:a/b@c/d@host/db", "postgres://[redacted]@host/db"],
+    [
+      "https://user:pa/ss@example.com/path",
+      "https://[redacted]@example.com/path",
+    ],
+    ["redis://:p/w@host", "redis://[redacted]@host"],
+    [
+      "mongodb+srv://u:p@cluster.x.net",
+      "mongodb+srv://[redacted]@cluster.x.net",
+    ],
+    [
+      "postgres://admin:hunter2@db.internal:5432/x",
+      "postgres://[redacted]@db.internal:5432/x",
+    ],
+    ["postgres://u:1234@host/db", "postgres://[redacted]@host/db"],
+    [
+      "see postgres://u:ab/cd@host/db, then restart",
+      "see postgres://[redacted]@host/db, then restart",
+    ],
+  ])("redacts everything up to the last @ in %s", (text, expected) => {
+    const out = sanitizeText(text, none)
+    expect(out).toEqual({ text: expected, redacted: true })
+    for (const leaked of ["hunter2", "ab/cd", "ss@", "word", "1234", "a/b"]) {
+      expect(out.text).not.toContain(leaked)
+    }
+  })
+
+  it("leaves URLs that are not credentials alone", () => {
+    for (const text of [
+      "see https://example.com:8080/path@foo and http://user@host/x",
+      "ssh://git@github.com/org/repo.git",
+      "https://example.com/@scope/package",
+      "https://example.com:8080/a/b@c",
+      "mailto:me@example.com and https://a.example/b",
+    ]) {
+      expect(sanitizeText(text, none)).toEqual({ text, redacted: false })
+    }
+  })
+
+  it("is idempotent", () => {
+    const once = sanitizeText("postgres://u:p@ss@host/db", none)
+    expect(sanitizeText(once.text, none)).toEqual({
+      text: once.text,
+      redacted: false,
+    })
+  })
+})
+
+describe("the placeholder guard ignores letter case", () => {
+  it.each([
+    "An insurance carrier client won the bid",
+    "AN INSURANCE CARRIER CLIENT won the bid",
+    "an Insurance Carrier Client won the bid",
+    "[REDACTED] and [Redacted]",
+  ])("%j is left alone when a blocked name is a word in it", (text) => {
+    for (const names of [
+      ["client"],
+      ["carrier"],
+      ["Insurance"],
+      ["redacted"],
+      ["insurance carrier client"],
+    ]) {
+      expect(run(text, names)).toEqual({ text, redacted: false })
+    }
+  })
+
+  it("is idempotent for a sentence that starts with the placeholder", () => {
+    const text = "An insurance carrier client asked Acme to fix it"
+    const once = run(text, ["client", "Acme"])
+    expect(once.text).toBe(`An insurance carrier client asked ${PH} to fix it`)
+    expect(run(once.text, ["client", "Acme"])).toEqual({
+      text: once.text,
+      redacted: false,
+    })
+  })
+})
+
+describe("invisible and numeric entities", () => {
+  it.each([
+    "Ac&shy;me",
+    "Ac&SHY;me",
+    "Ac&#173;me",
+    "Ac&#xAD;me",
+    "Ac&#XAD;me",
+    "A&zwj;c&zwnj;me",
+    "Ac&#8203;me",
+    "Ac&#x200B;me",
+    "Ac&lrm;me",
+    "Ac&#109;e",
+    "Ac&#x6D;e",
+    "Ac&#x6d;e",
+    "&#65;cme",
+    "&#x41;&#99;&#109;&#101;",
+    "&#65;&shy;c&#x6D;&#101;",
+  ])("redacts %j", (text) => {
+    expect(run(`x ${text} y`, ["Acme"])).toEqual({
+      text: `x ${PH} y`,
+      redacted: true,
+    })
+  })
+
+  it("works for multi-part names too", () => {
+    expect(
+      run("Acme&#45;Corp and Acme&#x2D;&shy;Corp", ["Acme Corp"]).text,
+    ).toBe(`${PH} and ${PH}`)
+  })
+
+  it("reads an invalid or out-of-range reference as a separator", () => {
+    expect(run("Acme&#0;Corp and Acme&#9999999;Corp", ["Acme Corp"]).text).toBe(
+      `${PH} and ${PH}`,
+    )
+    expect(run("Ac&#9999999;me", ["Acme"]).redacted).toBe(false)
+  })
+
+  it("leaves unrelated entities and text alone", () => {
+    const text = "Tom &amp; Jerry &lt;3 &copy; 2026 &#169; fine"
+    expect(run(text, ["Acme"])).toEqual({ text, redacted: false })
+  })
+})

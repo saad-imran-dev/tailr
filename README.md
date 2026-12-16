@@ -101,6 +101,16 @@ To swap providers or change the strategy, replace this one module — nothing el
 
 Seeding wipes profile data, so on a non-empty database run `npx prisma db seed -- --force`.
 
+## Client names (`ingest.config.json`)
+
+Before work data is sent to a model, `sanitizeText` replaces secrets and your client names. List the names in `ingest.config.json` (copy `ingest.config.example.json`, which is git-ignored once copied); `npm run gen:candidates` refuses to run without the file.
+
+- A name matches in any case and across spaces, hyphens, underscores, dots and accents: `Acme Corp` also catches `acme-corp`, `ACME_CORP` and `AcmeCorp`, and `%20`-encoded forms in links.
+- A name of 5 or more letters or digits also matches inside longer words, and the whole word is redacted (`AcmeCorporation`).
+- A shorter name such as `Acme` matches only as a word, so `acmeportal`, `feature/acmesync` or `api.acmeins.com` are not caught. Write it with a trailing `*` (`"Acme*"`) to match inside any word. Use `*` only for distinctive names: `"Kin*"` would also redact "making", and `"Chase"` already redacts "purchase".
+- List other spellings of a name separately (`Muenchener` and `Münchener`).
+- `"blockedClientNames": []` is accepted as a decision that you have no client names; an empty, blank or `*`-only entry is not.
+
 ## Notes / constraints
 
 - Single local user — no auth in this iteration.

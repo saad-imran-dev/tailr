@@ -1,10 +1,11 @@
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { describe, expect, it } from "vitest"
 import {
   MISSING_BLOCKLIST_MESSAGE,
   MISSING_CONFIG_MESSAGE,
+  UNUSABLE_NAME_MESSAGE,
   loadIngestConfig,
   requireIngestConfig,
 } from "../ingest-config"
@@ -160,5 +161,109 @@ describe("requireIngestConfig", () => {
     expect(() =>
       loadIngestConfig(writeConfig(JSON.stringify({}))),
     ).not.toThrow()
+  })
+})
+
+describe("requireIngestConfig: unusable blocklist entries", () => {
+  it.each([[""], ["   "], ["*"], [" * "], ["**"], ["()"], ["\n"], ["-_-"]])(
+    "rejects a list holding %j with a fixed message",
+    (entry) => {
+      const path = writeConfig(JSON.stringify({ blockedClientNames: [entry] }))
+      expect(() => requireIngestConfig(path)).toThrow(UNUSABLE_NAME_MESSAGE)
+    },
+  )
+
+  it("rejects one bad entry among good ones, without echoing any entry", () => {
+    const path = writeConfig(
+      JSON.stringify({ blockedClientNames: ["Acme Corp", "", "Globex"] }),
+    )
+    const err = (() => {
+      try {
+        requireIngestConfig(path)
+      } catch (e) {
+        return e as Error
+      }
+    })()
+    expect(err?.message).toBe(UNUSABLE_NAME_MESSAGE)
+    expect(err?.message).not.toContain("Acme")
+    expect(err?.message).not.toContain("Globex")
+  })
+
+  it("accepts names with letters or digits, including the * marker and accents", () => {
+    const path = writeConfig(
+      JSON.stringify({
+        blockedClientNames: [
+          "Acme*",
+          "AT&T",
+          "3M",
+          "Zürich",
+          "東京海上",
+          "Acme Corp",
+        ],
+      }),
+    )
+    expect(requireIngestConfig(path).blockedClientNames).toEqual([
+      "Acme*",
+      "AT&T",
+      "3M",
+      "Zürich",
+      "東京海上",
+      "Acme Corp",
+    ])
+  })
+
+  it("still accepts an explicit empty list", () => {
+    const path = writeConfig(JSON.stringify({ blockedClientNames: [] }))
+    expect(requireIngestConfig(path).blockedClientNames).toEqual([])
+  })
+
+  it("does not apply to loadIngestConfig, which keeps its behaviour for other callers", () => {
+    const path = writeConfig(JSON.stringify({ blockedClientNames: ["", "*"] }))
+    expect(loadIngestConfig(path).blockedClientNames).toEqual(["", "*"])
+  })
+})
+
+describe("the _note comment key", () => {
+  it("is accepted as a string or a list of strings and left out of the result", () => {
+    for (const note of ["a note", ["line one", "line two"]]) {
+      const path = writeConfig(
+        JSON.stringify({ _note: note, blockedClientNames: ["Acme"] }),
+      )
+      for (const config of [
+        loadIngestConfig(path),
+        requireIngestConfig(path),
+      ]) {
+        expect(config.blockedClientNames).toEqual(["Acme"])
+        expect(config).not.toHaveProperty("_note")
+      }
+    }
+  })
+
+  it("must be text; other unknown keys are still rejected, with or without an underscore", () => {
+    expect(() =>
+      loadIngestConfig(writeConfig(JSON.stringify({ _note: 5 }))),
+    ).toThrow(/Invalid ingest config/)
+    expect(() =>
+      loadIngestConfig(writeConfig(JSON.stringify({ _other: "x" }))),
+    ).toThrow(/Invalid ingest config/)
+    expect(() =>
+      loadIngestConfig(writeConfig(JSON.stringify({ blockedClients: ["A"] }))),
+    ).toThrow(/Invalid ingest config/)
+  })
+})
+
+describe("ingest.config.example.json", () => {
+  const example = resolve(__dirname, "../../../ingest.config.example.json")
+
+  it("is a valid config that requireIngestConfig accepts", () => {
+    const config = requireIngestConfig(example)
+    expect(config.blockedClientNames.length).toBeGreaterThan(0)
+    expect(config).not.toHaveProperty("_note")
+  })
+
+  it("shows the * marker and explains it", () => {
+    expect(requireIngestConfig(example).blockedClientNames).toContain("Acme*")
+    const raw = JSON.parse(readFileSync(example, "utf8"))
+    expect(JSON.stringify(raw._note)).toMatch(/trailing \*/)
   })
 })

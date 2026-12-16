@@ -10,6 +10,8 @@ export type IngestConfig = {
 
 const fileSchema = z
   .object({
+    // A free-text comment for the person editing the file; never used.
+    _note: z.union([z.string(), z.array(z.string())]),
     blockedClientNames: z.array(z.string()),
     orgCompanies: z.record(z.string()),
     currentCompany: z.string().nullable(),
@@ -30,11 +32,15 @@ const defaults = (): IngestConfig => ({
   ],
 })
 
-function parseConfig(raw: string, path: string): z.infer<typeof fileSchema> {
+function parseConfig(
+  raw: string,
+  path: string,
+): Omit<z.infer<typeof fileSchema>, "_note"> {
   // A broken file must fail loudly: silently falling back to defaults would
   // drop the client-name block list and let names reach an LLM.
   try {
-    return fileSchema.parse(JSON.parse(raw))
+    const { _note, ...config } = fileSchema.parse(JSON.parse(raw))
+    return config
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err)
     throw new Error(`Invalid ingest config at ${path}: ${reason}`)
@@ -63,6 +69,9 @@ export const MISSING_CONFIG_MESSAGE =
 export const MISSING_BLOCKLIST_MESSAGE =
   "ingest.config.json has no blockedClientNames: list your client names, or set it to [] to confirm there are none; refusing to send employer text without a blocklist"
 
+export const UNUSABLE_NAME_MESSAGE =
+  'ingest.config.json blockedClientNames has an entry with no letters or digits (empty, blank or just "*"): remove it or write the client name'
+
 // For callers that send employer text to an external model: the blocklist must
 // be a decision, never an accident. A missing file, or a file that does not
 // mention blockedClientNames, is refused; an explicit [] is accepted. The
@@ -73,6 +82,11 @@ export function requireIngestConfig(path = "ingest.config.json"): IngestConfig {
   const parsed = parseConfig(raw, path)
   if (parsed.blockedClientNames === undefined) {
     throw new Error(MISSING_BLOCKLIST_MESSAGE)
+  }
+  // An entry the sanitizer cannot match on ("", "  ", "*", "()") would look like
+  // a decision while protecting nothing.
+  if (parsed.blockedClientNames.some((name) => !/[\p{L}\p{N}]/u.test(name))) {
+    throw new Error(UNUSABLE_NAME_MESSAGE)
   }
   return { ...defaults(), ...parsed }
 }
