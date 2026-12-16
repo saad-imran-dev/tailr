@@ -227,6 +227,8 @@ const WARNING_WORDS: Record<string, string> = {
   message_unparsable: "a message could not be read",
   message_unreadable: "a message could not be read",
   message_fetch_failed: "a message could not be fetched",
+  message_timeout: "a message took too long and was skipped",
+  imap_read_failed: "the server refused several messages in a row: sync again",
   imap_connection_lost: "the connection dropped: sync again",
   imap_timeout: "the server was slow: sync again",
   lock_lost: "another sync took over",

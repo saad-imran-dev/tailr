@@ -308,9 +308,26 @@ const CONNECTION_LOST = new Set([
   "ECONNRESET",
   "EPIPE",
   "ETIMEDOUT",
+  "ETIMEOUT",
   "ECONNABORTED",
   "ENOTCONN",
+  "EConnectionClosed",
+  "StateLogout",
 ])
+// imapflow's own codes for a connection that closed during the connect.
+const isConnectionLost = (code: unknown): boolean =>
+  typeof code === "string" &&
+  (CONNECTION_LOST.has(code) || code.startsWith("ClosedAfterConnect"))
+// A refusal the server says is temporary ("NO [UNAVAILABLE] Temporary ...").
+const isTransient = (err: unknown): boolean => {
+  const e = err as { message?: unknown; responseText?: unknown } | null
+  return [e?.message, e?.responseText].some(
+    (t) => typeof t === "string" && /\[UNAVAILABLE\]|temporar/i.test(t),
+  )
+}
+// This many refused messages in a row end the read (something is wrong with the
+// server, not with the messages).
+const MAX_CONSECUTIVE_FAILURES = 3
 // A read that stopped early keeps what it has for these.
 const PARTIAL_CODES = new Set([
   "imap_timeout",
@@ -332,6 +349,14 @@ const sleepLimit = <T>(work: Promise<T>, ms: number): Promise<T> =>
       },
     )
   })
+
+type ReadState = {
+  stopped: boolean
+  newestFirst: boolean
+  // Refused messages in a row, and the cursor before the first of them.
+  failures: number
+  lastUidBeforeFailures: number
+}
 
 export function imapSource(
   env: NodeJS.ProcessEnv,
@@ -440,7 +465,12 @@ export function imapSource(
       }
       // Set when this call has given up: a read that is still running in the
       // background (a timeout cannot cancel it) must add nothing afterwards.
-      const state = { stopped: false }
+      const state: ReadState = {
+        stopped: false,
+        newestFirst: false,
+        failures: 0,
+        lastUidBeforeFailures: lastUid,
+      }
       try {
         await session(folder, async (client) => {
           const box = client.mailbox
@@ -460,10 +490,15 @@ export function imapSource(
             ? uids.slice(-limits.maxMessages)
             : uids.slice(0, limits.maxMessages)
           result.more = !first && uids.length > take.length
+          // The first read goes newest first (the recent mail matters most, and
+          // the cursor is the newest UID from the start, so nothing newer than it
+          // can be left behind); later reads go upward from the cursor.
+          const order = first ? [...take].reverse() : take
+          state.newestFirst = first
 
           let batch = limits.firstBatch
-          for (let i = 0; i < take.length && !state.stopped; ) {
-            const chunk = take.slice(i, i + batch)
+          for (let i = 0; i < order.length && !state.stopped; ) {
+            const chunk = order.slice(i, i + batch)
             const started = Date.now()
             // The sizes first, for the whole batch, with no body: a failure here
             // only means they are not known.
@@ -490,7 +525,10 @@ export function imapSource(
               await readOne(client, folder, uid, sizes.get(uid), result, state)
             }
             i += chunk.length
-            if (i < take.length && Date.now() - started > limits.quickBatchMs) {
+            if (
+              i < order.length &&
+              Date.now() - started > limits.quickBatchMs
+            ) {
               // A slow batch: stop here, the rest is for the next run.
               result.more = true
               return
@@ -506,18 +544,22 @@ export function imapSource(
           err instanceof MailError &&
           PARTIAL_CODES.has(err.code)
         ) {
-          return {
-            ...result,
-            mails: [...result.mails],
-            skipped: [...result.skipped],
-            more: true,
-            warning: err.code,
-          }
+          return { ...tidy(result), more: true, warning: err.code }
         }
         throw err
       }
-      return result
+      return tidy(result)
     },
+  }
+
+  // The result in UID order, as a copy (a read that was given up on cannot change
+  // what was returned).
+  function tidy(result: FetchResult): FetchResult {
+    return {
+      ...result,
+      mails: [...result.mails].sort((a, b) => a.uid - b.uid),
+      skipped: [...result.skipped].sort((a, b) => a.uid - b.uid),
+    }
   }
 
   // One message: the first part of it (never more than the limit, and read with
@@ -528,35 +570,73 @@ export function imapSource(
     uid: number,
     info: { size?: number; date?: Date } | undefined,
     result: FetchResult,
-    state: { stopped: boolean },
+    state: ReadState,
   ): Promise<void> {
+    // The cursor goes to the newest message dealt with when reading newest first,
+    // and to the message just dealt with when reading upward.
+    const reached = () => {
+      result.lastUid = state.newestFirst ? Math.max(result.lastUid, uid) : uid
+    }
+    const nothingReadYet = () =>
+      result.mails.length + result.skipped.length === 0
     let message: Awaited<ReturnType<ImapClient["fetchOne"]>>
-    try {
-      message = await sleepLimit(
-        client.fetchOne(
-          String(uid),
-          { uid: true, source: { maxLength: limits.maxMessageBytes } },
-          { uid: true },
-        ),
-        limits.messageTimeoutMs,
-      )
-    } catch (err) {
-      if (state.stopped) return
-      // A stuck or dropped connection ends the read; anything else is one
-      // message the server cannot give.
-      if (err instanceof MailError) throw err
-      const code = (err as { code?: unknown } | null)?.code
-      if (typeof code === "string" && CONNECTION_LOST.has(code)) {
-        throw new MailError("imap_connection_lost")
+    let attempt = 0
+    for (;;) {
+      attempt++
+      try {
+        message = await sleepLimit(
+          client.fetchOne(
+            String(uid),
+            { uid: true, source: { maxLength: limits.maxMessageBytes } },
+            { uid: true },
+          ),
+          limits.messageTimeoutMs,
+        )
+        state.failures = 0
+        break
+      } catch (err) {
+        if (state.stopped) return
+        // A stall: tried once more, then skipped, and the read ends here (the
+        // cursor is past the message, so the next run does not start with it).
+        if (err instanceof MailError && err.code === "imap_timeout") {
+          if (attempt < 2) continue
+          result.skipped.push({ uid, code: "message_timeout" })
+          reached()
+          throw err
+        }
+        if (err instanceof MailError) throw err
+        const code = (err as { code?: unknown } | null)?.code
+        // A dropped connection ends the read. With nothing read before it, the
+        // message is skipped as well, or the next run would meet it first again.
+        if (isConnectionLost(code)) {
+          if (nothingReadYet()) {
+            result.skipped.push({ uid, code: "message_timeout" })
+            reached()
+          }
+          throw new MailError("imap_connection_lost")
+        }
+        // A temporary refusal is tried once more before the message is given up.
+        if (isTransient(err) && attempt < 2) continue
+        if (state.failures === 0) state.lastUidBeforeFailures = result.lastUid
+        state.failures++
+        if (state.failures >= MAX_CONSECUTIVE_FAILURES) {
+          // Something is wrong with the server: take back the skips of this
+          // streak (the cursor goes back before them) and end the read.
+          for (let n = 0; n < MAX_CONSECUTIVE_FAILURES - 1; n++) {
+            result.skipped.pop()
+          }
+          result.lastUid = state.lastUidBeforeFailures
+          throw new MailError("imap_read_failed")
+        }
+        result.skipped.push({ uid, code: "message_fetch_failed" })
+        reached()
+        return
       }
-      result.skipped.push({ uid, code: "message_fetch_failed" })
-      result.lastUid = uid
-      return
     }
     if (state.stopped) return
     if (!message || !Buffer.isBuffer(message.source)) {
       result.skipped.push({ uid, code: "message_unreadable" })
-      result.lastUid = uid
+      reached()
       return
     }
     const truncated =
@@ -588,6 +668,6 @@ export function imapSource(
       if (state.stopped) return
       result.skipped.push({ uid, code: "message_unreadable" })
     }
-    result.lastUid = uid
+    reached()
   }
 }

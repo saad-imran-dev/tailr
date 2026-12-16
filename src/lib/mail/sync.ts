@@ -60,6 +60,16 @@ export type SyncDeps = {
   limits?: Partial<typeof SYNC_LIMITS>
 }
 
+// Failures that end the whole run (nothing else can work either).
+const FATAL_CODES = new Set([
+  "imap_auth_failed",
+  "imap_connect_failed",
+  "imap_tls_failed",
+  "imap_env_missing",
+  "imap_env_invalid",
+  "imap_folder_not_allowed",
+])
+
 const isUniqueViolation = (err: unknown) =>
   (err as { code?: string } | null)?.code === "P2002"
 
@@ -204,7 +214,21 @@ async function run(
       // A new validity number means the old UIDs mean nothing: start again
       // (the read takes the newest messages, so this is bounded).
       const from = !row || row.uidValidity !== validity ? 0 : row.lastUid
-      const found = await source.fetchSince(folder, from)
+      let found: Awaited<ReturnType<MailSource["fetchSince"]>>
+      try {
+        found = await source.fetchSince(folder, from)
+      } catch (err) {
+        // A read that fails after the folder was opened (a timeout, a dropped
+        // connection, a refusal) is this folder's warning: the other folder and
+        // the stale pass still run, and the cursor stays. A failed connection or
+        // login is not: it ends the run.
+        if (err instanceof MailError && !FATAL_CODES.has(err.code)) {
+          warn(err.code)
+          sum.complete = false
+          continue
+        }
+        throw err
+      }
       if (found.uidValidity !== validity) {
         warn("uidvalidity_changed")
         sum.complete = false

@@ -441,6 +441,8 @@ describe("syncLines and syncErrorText: counts and coded text only", () => {
       unrelated: 3,
       warnings: [
         "message_fetch_failed",
+        "message_timeout",
+        "imap_read_failed",
         "imap_connection_lost",
         "imap_timeout",
         "lock_lost",
@@ -451,6 +453,8 @@ describe("syncLines and syncErrorText: counts and coded text only", () => {
     expect(text).toContain("the connection dropped")
     expect(text).toContain("the server was slow")
     expect(text).toContain("another sync took over")
+    expect(text).toContain("took too long and was skipped")
+    expect(text).toContain("refused several messages in a row")
     expect(syncErrorText("imap_tls_failed", "x")).toMatch(
       /certificate was not accepted/,
     )

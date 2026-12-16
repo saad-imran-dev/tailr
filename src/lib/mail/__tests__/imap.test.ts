@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
   IMAP_LIMITS,
@@ -79,12 +79,21 @@ function fakeClient(opts: {
   sizesFail?: boolean
   // Milliseconds each fetchOne takes, by UID (the default is none).
   latency?: (uid: number) => number
+  // fetchOne never answers for these UIDs (a message that always stalls).
+  hangUids?: number[]
+  // The first attempt at these UIDs takes this long (a stall that clears).
+  slowFirst?: Record<number, number>
+  // Errors fetchOne throws for a UID, one per attempt, then it works.
+  scripted?: Record<number, unknown[]>
+  // The code of the dropped connection (default NoConnection).
+  dropCode?: string
 }) {
   const calls: { name: string; args: unknown[] }[] = []
   const accessed: string[] = []
   const rec = (name: string, args: unknown[]) => calls.push({ name, args })
   const messages = opts.messages ?? []
   let fetches = 0
+  const seen: Record<number, number> = {}
   const target: Record<string, unknown> = {
     mailbox: false,
     on: (...a: unknown[]) => rec("on", a),
@@ -126,11 +135,19 @@ function fakeClient(opts: {
       rec("fetchOne", a)
       fetches++
       const uid = Number.parseInt(String(a[0]), 10)
-      const wait = opts.latency?.(uid) ?? 0
+      seen[uid] = (seen[uid] ?? 0) + 1
+      const attempts = seen[uid]
+      const wait =
+        (attempts === 1 ? opts.slowFirst?.[uid] : undefined) ??
+        opts.latency?.(uid) ??
+        0
       if (wait > 0) await new Promise((r) => setTimeout(r, wait))
+      if (opts.hangUids?.includes(uid)) await new Promise(() => {})
+      const scripted = opts.scripted?.[uid]
+      if (scripted && scripted.length > 0) throw scripted.shift()
       if (opts.dropOnFetch !== undefined && fetches >= opts.dropOnFetch) {
         throw Object.assign(new Error("Connection not available"), {
-          code: "NoConnection",
+          code: opts.dropCode ?? "NoConnection",
         })
       }
       if (opts.poison?.includes(uid)) {
@@ -199,10 +216,42 @@ const source = (
     limits,
   })
 let created: unknown[] = []
+// No real waiting anywhere: every limit runs on fake timers.
+beforeEach(() => {
+  // Only the clock and the timeouts: the parser needs the real setImmediate.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] })
+})
 afterEach(() => {
   created = []
   vi.restoreAllMocks()
+  vi.useRealTimers()
 })
+
+// Lets the fake clock run until the call settles (a hung call settles by its own
+// timeout), then gives its answer or its error.
+async function settle<T>(
+  p: Promise<T>,
+  stepMs = 10,
+  maxMs = 600_000,
+): Promise<T> {
+  let state: { v?: T; e?: unknown; done: boolean } = { done: false }
+  p.then(
+    (v) => {
+      state = { v, done: true }
+    },
+    (e) => {
+      state = { e, done: true }
+    },
+  )
+  for (let t = 0; !state.done && t < maxMs; t += stepMs) {
+    await vi.advanceTimersByTimeAsync(stepMs)
+    // Real async work (the parser) gets its turn before the clock goes on.
+    await new Promise((r) => setImmediate(r))
+  }
+  if (!state.done) throw new Error("the call did not settle")
+  if ("e" in state) throw state.e
+  return state.v as T
+}
 
 const names = (f: ReturnType<typeof fakeClient>) => f.calls.map((c) => c.name)
 
@@ -486,7 +535,7 @@ describe("credentials", () => {
     })
     const h = fakeClient({ hang: "connect" })
     await expect(
-      source(h, ENV, { operationTimeoutMs: 30 }).uidValidity("INBOX"),
+      settle(source(h, ENV, { operationTimeoutMs: 30 }).uidValidity("INBOX")),
     ).rejects.toMatchObject({ code: "imap_timeout" })
     expect(names(h)).toContain("close")
   })
@@ -597,14 +646,15 @@ describe("bounded", () => {
       },
     })
     const out = await s.fetchSince("INBOX", 0)
-    expect(out.skipped).toEqual([{ uid: 1, code: "message_unreadable" }])
-    expect(out.mails.map((m) => m.uid)).toEqual([2])
+    // (The first read goes newest first: UID 2 is parsed first.)
+    expect(out.skipped).toEqual([{ uid: 2, code: "message_unreadable" }])
+    expect(out.mails.map((m) => m.uid)).toEqual([1])
   })
 
   it("a search that never answers is a timeout, and the connection is closed", async () => {
     const f = fakeClient({ hang: "search" })
     await expect(
-      source(f, ENV, { operationTimeoutMs: 30 }).fetchSince("INBOX", 0),
+      settle(source(f, ENV, { operationTimeoutMs: 30 }).fetchSince("INBOX", 0)),
     ).rejects.toMatchObject({ code: "imap_timeout" })
     expect(names(f)).toContain("close")
     expect(names(f)).toContain("release")
@@ -852,88 +902,301 @@ describe("one message the server cannot give does not stop the folder (P2)", () 
   })
 })
 
+const from10 = (n: number) => Array.from({ length: n }, (_, i) => ok(11 + i))
+const uids = (r: { mails: { uid: number }[] }) => r.mails.map((m) => m.uid)
+
 describe("what was fetched before a failure is kept (partial results)", () => {
   it("a connection that drops after 2 messages: those 2 come back with more and a coded warning, and the cursor is after them", async () => {
-    const f = fakeClient({
-      messages: [1, 2, 3, 4, 5].map((u) => ok(u)),
-      dropOnFetch: 3,
-    })
-    const out = await source(f).fetchSince("INBOX", 0)
-    expect(out.mails.map((m) => m.uid)).toEqual([1, 2])
+    const f = fakeClient({ messages: from10(5), dropOnFetch: 3 })
+    const out = await source(f).fetchSince("INBOX", 10)
+    expect(uids(out)).toEqual([11, 12])
     expect(out.more).toBe(true)
     expect(out.warning).toBe("imap_connection_lost")
-    expect(out.lastUid).toBe(2)
-    // Cleaned up all the same.
+    expect(out.lastUid).toBe(12)
     expect(names(f)).toContain("release")
     expect(names(f)).toContain("close")
   })
 
-  it("a drop before anything was fetched is still the coded error (nothing to keep)", async () => {
-    const f = fakeClient({ messages: [1, 2].map((u) => ok(u)), dropOnFetch: 1 })
-    await expect(source(f).fetchSince("INBOX", 0)).rejects.toMatchObject({
-      code: "imap_connection_lost",
-    })
+  it.each([
+    "EConnectionClosed",
+    "StateLogout",
+    "ETIMEOUT",
+    "ClosedAfterConnectTLS",
+    "ClosedAfterConnectGreeting",
+    "ECONNRESET",
+  ])(
+    "a dropped connection that says %s is a lost connection too, not 28 skipped messages",
+    async (code) => {
+      const f = fakeClient({
+        messages: from10(30),
+        dropOnFetch: 3,
+        dropCode: code,
+      })
+      const out = await source(f).fetchSince("INBOX", 10)
+      expect(uids(out)).toEqual([11, 12])
+      expect(out.skipped).toEqual([])
+      expect(out.warning).toBe("imap_connection_lost")
+      expect(f.calls.filter((c) => c.name === "fetchOne")).toHaveLength(3)
+    },
+  )
+
+  it("a drop on the FIRST message: it is skipped (message_timeout), the read ends with the code, and each run goes one message further: never stuck", async () => {
+    const f = fakeClient({ messages: from10(4), dropOnFetch: 1 })
+    const s = source(f)
+    const r1 = await s.fetchSince("INBOX", 10)
+    expect(r1.skipped).toEqual([{ uid: 11, code: "message_timeout" }])
+    expect(r1.warning).toBe("imap_connection_lost")
+    expect(r1.more).toBe(true)
+    expect(r1.lastUid).toBe(11)
+    const r2 = await s.fetchSince("INBOX", r1.lastUid)
+    expect(r2.skipped).toEqual([{ uid: 12, code: "message_timeout" }])
+    expect(r2.lastUid).toBe(12)
   })
 
-  it("a message that takes longer than the per-message limit ends the run there, with what came before it", async () => {
-    const f = fakeClient({
-      messages: [1, 2, 3, 4].map((u) => ok(u)),
-      latency: (u) => (u === 3 ? 400 : 0),
-    })
-    const out = await source(f, ENV, { messageTimeoutMs: 40 }).fetchSince(
-      "INBOX",
-      0,
+  it("a message that stalls is tried ONCE more, then skipped as message_timeout; the read ends there with what came before", async () => {
+    const f = fakeClient({ messages: from10(5), hangUids: [13] })
+    const out = await settle(
+      source(f, ENV, { messageTimeoutMs: 50 }).fetchSince("INBOX", 10),
     )
-    expect(out.mails.map((m) => m.uid)).toEqual([1, 2])
+    expect(uids(out)).toEqual([11, 12])
+    expect(out.skipped).toEqual([{ uid: 13, code: "message_timeout" }])
     expect(out.warning).toBe("imap_timeout")
     expect(out.more).toBe(true)
-    expect(out.lastUid).toBe(2)
+    expect(out.lastUid).toBe(13)
+    expect(
+      f.calls.filter(
+        (c) => c.name === "fetchOne" && String(c.args[0]) === "13",
+      ),
+    ).toHaveLength(2)
   })
 
-  it("the whole-read limit also keeps what it has", async () => {
-    const f = fakeClient({
-      messages: [1, 2, 3, 4].map((u) => ok(u)),
-      latency: () => 30,
-    })
-    const out = await source(f, ENV, {
-      operationTimeoutMs: 100,
-      messageTimeoutMs: 1000,
-    }).fetchSince("INBOX", 0)
+  it("a stall that clears on the second try loses nothing", async () => {
+    const f = fakeClient({ messages: from10(3), slowFirst: { 12: 500 } })
+    const out = await settle(
+      source(f, ENV, { messageTimeoutMs: 50 }).fetchSince("INBOX", 10),
+    )
+    expect(uids(out)).toEqual([11, 12, 13])
+    expect(out.skipped).toEqual([])
+    expect(out.warning).toBeUndefined()
+  })
+
+  it("the FIRST message stalling: skipped after one retry, the cursor is past it, and the next run reads the rest", async () => {
+    const f = fakeClient({ messages: from10(5), hangUids: [11] })
+    const s = source(f, ENV, { messageTimeoutMs: 50 })
+    const r1 = await settle(s.fetchSince("INBOX", 10))
+    expect(r1.mails).toEqual([])
+    expect(r1.skipped).toEqual([{ uid: 11, code: "message_timeout" }])
+    expect(r1.lastUid).toBe(11)
+    expect(r1.more).toBe(true)
+    const r2 = await settle(s.fetchSince("INBOX", r1.lastUid))
+    expect(uids(r2)).toEqual([12, 13, 14, 15])
+    expect(r2.warning).toBeUndefined()
+  })
+
+  it("a UID that always stalls never stops the folder for more than one run", async () => {
+    const f = fakeClient({ messages: from10(6), hangUids: [13] })
+    const s = source(f, ENV, { messageTimeoutMs: 50 })
+    const read: number[] = []
+    let cursor = 10
+    let runs = 0
+    while (runs < 5) {
+      runs++
+      const out = await settle(s.fetchSince("INBOX", cursor))
+      read.push(...uids(out))
+      cursor = out.lastUid
+      if (!out.more) break
+    }
+    expect(read).toEqual([11, 12, 14, 15, 16])
+    expect(runs).toBe(2)
+  })
+
+  it("the whole-read limit also keeps what it has, and the abandoned read does no more work", async () => {
+    const f = fakeClient({ messages: from10(4), latency: () => 30 })
+    const out = await settle(
+      source(f, ENV, {
+        operationTimeoutMs: 100,
+        messageTimeoutMs: 1000,
+      }).fetchSince("INBOX", 10),
+    )
     expect(out.mails.length).toBeGreaterThanOrEqual(1)
     expect(out.mails.length).toBeLessThan(4)
     expect(out.warning).toBe("imap_timeout")
     expect(out.lastUid).toBe(out.mails[out.mails.length - 1].uid)
-    // Nothing is added to the returned result after it was returned, and the
-    // abandoned read does no more work (no more fetches).
     const seen = out.mails.length
     const fetched = f.calls.filter((c) => c.name === "fetchOne").length
-    await new Promise((r) => setTimeout(r, 300))
+    await vi.advanceTimersByTimeAsync(300)
     expect(out.mails.length).toBe(seen)
     expect(f.calls.filter((c) => c.name === "fetchOne").length).toBe(fetched)
   })
 
   it("a message that comes back after the read was given up on is not added to anything", async () => {
     const f = fakeClient({
-      messages: [ok(1), { uid: 2, size: 10, source: undefined }, ok(3)],
-      latency: (u) => (u === 2 ? 200 : 0),
+      messages: [ok(11), { uid: 12, size: 10, source: undefined }, ok(13)],
+      latency: (u) => (u === 12 ? 200 : 0),
     })
-    const out = await source(f, ENV, {
-      operationTimeoutMs: 60,
-      messageTimeoutMs: 1000,
-    }).fetchSince("INBOX", 0)
-    expect(out.mails.map((m) => m.uid)).toEqual([1])
+    const out = await settle(
+      source(f, ENV, {
+        operationTimeoutMs: 60,
+        messageTimeoutMs: 1000,
+      }).fetchSince("INBOX", 10),
+    )
+    expect(uids(out)).toEqual([11])
     expect(out.warning).toBe("imap_timeout")
-    await new Promise((r) => setTimeout(r, 350))
+    await vi.advanceTimersByTimeAsync(350)
     expect(out.skipped).toEqual([])
-    expect(out.lastUid).toBe(1)
+    expect(out.lastUid).toBe(11)
     expect(f.calls.filter((c) => c.name === "fetchOne")).toHaveLength(2)
   })
 
-  it("a search that fails or hangs with nothing fetched is still the coded error", async () => {
+  it("a search that hangs with nothing fetched is still the coded error", async () => {
     const f = fakeClient({ hang: "search" })
     await expect(
-      source(f, ENV, { operationTimeoutMs: 30 }).fetchSince("INBOX", 0),
+      settle(source(f, ENV, { operationTimeoutMs: 30 }).fetchSince("INBOX", 0)),
     ).rejects.toMatchObject({ code: "imap_timeout" })
+  })
+})
+
+describe("three failures in a row end the read (the breaker)", () => {
+  it("3 consecutive refused messages: the read ends before them, with a code, and nothing is skipped past them", async () => {
+    const f = fakeClient({ messages: from10(8), poison: [13, 14, 15] })
+    const out = await source(f).fetchSince("INBOX", 10)
+    expect(uids(out)).toEqual([11, 12])
+    expect(out.skipped).toEqual([])
+    expect(out.lastUid).toBe(12)
+    expect(out.warning).toBe("imap_read_failed")
+    expect(out.more).toBe(true)
+    expect(f.calls.filter((c) => c.name === "fetchOne")).toHaveLength(5)
+  })
+
+  it("two in a row, then a good one: both are skipped, the read goes on", async () => {
+    const f = fakeClient({ messages: from10(6), poison: [13, 14] })
+    const out = await source(f).fetchSince("INBOX", 10)
+    expect(uids(out)).toEqual([11, 12, 15, 16])
+    expect(out.skipped).toEqual([
+      { uid: 13, code: "message_fetch_failed" },
+      { uid: 14, code: "message_fetch_failed" },
+    ])
+    expect(out.warning).toBeUndefined()
+  })
+
+  it("failures that are not in a row do not add up", async () => {
+    const f = fakeClient({ messages: from10(8), poison: [12, 14, 16, 18] })
+    const out = await source(f).fetchSince("INBOX", 10)
+    expect(out.skipped).toHaveLength(4)
+    expect(out.warning).toBeUndefined()
+  })
+
+  it("the breaker with nothing read before it is the coded error", async () => {
+    const f = fakeClient({ messages: from10(5), poison: [11, 12, 13] })
+    await expect(source(f).fetchSince("INBOX", 10)).rejects.toMatchObject({
+      code: "imap_read_failed",
+    })
+  })
+})
+
+describe("a temporary refusal is tried once more (m-2)", () => {
+  const temp = () =>
+    Object.assign(new Error("NO [UNAVAILABLE] Temporary System Problem"), {
+      code: "ServerBug",
+    })
+
+  it("the second try works: nothing is skipped", async () => {
+    const f = fakeClient({ messages: from10(3), scripted: { 12: [temp()] } })
+    const out = await source(f).fetchSince("INBOX", 10)
+    expect(uids(out)).toEqual([11, 12, 13])
+    expect(out.skipped).toEqual([])
+    expect(
+      f.calls.filter(
+        (c) => c.name === "fetchOne" && String(c.args[0]) === "12",
+      ),
+    ).toHaveLength(2)
+  })
+
+  it("two refusals: skipped, with a code, the read goes on", async () => {
+    const f = fakeClient({
+      messages: from10(3),
+      scripted: { 12: [temp(), temp()] },
+    })
+    const out = await source(f).fetchSince("INBOX", 10)
+    expect(uids(out)).toEqual([11, 13])
+    expect(out.skipped).toEqual([{ uid: 12, code: "message_fetch_failed" }])
+  })
+
+  it("an ordinary refusal is not retried", async () => {
+    const f = fakeClient({ messages: from10(3), poison: [12] })
+    await source(f).fetchSince("INBOX", 10)
+    expect(
+      f.calls.filter(
+        (c) => c.name === "fetchOne" && String(c.args[0]) === "12",
+      ),
+    ).toHaveLength(1)
+  })
+})
+
+describe("the first read: the newest first (and nothing newer than the cursor is lost)", () => {
+  const hundred = () => Array.from({ length: 100 }, (_, i) => ok(i + 1))
+
+  it("the newest messages are read first, newest first", async () => {
+    const f = fakeClient({ messages: hundred() })
+    await source(f).fetchSince("INBOX", 0)
+    const order = f.calls
+      .filter((c) => c.name === "fetchOne")
+      .map((c) => Number(c.args[0]))
+    expect(order.slice(0, 3)).toEqual([100, 99, 98])
+    const firstSizes = String(
+      f.calls.find((c) => c.name === "fetchAll")?.args[0],
+    )
+      .split(",")
+      .map(Number)
+    expect(firstSizes).toHaveLength(25)
+    expect(firstSizes[0]).toBe(100)
+    expect(firstSizes[24]).toBe(76)
+  })
+
+  it("the result is in UID order and the cursor is the newest", async () => {
+    const f = fakeClient({ messages: hundred() })
+    const out = await source(f).fetchSince("INBOX", 0)
+    expect(uids(out)).toEqual(Array.from({ length: 100 }, (_, i) => i + 1))
+    expect(out.lastUid).toBe(100)
+    expect(out.more).toBe(false)
+  })
+
+  it("a stall at the 10th message: nothing newer than the cursor is lost, and the next run picks up what arrived since", async () => {
+    const f = fakeClient({ messages: hundred(), hangUids: [91] })
+    const first = await settle(
+      source(f, ENV, { messageTimeoutMs: 50 }).fetchSince("INBOX", 0),
+    )
+    expect(uids(first)).toEqual([92, 93, 94, 95, 96, 97, 98, 99, 100])
+    expect(first.skipped).toEqual([{ uid: 91, code: "message_timeout" }])
+    expect(first.lastUid).toBe(100)
+    expect(first.more).toBe(true)
+    // Mail that arrived meanwhile is newer than the cursor and is read next.
+    const f2 = fakeClient({ messages: [...hundred(), ok(101), ok(102)] })
+    const second = await source(f2).fetchSince("INBOX", first.lastUid)
+    expect(uids(second)).toEqual([101, 102])
+  })
+
+  it("when the first batch is slow, it stops after the NEWEST 25, with the cursor at the newest", async () => {
+    const f = fakeClient({
+      messages: Array.from({ length: 300 }, (_, i) => ok(i + 1)),
+      latency: () => 8,
+    })
+    const out = await settle(
+      source(f, ENV, { quickBatchMs: 50 }).fetchSince("INBOX", 0),
+    )
+    expect(uids(out)).toHaveLength(25)
+    expect(out.mails[0].uid).toBe(276)
+    expect(out.lastUid).toBe(300)
+    expect(out.more).toBe(true)
+  })
+
+  it("after a cursor it still reads the oldest first, upward", async () => {
+    const f = fakeClient({ messages: hundred() })
+    await source(f).fetchSince("INBOX", 10)
+    const order = f.calls
+      .filter((c) => c.name === "fetchOne")
+      .map((c) => Number(c.args[0]))
+    expect(order.slice(0, 3)).toEqual([11, 12, 13])
   })
 })
 
@@ -1063,17 +1326,6 @@ describe("batches: a small first batch that grows when it was quick", () => {
     // The first batch was quick: the rest goes in one batch.
     expect(sizeCalls).toHaveLength(2)
     expect(String(sizeCalls[1].args[0]).split(",")).toHaveLength(75)
-  })
-
-  it("when the first batch was slow it stops there, with more waiting", async () => {
-    const f = fakeClient({ messages: many(300), latency: () => 8 })
-    const out = await source(f, ENV, { quickBatchMs: 50 }).fetchSince(
-      "INBOX",
-      0,
-    )
-    expect(out.mails).toHaveLength(25)
-    expect(out.more).toBe(true)
-    expect(out.lastUid).toBe(out.mails[24].uid)
   })
 
   it("after a cursor it reads the oldest first and the next run continues from the cursor", async () => {

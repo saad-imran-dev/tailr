@@ -362,6 +362,66 @@ describe("the sync loop", () => {
     expect(table.get("INBOX")?.lastUid).toBe(2)
   })
 
+  it.each(["imap_timeout", "imap_read_failed", "imap_connection_lost"])(
+    "a folder read that fails with %s (not a connect or login failure) is a folder warning: the other folder and markStale still run",
+    async (code) => {
+      table.set("INBOX", {
+        id: "r",
+        folder: "INBOX",
+        uidValidity: "100",
+        lastUid: 40,
+      })
+      const { source } = fakeSource({
+        INBOX: {
+          fetch: () => {
+            throw new MailError(code)
+          },
+        },
+        Spam: { fetch: () => result([1]) },
+      })
+      effects.markStale.mockResolvedValue(3)
+      const out = await syncMailbox(deps(source))
+      expect(out.folders[0]).toMatchObject({ folder: "INBOX", complete: false })
+      expect(out.folders[0].warnings).toEqual([code])
+      expect(out.folders[1]).toMatchObject({
+        folder: "Spam",
+        stored: 1,
+        complete: true,
+      })
+      expect(out.staleMarked).toBe(3)
+      // The cursor of the folder that failed did not move.
+      expect(table.get("INBOX")?.lastUid).toBe(40)
+      expect(table.has("__sync_lock__")).toBe(false)
+    },
+  )
+
+  it.each(["imap_auth_failed", "imap_connect_failed", "imap_tls_failed"])(
+    "%s is still fatal: the run ends with its code",
+    async (code) => {
+      const { source } = fakeSource({
+        INBOX: {
+          fetch: () => {
+            throw new MailError(code)
+          },
+        },
+        Spam: { fetch: () => result([1]) },
+      })
+      await expect(syncMailbox(deps(source))).rejects.toMatchObject({ code })
+      expect(effects.markStale).not.toHaveBeenCalled()
+      expect(table.has("__sync_lock__")).toBe(false)
+    },
+  )
+
+  it("a folder that could not even be opened (its first connection) with a timeout is fatal: the server is not answering at all", async () => {
+    const { source, uidValidity } = fakeSource({
+      INBOX: { fetch: () => result([1]) },
+    })
+    uidValidity.mockRejectedValueOnce(new MailError("imap_timeout"))
+    await expect(syncMailbox(deps(source))).rejects.toMatchObject({
+      code: "imap_timeout",
+    })
+  })
+
   it("keeps going with the next folder when one is not on the server", async () => {
     const { source } = fakeSource({
       INBOX: { fetch: () => result([1]) },
