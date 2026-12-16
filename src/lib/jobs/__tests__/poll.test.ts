@@ -142,6 +142,16 @@ describe("nextPollState", () => {
       )
     })
 
+    it("the page's cleanup (unmount) ends a poll that was going, without losing contact", () => {
+      const going = run([{ type: "startClicked" }, { type: "pollFailed" }])
+      expect(going).toEqual({ active: true, failures: 1, lost: false })
+      expect(nextPollState(going, { type: "unmount" })).toEqual({
+        active: false,
+        failures: 1,
+        lost: false,
+      })
+    })
+
     it("a new start after lost contact polls again", () => {
       const lost = run([
         { type: "startClicked" },

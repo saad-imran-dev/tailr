@@ -183,6 +183,16 @@ export default function JobsPage() {
     }
   }, [poll.active, poll.lost, look, load])
 
+  // When the page goes away the poll machine is told, so the state it holds
+  // (and the interval its effect clears) agree. A separate effect, because the
+  // polling effect's own cleanup also runs on every filter change.
+  useEffect(
+    () => () => {
+      setPoll((p) => nextPollState(p, { type: "unmount" }))
+    },
+    [],
+  )
+
   async function start(kind: RunKind) {
     setNotice("")
     setError("")

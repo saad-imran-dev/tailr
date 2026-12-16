@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { safeErrorText } from "../safe-error"
+import { redactErrorLines, safeErrorText } from "../safe-error"
 
 describe("safeErrorText", () => {
   it.each([
@@ -132,5 +132,173 @@ describe("safeErrorText", () => {
   it("handles an unknown error value", () => {
     expect(safeErrorText(undefined)).toBe("unknown error")
     expect(safeErrorText(new Error("x /a/b/c.ts"))).toBe("x [path]")
+  })
+})
+
+describe("safeErrorText caps its input before any pattern runs", () => {
+  it("cuts a long message and marks it", () => {
+    const out = safeErrorText(`${"word ".repeat(1000)}`, 160)
+    expect(out.length).toBeLessThanOrEqual(160)
+    expect(out.endsWith(" [truncated]")).toBe(true)
+  })
+
+  it("marks only when it cut: 2000 characters pass whole, 2001 are cut", () => {
+    expect(safeErrorText("a".repeat(2000), 5000)).not.toContain("[truncated]")
+    expect(safeErrorText("a".repeat(2001), 5000)).toContain("[truncated]")
+  })
+
+  it("keeps the marker inside the maximum, whatever the maximum", () => {
+    for (const max of [30, 60, 160, 300]) {
+      const out = safeErrorText("x ".repeat(5000), max)
+      expect(out.length).toBeLessThanOrEqual(max)
+      expect(out.endsWith("[truncated]")).toBe(true)
+    }
+  })
+
+  it("never shows half a path where the input was cut", () => {
+    const out = safeErrorText(
+      `${"w ".repeat(990)} /Users/saad/secret/dir/file.ts`,
+      5000,
+    )
+    expect(out).not.toContain("saad")
+    expect(out).not.toContain("/Users")
+  })
+
+  it("finishes 1 MB of dotted text, and 1 MB of host:port tokens, in well under 5 seconds each", () => {
+    // Loose limit, as in the flake fix: the unbounded patterns took many minutes
+    // on this input, so 5 s still fails on a real regression.
+    for (const text of [
+      "a.".repeat(500_000),
+      "db-host:5432 ".repeat(80_000),
+      "a.b.c.d:".repeat(130_000),
+    ]) {
+      const started = performance.now()
+      const out = safeErrorText(text)
+      expect(performance.now() - started).toBeLessThan(5000)
+      expect(out.length).toBeLessThanOrEqual(160)
+    }
+  })
+
+  it("redactErrorLines is bounded the same way", () => {
+    const started = performance.now()
+    const out = redactErrorLines({ errors: ["a.".repeat(500_000)] })
+    expect(performance.now() - started).toBeLessThan(5000)
+    expect(out.errors[0].length).toBeLessThanOrEqual(300)
+  })
+})
+
+describe("secrets in error text", () => {
+  it("redacts a Bearer token, alone or after Authorization", () => {
+    expect(safeErrorText("Authorization: Bearer abc123def456")).toBe(
+      "Authorization: [secret]",
+    )
+    expect(safeErrorText("sent Bearer abc.def-ghi_jkl then failed")).toBe(
+      "sent Bearer [secret] then failed",
+    )
+    expect(safeErrorText("Authorization: Basic dXNlcjpwYXNz")).toBe(
+      "Authorization: [secret]",
+    )
+  })
+
+  it.each([
+    ["token=abc123", "token=[secret]"],
+    ["access_key=AKIAXYZ123", "access_key=[secret]"],
+    ["password=hunter2", "password=[secret]"],
+    ["api_key: sk-live-9", "api_key: [secret]"],
+    ["secret = s3cr3t", "secret = [secret]"],
+    ["X-Auth-Token: abcdef", "X-Auth-Token: [secret]"],
+    ['{"password":"hunter2","user":"x"}', '{"password":[secret],"user":"x"}'],
+    ["client_secret='abc def'", "client_secret=[secret]"],
+  ])("redacts the value of %s", (input, output) => {
+    const out = safeErrorText(input)
+    expect(out).toBe(output)
+    expect(out).not.toMatch(/abc123|AKIA|hunter2|sk-live|s3cr3t|abcdef|abc def/)
+  })
+
+  it("redacts every secret in one message and keeps the other words", () => {
+    expect(
+      safeErrorText(
+        "login failed token=abc123 access_key=AKIAXYZ password=hunter2 for user bob",
+      ),
+    ).toBe(
+      "login failed token=[secret] access_key=[secret] password=[secret] for user bob",
+    )
+  })
+
+  it("leaves ordinary text with no separator alone", () => {
+    for (const text of [
+      "Argument `key` is missing",
+      "invalid token type",
+      "the password was wrong",
+    ]) {
+      expect(safeErrorText(text)).toBe(text)
+    }
+  })
+})
+
+describe("status codes and other word:number pairs stay readable", () => {
+  it.each([
+    "HTTP error:404 status:503 code:429",
+    "status: 503",
+    "status:503",
+    "errno:111 exit:1 line:42 retry:3",
+    "statusCode:500 error_code:12",
+  ])("keeps: %s", (text) => {
+    expect(safeErrorText(text)).toBe(text)
+  })
+
+  it("still redacts a real host:port next to them", () => {
+    expect(safeErrorText("status:503 from db:5432")).toBe(
+      "status:503 from [host]",
+    )
+    expect(safeErrorText("code:429 at mydb-host:5432")).toBe(
+      "code:429 at [host]",
+    )
+  })
+})
+
+describe("addresses and paths the first version missed", () => {
+  it.each([
+    ["connect ECONNREFUSED ::1:5432", "connect ECONNREFUSED [host]"],
+    ["connect ECONNREFUSED ::1", "connect ECONNREFUSED [host]"],
+    ["at 2606:4700::6810:84e5:443", "at [host]"],
+    ["to fe80::1ff:fe23:4567:890a failed", "to [host] failed"],
+    ["1:2:3:4:5:6:7:8", "[host]"],
+  ])("redacts a bracket-less IPv6 address: %s", (input, output) => {
+    expect(safeErrorText(input)).toBe(output)
+  })
+
+  it("leaves times, scope operators and ratios alone", () => {
+    for (const text of [
+      "at 12:30:45 today",
+      "std::string failed",
+      "ratio 3:2",
+    ]) {
+      expect(safeErrorText(text)).toBe(text)
+    }
+  })
+
+  it.each([
+    ["open \\\\server\\share\\x.log failed", "open [path] failed"],
+    ["open \\\\server\\share\\My Docs\\x.log failed", "open [path] failed"],
+    ["open \\\\10.0.0.5\\c$\\dir\\x.log", "open [path]"],
+  ])("redacts a UNC path whole: %s", (input, output) => {
+    expect(safeErrorText(input)).toBe(output)
+  })
+
+  it.each([
+    ["open C:\\Users\\John Smith\\app\\x.ts failed", "open [path] failed"],
+    ["cannot read C:\\Program Files\\My App\\data\\x.db", "cannot read [path]"],
+    ["cannot read /Users/John Smith/app/x.ts", "cannot read [path]"],
+    ["cannot read /home/jane doe/My Files/x.log now", "cannot read [path] now"],
+  ])("redacts a path with spaces whole: %s", (input, output) => {
+    expect(safeErrorText(input)).toBe(output)
+  })
+
+  it("does not join two paths or swallow the words between them", () => {
+    expect(safeErrorText("see /etc/hosts and /var/log/x")).toBe(
+      "see [path] and [path]",
+    )
+    expect(safeErrorText("and/or the rest")).toBe("and/or the rest")
   })
 })
