@@ -128,3 +128,53 @@ describe("fetchRemoteOk", () => {
     expect(out.errors[0]).toMatch(/remoteok.*429/)
   })
 })
+
+describe("remote source hardening", () => {
+  it("turns a timeout into an error entry for both sources", async () => {
+    const f = vi.fn(async () => {
+      throw new DOMException("timed out", "TimeoutError")
+    }) as unknown as typeof fetch
+    expect((await fetchRemotive("x", f)).errors).toEqual([
+      "remotive: timed out after 15s",
+    ])
+    expect((await fetchRemoteOk(f)).errors).toEqual([
+      "remoteok: timed out after 15s",
+    ])
+  })
+
+  it("passes an abort signal", async () => {
+    const { f, calls } = fakeFetch({
+      "https://remoteok.com/api": [{ legal: "x" }],
+    })
+    await fetchRemoteOk(f)
+    expect(calls[0].init?.signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it("skips remotive jobs without an id and counts them", async () => {
+    const { f } = fakeFetch({
+      "https://remotive.com/api/remote-jobs?search=x": {
+        jobs: [
+          { id: 5, title: "A" },
+          { title: "no id" },
+          { id: "", title: "empty" },
+        ],
+      },
+    })
+    const out = await fetchRemotive("x", f)
+    expect(out.jobs.map((j) => j.externalId)).toEqual(["remotive:5"])
+    expect(out.errors).toEqual(["remotive: 2 jobs skipped (missing id)"])
+  })
+
+  it("skips remoteok postings without an id but not the legal notice", async () => {
+    const { f } = fakeFetch({
+      "https://remoteok.com/api": [
+        { legal: "terms" },
+        { id: "1", position: "A", company: "C" },
+        { position: "no id", company: "C" },
+      ],
+    })
+    const out = await fetchRemoteOk(f)
+    expect(out.jobs.map((j) => j.externalId)).toEqual(["remoteok:1"])
+    expect(out.errors).toEqual(["remoteok: 1 job skipped (missing id)"])
+  })
+})

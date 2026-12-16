@@ -219,3 +219,142 @@ describe("fetchBoard failures", () => {
     expect(calls).toHaveLength(0)
   })
 })
+
+describe("fetchBoard timeout", () => {
+  const portal = { ats: "lever" as const, slug: "acme", company: "Acme" }
+
+  it("passes a 15 second abort signal on every request", async () => {
+    const { f, calls } = fakeFetch({
+      "https://api.lever.co/v0/postings/acme?mode=json": [],
+    })
+    await fetchBoard(portal, f)
+    const signal = calls[0].init?.signal
+    expect(signal).toBeInstanceOf(AbortSignal)
+    expect(signal?.aborted).toBe(false)
+  })
+
+  it("turns a timeout into an error entry instead of throwing", async () => {
+    const f = vi.fn(async () => {
+      throw new DOMException(
+        "The operation timed out. BODY-SNIPPET",
+        "TimeoutError",
+      )
+    }) as unknown as typeof fetch
+    const out = await fetchBoard(portal, f)
+    expect(out.jobs).toEqual([])
+    expect(out.errors).toEqual(["lever:acme: timed out after 15s"])
+  })
+
+  it("treats an AbortError the same way", async () => {
+    const f = vi.fn(async () => {
+      throw new DOMException("aborted", "AbortError")
+    }) as unknown as typeof fetch
+    expect((await fetchBoard(portal, f)).errors[0]).toMatch(/timed out/)
+  })
+
+  it("turns a timeout while reading the body into an error entry", async () => {
+    const f = vi.fn(async () => {
+      const res = new Response("{}", { status: 200 })
+      res.json = async () => {
+        throw new DOMException("timed out", "TimeoutError")
+      }
+      return res
+    }) as unknown as typeof fetch
+    const out = await fetchBoard(portal, f)
+    expect(out.errors).toEqual(["lever:acme: timed out after 15s"])
+  })
+})
+
+describe("fetchBoard missing ids", () => {
+  it("skips greenhouse jobs without an id and reports the count once", async () => {
+    const job = (id: unknown) => ({
+      ...(id === undefined ? {} : { id }),
+      title: "T",
+      absolute_url: "https://boards.greenhouse.io/acme/jobs/1",
+      content: "x",
+    })
+    const { f } = fakeFetch({
+      "https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true": {
+        jobs: [job(1), job(undefined), job(""), job(null), job(2)],
+      },
+    })
+    const out = await fetchBoard(
+      { ats: "greenhouse", slug: "acme", company: "Acme" },
+      f,
+    )
+    expect(out.jobs.map((j) => j.externalId)).toEqual([
+      "greenhouse:1",
+      "greenhouse:2",
+    ])
+    expect(out.errors).toEqual(["greenhouse:acme: 3 jobs skipped (missing id)"])
+  })
+
+  it("skips lever and ashby jobs without an id, singular wording for one", async () => {
+    const lever = fakeFetch({
+      "https://api.lever.co/v0/postings/acme?mode=json": [
+        { id: "a", text: "A", hostedUrl: "u" },
+        { text: "no id", hostedUrl: "u" },
+      ],
+    })
+    const l = await fetchBoard(
+      { ats: "lever", slug: "acme", company: "A" },
+      lever.f,
+    )
+    expect(l.jobs.map((j) => j.externalId)).toEqual(["lever:a"])
+    expect(l.errors).toEqual(["lever:acme: 1 job skipped (missing id)"])
+
+    const ashby = fakeFetch({
+      "https://api.ashbyhq.com/posting-api/job-board/acme?includeCompensation=true":
+        {
+          jobs: [
+            { id: "  ", title: "x" },
+            { id: "b", title: "B" },
+          ],
+        },
+    })
+    const a = await fetchBoard(
+      { ats: "ashby", slug: "acme", company: "A" },
+      ashby.f,
+    )
+    expect(a.jobs.map((j) => j.externalId)).toEqual(["ashby:b"])
+    expect(a.errors).toEqual(["ashby:acme: 1 job skipped (missing id)"])
+  })
+
+  it("never produces an undefined externalId", async () => {
+    const { f } = fakeFetch({
+      "https://api.lever.co/v0/postings/acme?mode=json": [
+        { text: "x" },
+        { id: 0, text: "zero" },
+      ],
+    })
+    const out = await fetchBoard(
+      { ats: "lever", slug: "acme", company: "A" },
+      f,
+    )
+    expect(out.jobs.map((j) => j.externalId)).toEqual(["lever:0"])
+  })
+})
+
+describe("fetchBoard slugs", () => {
+  const portal = (slug: string) => ({
+    ats: "greenhouse" as const,
+    slug,
+    company: "X",
+  })
+
+  it.each(["..", ".", "-x", ".hidden", "a/b", "a..b", "", "a b", "x?y"])(
+    "rejects %j without making a request",
+    async (slug) => {
+      const { f, calls } = fakeFetch({})
+      const out = await fetchBoard(portal(slug), f)
+      expect(out.errors[0]).toMatch(/invalid slug/)
+      expect(calls).toHaveLength(0)
+    },
+  )
+
+  it.each(["acme", "a.b_c-1", "_x", "A1"])("accepts %j", async (slug) => {
+    const { f, calls } = fakeFetch({})
+    await fetchBoard(portal(slug), f)
+    expect(calls).toHaveLength(1)
+  })
+})

@@ -1,6 +1,7 @@
 import type { RawJob, SourceResult } from "./types"
 
 export const USER_AGENT = "tailr-dev"
+export const REQUEST_TIMEOUT_MS = 15_000
 
 const NAMED_ENTITIES: Record<string, string> = {
   amp: "&",
@@ -45,18 +46,26 @@ export function htmlToText(html: string): string {
 
 type Fetched = { ok: true; data: unknown } | { ok: false; error: string }
 
-// Errors name the source and status only, never the response body.
+const isTimeout = (err: unknown): boolean =>
+  err instanceof Error &&
+  (err.name === "TimeoutError" || err.name === "AbortError")
+
+// Errors name the source and status only, never the response body. The timeout
+// covers reading the body too, and a timeout is a result entry, not a throw.
 export async function getJson(
   f: typeof fetch,
   url: string,
   label: string,
 ): Promise<Fetched> {
+  const timedOut = `${label}: timed out after ${REQUEST_TIMEOUT_MS / 1000}s`
   let res: Response
   try {
     res = await f(url, {
       headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })
   } catch (err) {
+    if (isTimeout(err)) return { ok: false, error: timedOut }
     return {
       ok: false,
       error: `${label}: ${err instanceof Error ? err.message : "request failed"}`,
@@ -67,9 +76,23 @@ export async function getJson(
   if (!res.ok) return { ok: false, error: `${label}: HTTP ${res.status}` }
   try {
     return { ok: true, data: await res.json() }
-  } catch {
+  } catch (err) {
+    if (isTimeout(err)) return { ok: false, error: timedOut }
     return { ok: false, error: `${label}: response was not valid JSON` }
   }
+}
+
+// An id is a non-empty string or a finite number; anything else would build an
+// "x:undefined" externalId that collides with every other such job.
+export function hasId(v: unknown): v is string | number {
+  return (
+    (typeof v === "string" && v.trim() !== "") ||
+    (typeof v === "number" && Number.isFinite(v))
+  )
+}
+
+export function skippedMessage(label: string, count: number): string {
+  return `${label}: ${count} ${count === 1 ? "job" : "jobs"} skipped (missing id)`
 }
 
 export function toDate(value: unknown): Date | null {
@@ -84,7 +107,10 @@ type Portal = {
   company: string
 }
 
-const SLUG_RE = /^[A-Za-z0-9._-]+$/
+// No leading "." or "-", and no ".." anywhere, so a slug cannot climb out of
+// the board path or read as a flag.
+const SLUG_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/
+const isValidSlug = (slug: string) => SLUG_RE.test(slug) && !slug.includes("..")
 
 const str = (v: unknown): string | null =>
   typeof v === "string" && v ? v : null
@@ -92,9 +118,18 @@ const str = (v: unknown): string | null =>
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null
 
-function mapGreenhouse(data: unknown, company: string): RawJob[] | null {
+type Mapped = { jobs: RawJob[]; skipped: number }
+
+function withIds(list: unknown[]): { items: Obj[]; skipped: number } {
+  const objs = list.filter(isObj)
+  const items = objs.filter((j) => hasId(j.id))
+  return { items, skipped: objs.length - items.length }
+}
+
+function mapGreenhouse(data: unknown, company: string): Mapped | null {
   if (!isObj(data) || !Array.isArray(data.jobs)) return null
-  return data.jobs.filter(isObj).map((j) => {
+  const { items, skipped } = withIds(data.jobs)
+  const jobs = items.map((j) => {
     const location = isObj(j.location) ? str(j.location.name) : null
     return {
       source: "greenhouse",
@@ -111,11 +146,13 @@ function mapGreenhouse(data: unknown, company: string): RawJob[] | null {
       salary: null,
     }
   })
+  return { jobs, skipped }
 }
 
-function mapLever(data: unknown, company: string): RawJob[] | null {
+function mapLever(data: unknown, company: string): Mapped | null {
   if (!Array.isArray(data)) return null
-  return data.filter(isObj).map((j) => {
+  const { items, skipped } = withIds(data)
+  const jobs = items.map((j) => {
     const lists = Array.isArray(j.lists) ? j.lists.filter(isObj) : []
     const description = [
       str(j.descriptionPlain) ?? htmlToText(str(j.description) ?? ""),
@@ -150,11 +187,13 @@ function mapLever(data: unknown, company: string): RawJob[] | null {
           : null,
     }
   })
+  return { jobs, skipped }
 }
 
-function mapAshby(data: unknown, company: string): RawJob[] | null {
+function mapAshby(data: unknown, company: string): Mapped | null {
   if (!isObj(data) || !Array.isArray(data.jobs)) return null
-  return data.jobs.filter(isObj).map((j) => {
+  const { items, skipped } = withIds(data.jobs as unknown[])
+  const jobs = items.map((j) => {
     const components =
       isObj(j.compensation) && Array.isArray(j.compensation.summaryComponents)
         ? j.compensation.summaryComponents.filter(isObj)
@@ -189,6 +228,7 @@ function mapAshby(data: unknown, company: string): RawJob[] | null {
         : null,
     }
   })
+  return { jobs, skipped }
 }
 
 export async function fetchBoard(
@@ -196,7 +236,7 @@ export async function fetchBoard(
   f: typeof fetch = fetch,
 ): Promise<SourceResult> {
   const label = `${portal.ats}:${portal.slug}`
-  if (!SLUG_RE.test(portal.slug)) {
+  if (!isValidSlug(portal.slug)) {
     return { jobs: [], errors: [`${label}: invalid slug`] }
   }
 
@@ -214,8 +254,11 @@ export async function fetchBoard(
     lever: mapLever,
     ashby: mapAshby,
   }[portal.ats]
-  const jobs = mapper(res.data, portal.company)
-  if (!jobs)
+  const mapped = mapper(res.data, portal.company)
+  if (!mapped)
     return { jobs: [], errors: [`${label}: unexpected response shape`] }
-  return { jobs, errors: [] }
+  return {
+    jobs: mapped.jobs,
+    errors: mapped.skipped > 0 ? [skippedMessage(label, mapped.skipped)] : [],
+  }
 }
