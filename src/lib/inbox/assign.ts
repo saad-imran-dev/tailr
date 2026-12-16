@@ -1,5 +1,5 @@
 import { isPreparing } from "@/lib/apply/status"
-import { recordChange } from "@/lib/apply/status-change"
+import { lockPacket, recordChange } from "@/lib/apply/status-change"
 import type { MailClass } from "@/lib/mail/classify"
 import {
   classSource,
@@ -45,6 +45,8 @@ export async function assignEvent(
   clock: () => Date = () => new Date(),
 ): Promise<AssignResult> {
   return prisma.$transaction(async (tx) => {
+    // The packet first (the lock order in status-change.ts), then the event.
+    await lockPacket(tx, applicationId)
     const event = await tx.emailEvent.findUnique({ where: { id: eventId } })
     if (!event) return { kind: "event_not_found" } as const
     const first = await tx.application.findUnique({

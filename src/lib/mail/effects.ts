@@ -1,5 +1,5 @@
 import { isPreparing } from "../apply/status"
-import { recordChange } from "../apply/status-change"
+import { lockPacket, recordChange } from "../apply/status-change"
 import { prisma } from "../prisma"
 import { applicationIdFromAddresses } from "./alias"
 import {
@@ -262,6 +262,8 @@ async function record(mail: IncomingMail, deps: Deps): Promise<RecordResult> {
 
   try {
     return await prisma.$transaction(async (tx) => {
+      // The packet first (see the lock order in status-change.ts), then the event.
+      if (applicationId) await lockPacket(tx, applicationId)
       const event = await tx.emailEvent.create({
         data: {
           messageId,
@@ -307,7 +309,7 @@ async function record(mail: IncomingMail, deps: Deps): Promise<RecordResult> {
       // event rows' foreign key), so "Mark applied" at the same moment either
       // sees this event when it looks for replies, or this mail sees the packet
       // as applied: no reply is left doing nothing.
-      await tx.$queryRaw`SELECT id FROM "Application" WHERE id = ${applicationId} FOR NO KEY UPDATE`
+      await lockPacket(tx, applicationId)
       for (let attempt = 0; attempt < MAX_REPLANS; attempt++) {
         const row = await tx.application.findUnique({
           where: { id: applicationId },
@@ -448,6 +450,12 @@ export async function acceptSuggestion(
   clock: () => Date = () => new Date(),
 ): Promise<ResolveResult> {
   return prisma.$transaction(async (tx) => {
+    // The packet first (the lock order in status-change.ts), then the event.
+    const owner = await tx.emailEvent.findUnique({
+      where: { id: eventId },
+      select: { applicationId: true },
+    })
+    if (owner?.applicationId) await lockPacket(tx, owner.applicationId)
     for (let attempt = 0; attempt < MAX_REPLANS; attempt++) {
       const event = await tx.emailEvent.findUnique({ where: { id: eventId } })
       if (!event) return { kind: "not_found" } as const
@@ -545,18 +553,26 @@ export async function dismissSuggestion(
   eventId: string,
   clock: () => Date = () => new Date(),
 ): Promise<ResolveResult> {
-  const event = await prisma.emailEvent.findUnique({ where: { id: eventId } })
-  if (!event) return { kind: "not_found" }
-  if (event.resolution === "dismissed") return { kind: "dismissed" }
-  if (event.resolution === "accepted") {
-    return { kind: "already_resolved", resolution: "accepted" }
-  }
-  if (event.effect !== "suggested") return { kind: "no_suggestion" }
-  await prisma.emailEvent.updateMany({
-    where: { id: eventId, resolution: "pending" },
-    data: { resolution: "dismissed", resolvedAt: clock() },
+  return prisma.$transaction(async (tx): Promise<ResolveResult> => {
+    // The packet first (the lock order in status-change.ts), then the event.
+    const owner = await tx.emailEvent.findUnique({
+      where: { id: eventId },
+      select: { applicationId: true },
+    })
+    if (owner?.applicationId) await lockPacket(tx, owner.applicationId)
+    const event = await tx.emailEvent.findUnique({ where: { id: eventId } })
+    if (!event) return { kind: "not_found" }
+    if (event.resolution === "dismissed") return { kind: "dismissed" }
+    if (event.resolution === "accepted") {
+      return { kind: "already_resolved", resolution: "accepted" }
+    }
+    if (event.effect !== "suggested") return { kind: "no_suggestion" }
+    await tx.emailEvent.updateMany({
+      where: { id: eventId, resolution: "pending" },
+      data: { resolution: "dismissed", resolvedAt: clock() },
+    })
+    return { kind: "dismissed" }
   })
-  return { kind: "dismissed" }
 }
 
 // An application that is still only "applied" or "acknowledged" after this many

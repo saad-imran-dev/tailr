@@ -28,6 +28,7 @@ import { networkInterfaces, tmpdir } from "node:os"
 import { join } from "node:path"
 import { PrismaClient } from "@prisma/client"
 import JSZip from "jszip"
+import "../src/test-support/request-host"
 import { NextRequest } from "next/server"
 
 const E2E_DB = "tailr_e2e"
@@ -582,7 +583,11 @@ async function partB() {
     "not ready before a search profile has work-rights answers",
     async () => {
       const res = await (
-        await listJobs(new NextRequest("http://localhost/api/jobs"))
+        await listJobs(
+          new NextRequest("http://localhost/api/jobs", {
+            headers: { host: "localhost" },
+          }),
+        )
       ).json()
       check(res.ready === false, "/jobs said ready")
       check(
@@ -634,7 +639,11 @@ async function partB() {
         data: { company: "Fixture Co", ats: "greenhouse", slug: "fixtureco" },
       })
       const res2 = await (
-        await listJobs(new NextRequest("http://localhost/api/jobs"))
+        await listJobs(
+          new NextRequest("http://localhost/api/jobs", {
+            headers: { host: "localhost" },
+          }),
+        )
       ).json()
       check(
         res2.ready === true,
@@ -825,7 +834,11 @@ async function partB() {
     "/jobs shows the shortlist with evidence; the run state is served",
     async () => {
       const res = await (
-        await listJobs(new NextRequest("http://localhost/api/jobs"))
+        await listJobs(
+          new NextRequest("http://localhost/api/jobs", {
+            headers: { host: "localhost" },
+          }),
+        )
       ).json()
       check(res.ready === true, "not ready")
       const ids = res.jobs.map((j: { title: string }) => j.title)
@@ -843,7 +856,9 @@ async function partB() {
       )
       const filtered = await (
         await listJobs(
-          new NextRequest("http://localhost/api/jobs?status=filtered_out"),
+          new NextRequest("http://localhost/api/jobs?status=filtered_out", {
+            headers: { host: "localhost" },
+          }),
         )
       ).json()
       check(
@@ -2064,6 +2079,154 @@ async function partMail() {
       check(row.rejections === 2, `rejections ${row.rejections} (c2, c3)`)
       check(row.noResponse === 1, `noResponse ${row.noResponse} (c4)`)
       return "14 of 14 attacks held; corrections group: applied 5, replied 1, interviews 2, offers 0, rejections 2, no_response 1"
+    },
+  )
+
+  await step(
+    "lock order: Mark applied against a mail, and accept against an owner revert, in both orders, 20 trials each: no deadlock, a consistent end state, one live row",
+    async () => {
+      const { PUT: putStatus } = await import(
+        "../src/app/api/applications/[id]/route"
+      )
+      const { markApplied } = await import("../src/lib/apply/applied")
+      const INVITE = "We would like to schedule an interview"
+      const REJECT =
+        "We regret to inform you. Unfortunately we are not moving forward"
+      const put = async (id: string, status: string) => {
+        const res = await putStatus(
+          new Request(`http://localhost/api/applications/${id}`, {
+            method: "PUT",
+            body: JSON.stringify({ status }),
+          }),
+          { params: Promise.resolve({ id }) },
+        )
+        check(res.status === 200, `PUT ${status} ${res.status}`)
+      }
+      // Both start at the same moment (a barrier); `aFirst` says which one is
+      // released first. Any error, a Postgres deadlock (40P01) included, fails.
+      const race = async (
+        a: () => Promise<unknown>,
+        b: () => Promise<unknown>,
+        aFirst: boolean,
+      ) => {
+        let release = () => {}
+        const gate = new Promise<void>((r) => {
+          release = r
+        })
+        const first = aFirst ? a : b
+        const second = aFirst ? b : a
+        const done = [gate.then(first), gate.then(second)]
+        release()
+        const settled = await Promise.allSettled(done)
+        for (const r of settled) {
+          check(
+            r.status === "fulfilled",
+            `a racing writer failed: ${String((r as PromiseRejectedResult).reason).slice(0, 200)}`,
+          )
+        }
+      }
+      const liveRows = (id: string) =>
+        prisma.statusChange.findMany({
+          where: { applicationId: id, reverted: false },
+        })
+      const noDuplicates = (
+        rows: { status: string; source: string; eventId: string | null }[],
+      ) => {
+        const keys = rows.map((r) => `${r.status}|${r.source}|${r.eventId}`)
+        return new Set(keys).size === keys.length
+      }
+      let trials = 0
+      for (const aFirst of [true, false]) {
+        for (let i = 0; i < 20; i++) {
+          trials += 2
+          const tag = `${aFirst ? "a" : "b"}${i}`
+          // Mark applied against mail effects (four mails of one packet at once,
+          // so the narrow window is hit often).
+          const pm = await packet("prepared", null)
+          const ids = [0, 1, 2, 3].map(
+            (k) => `<lock-m-${tag}-${k}@mail.example>`,
+          )
+          await race(
+            () => markApplied(pm.id, () => new Date(NOW.getTime() - 1000)),
+            () =>
+              Promise.all(
+                ids.map((id) =>
+                  recordMail(
+                    { ...mail(pm, id, INVITE), receivedAt: day(1) },
+                    deps,
+                  ),
+                ),
+              ),
+            aFirst,
+          )
+          const events = await prisma.emailEvent.findMany({
+            where: { messageId: { in: ids } },
+          })
+          const appM = await prisma.application.findUniqueOrThrow({
+            where: { id: pm.id },
+          })
+          const rowsM = await liveRows(pm.id)
+          check(appM.appliedAt !== null, `${tag}: not marked applied`)
+          check(
+            events.length === 4,
+            `${tag}: ${events.length} of 4 mails stored`,
+          )
+          for (const ev of events) {
+            // A repeated invitation changes nothing once the packet is at
+            // "interview"; before that, "none" means the mail was lost.
+            check(
+              ev.effect !== "none" || appM.status === "interview",
+              `${tag}: an invitation was left doing nothing (status ${appM.status})`,
+            )
+            check(
+              ev.effect === "applied" ||
+                ev.effect === "none" ||
+                (ev.effect === "suggested" && ev.resolution === "pending"),
+              `${tag}: inconsistent ${ev.effect}/${ev.resolution}/${appM.status}`,
+            )
+          }
+          check(
+            events.every((e) => e.effect !== "applied") ||
+              rowsM.some(
+                (r) => r.status === "interview" && r.source === "mail",
+              ),
+            `${tag}: an applied mail has no live row`,
+          )
+          check(noDuplicates(rowsM), `${tag}: a duplicate live row`)
+
+          // Accept against an owner revert.
+          const pa = await packet("applied", day(20))
+          await recordMail(
+            {
+              ...mail(pa, `<lock-a-${tag}@mail.example>`, REJECT),
+              receivedAt: day(1),
+            },
+            deps,
+          )
+          const sug = await prisma.emailEvent.findUniqueOrThrow({
+            where: { messageId: `<lock-a-${tag}@mail.example>` },
+          })
+          check(sug.effect === "suggested", `${tag}: no suggestion made`)
+          await race(
+            () => resolveMod.acceptSuggestion(sug.id, () => NOW),
+            () => put(pa.id, "acknowledged"),
+            aFirst,
+          )
+          const st = await statusOf(pa.id)
+          const rowsA = await liveRows(pa.id)
+          const rejected = rowsA.some((r) => r.status === "rejected")
+          check(
+            rejected === (st === "rejected"),
+            `${tag}: status ${st} but live rejected row ${rejected}`,
+          )
+          check(
+            st === "rejected" || st === "acknowledged",
+            `${tag}: status ${st}`,
+          )
+          check(noDuplicates(rowsA), `${tag}: a duplicate live row`)
+        }
+      }
+      return `${trials} trials (20 per order, 2 races): no deadlock, consistent end states, no duplicate live row`
     },
   )
 

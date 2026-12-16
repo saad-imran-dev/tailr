@@ -27,7 +27,12 @@ import { POST as score } from "@/app/api/jobs/score/route"
 import { resetRuns, runsSnapshot } from "@/lib/jobs/runs"
 import { ReadinessError } from "@/lib/readiness"
 
-const get = (qs = "") => GET(new NextRequest(`http://localhost/api/jobs${qs}`))
+const get = (qs = "") =>
+  GET(
+    new NextRequest(`http://localhost/api/jobs${qs}`, {
+      headers: { host: "localhost" },
+    }),
+  )
 const args = () => prismaMock.jobPosting.findMany.mock.calls[0][0]
 const where = () => args().where
 

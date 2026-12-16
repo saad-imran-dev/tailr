@@ -116,6 +116,7 @@ const { db, prismaMock } = vi.hoisted(() => {
         return data
       }),
       findMany: vi.fn(async () => []),
+      findFirst: vi.fn(async () => null),
       updateMany: vi.fn(async () => ({ count: 0 })),
     },
     application: {

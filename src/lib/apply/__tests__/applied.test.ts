@@ -5,7 +5,13 @@ const { prismaMock } = vi.hoisted(() => ({
     application: { findUnique: vi.fn(), updateMany: vi.fn(), update: vi.fn() },
     jobPosting: { update: vi.fn() },
     emailEvent: { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() },
-    statusChange: { create: vi.fn(), findMany: vi.fn(), updateMany: vi.fn() },
+    statusChange: {
+      create: vi.fn(),
+      findMany: vi.fn(),
+      findFirst: vi.fn(),
+      updateMany: vi.fn(),
+    },
+    $queryRaw: vi.fn(),
     $transaction: vi.fn(),
   },
 }))

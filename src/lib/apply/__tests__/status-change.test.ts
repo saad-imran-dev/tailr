@@ -25,6 +25,7 @@ const state = {
 }
 let n = 0
 const tx = {
+  $queryRaw: vi.fn(),
   statusChange: {
     create: vi.fn(
       async ({
@@ -48,6 +49,27 @@ const tx = {
             c.applicationId === where.applicationId &&
             c.reverted === where.reverted,
         ),
+    ),
+    findFirst: vi.fn(
+      async ({
+        where,
+      }: {
+        where: {
+          applicationId: string
+          status: string
+          source: string
+          eventId: string | null
+          reverted: boolean
+        }
+      }) =>
+        state.changes.find(
+          (c) =>
+            c.applicationId === where.applicationId &&
+            c.status === where.status &&
+            c.source === where.source &&
+            c.eventId === where.eventId &&
+            c.reverted === where.reverted,
+        ) ?? null,
     ),
     updateMany: vi.fn(
       async ({

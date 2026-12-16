@@ -7,6 +7,7 @@ export default defineConfig({
   test: {
     environment: "node",
     globals: true,
+    setupFiles: ["src/test-support/request-host.ts"],
     include: ["src/**/*.test.ts"],
   },
 })

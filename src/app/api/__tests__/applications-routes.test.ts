@@ -16,7 +16,12 @@ const { prismaMock, resolvePacketPdf, markApplied, rerenderPdf } = vi.hoisted(
       cvVariant: { findMany: vi.fn() },
       jobPosting: { update: vi.fn() },
       $queryRaw: vi.fn(),
-      statusChange: { create: vi.fn(), findMany: vi.fn(), updateMany: vi.fn() },
+      statusChange: {
+        create: vi.fn(),
+        findMany: vi.fn(),
+        findFirst: vi.fn(),
+        updateMany: vi.fn(),
+      },
       emailEvent: {
         findMany: vi.fn(),
         updateMany: vi.fn(),
@@ -101,7 +106,11 @@ beforeEach(() => {
 describe("GET /api/applications", () => {
   it("lists the packets with the job's fields and the variant's name, newest first, without the long texts", async () => {
     prismaMock.application.findMany.mockResolvedValue([row()])
-    const res = await list(new NextRequest("http://localhost/api/applications"))
+    const res = await list(
+      new NextRequest("http://localhost/api/applications", {
+        headers: { host: "localhost" },
+      }),
+    )
     expect(res.status).toBe(200)
     const body = await res.json()
     expect(body).toHaveLength(1)
@@ -132,13 +141,17 @@ describe("GET /api/applications", () => {
   it("filters by status and refuses an unknown one", async () => {
     prismaMock.application.findMany.mockResolvedValue([])
     await list(
-      new NextRequest("http://localhost/api/applications?status=interview"),
+      new NextRequest("http://localhost/api/applications?status=interview", {
+        headers: { host: "localhost" },
+      }),
     )
     expect(prismaMock.application.findMany.mock.calls[0][0].where).toEqual({
       status: "interview",
     })
     const bad = await list(
-      new NextRequest("http://localhost/api/applications?status=bogus"),
+      new NextRequest("http://localhost/api/applications?status=bogus", {
+        headers: { host: "localhost" },
+      }),
     )
     expect(bad.status).toBe(400)
     expect(prismaMock.application.findMany).toHaveBeenCalledTimes(1)
@@ -149,7 +162,11 @@ describe("GET /api/applications", () => {
       row({ warnings: [PREPARING_MARKER], pdfPath: null }),
     ])
     const body = await (
-      await list(new NextRequest("http://localhost/api/applications"))
+      await list(
+        new NextRequest("http://localhost/api/applications", {
+          headers: { host: "localhost" },
+        }),
+      )
     ).json()
     expect(body[0].preparing).toBe(true)
     expect(body[0].hasPdf).toBe(false)

@@ -3,7 +3,7 @@ import type { MailClass } from "../mail/classify"
 import { effectiveStatus, nextStatus } from "../mail/status"
 import { prisma } from "../prisma"
 import { isPreparing } from "./status"
-import { recordChange } from "./status-change"
+import { lockPacket, recordChange } from "./status-change"
 
 export type AppliedResult =
   | { kind: "marked"; application: Application }
@@ -27,6 +27,8 @@ export async function markApplied(
   if (application.appliedAt) return { kind: "unchanged", application }
 
   const marked = await prisma.$transaction(async (tx) => {
+    // The packet first (the lock order in status-change.ts).
+    await lockPacket(tx, id)
     const at = clock()
     const { count } = await tx.application.updateMany({
       where: { id, appliedAt: null },

@@ -3,6 +3,19 @@ import type { Prisma } from "@prisma/client"
 
 type Tx = Prisma.TransactionClient
 
+// LOCK ORDER. Every writer that touches a packet and its mail events or history
+// rows takes the PACKET row first (lockPacket: FOR NO KEY UPDATE, which does not
+// conflict with the foreign keys of the event and history rows), then the event
+// and history rows. With one order there is no deadlock (Postgres 40P01), and
+// the writers run one after the other on the same packet: recordMail,
+// acceptSuggestion, dismissSuggestion, assignEvent, markApplied, the owner's
+// changes (setOwnerStatus, recordOwnerStatus) and bulk-status, which locks its
+// packets in id order (lockApplications). A writer that breaks the order makes
+// the real-database concurrency steps of scripts/e2e-check.ts fail.
+export async function lockPacket(tx: Tx, applicationId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM "Application" WHERE id = ${applicationId} FOR NO KEY UPDATE`
+}
+
 const SWAP: Record<string, string> = { offer: "rejected", rejected: "offer" }
 
 // Does moving a packet TO `status` take back a live change to `old`? A change
@@ -83,6 +96,19 @@ export async function recordChange(
   source: "owner" | "mail",
   eventId?: string,
 ) {
+  // One live row per (status, source, event): the packet is locked by the
+  // caller, so a check before the insert is enough.
+  const same = await tx.statusChange.findFirst({
+    where: {
+      applicationId,
+      status,
+      source,
+      eventId: eventId ?? null,
+      reverted: false,
+    },
+    select: { id: true },
+  })
+  if (same) return same
   const swapped = SWAP[status]
   if (source === "mail" && swapped) {
     const live = await liveRows(tx, applicationId)
@@ -144,6 +170,7 @@ export async function recordOwnerStatus(
   applicationId: string,
   status: string,
 ): Promise<void> {
+  await lockPacket(tx, applicationId)
   const live = await liveRows(tx, applicationId)
   if (!live.some((r) => r.source === "owner" && r.status === status)) {
     await recordChange(tx, applicationId, status, "owner")
