@@ -8,7 +8,7 @@ What is built:
 - **Profile slice**: LinkedIn import (`/import`), a candidate-bullet generator fed by Shortcut and GitHub (`npm run gen:candidates`) with a review page (`/candidates`), and named CV variants (`/cv-variants`).
 - **Search and shortlist**: search profiles (`/search-profiles`), job discovery, scoring and the shortlist page (`/jobs`). See "Job search and shortlist".
 
-Email tracking is read-only: `npm run mail:sync` reads your mailbox and `/api/mail/sync` does the same from this machine (see "Mail tracking" below). The inbox page and insights are not built yet.
+Email tracking is read-only: `npm run mail:sync` reads your mailbox and `/api/mail/sync` does the same from this machine (see "Mail tracking" below); the **Inbox** page shows what came back. Insights are not built yet.
 
 ## Stack
 
@@ -241,6 +241,7 @@ What it will and will not do:
 - **TLS always.** The connection uses TLS from the first byte and the server certificate is checked. There is no setting to turn that off.
 - **Bounded.** At most 100 messages per folder per run (the first run takes the newest), messages over 1 MB are skipped, there are timeouts on the connection and on the whole run, and only one sync runs at a time (a lock in the database, so the command and the route exclude each other). A UID cursor per folder makes later runs incremental; if the server changes the folder's `UIDVALIDITY` the folder is read again from the newest messages (messages already stored are recognised by their Message-ID and ignored).
 - **Errors are codes.** A failure prints a code and a fixed message such as `Set IMAP_PASSWORD in .env`; it never prints what the server said, because that can contain your user name.
+- **The Inbox page** (`/inbox`) lists replies: offers and rejections first, then suggested status changes (Accept or Dismiss: a suggestion is only offered while its status is still ahead of the packet's), replies to packets you have not marked applied ("Mark applied?"), interviews, assessments and screens, mail with no packet (pick one and Assign), and the latest mail. A rejection or an offer is never applied by itself: it waits there for you. Mail text is shown as plain text only (never as links or markup). A class that a model guessed, not a phrase rule, is worded "Possibly". The page never sends mail.
 - **The route.** `POST /api/mail/sync` does the same and returns counts only. It answers only when the request comes from this machine (the `Host` is `localhost`, `127.0.0.1` or `[::1]`, there is no proxy header, and a cross-site `Origin` is refused), because Tailr has no login and the route opens your mailbox with the saved password. Do not expose Tailr to a network without adding authentication first. There is no scheduler: run it by hand.
 
 ## Notes / constraints

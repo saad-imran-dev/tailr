@@ -1377,6 +1377,192 @@ async function partMail() {
     },
   )
 
+  // ---- the inbox (Task 8), real handlers on the real database
+  await step(
+    "a reply that came before 'Mark applied' is picked up as the first reply when applied is recorded",
+    async () => {
+      const { markApplied } = await import("../src/lib/apply/applied")
+      const a = await packet("prepared", null)
+      const out = await recordMail(
+        mail(
+          a,
+          "<before-click@mail.example>",
+          "We would like to schedule an interview",
+        ),
+        deps,
+      )
+      check(
+        out.kind === "stored" &&
+          out.applied === null &&
+          out.firstReply === false,
+        JSON.stringify(out),
+      )
+      const click = new Date("2026-12-16T11:00:00Z")
+      await markApplied(a.id, () => click)
+      const row = await prisma.application.findUniqueOrThrow({
+        where: { id: a.id },
+      })
+      check(
+        row.status === "applied" &&
+          row.firstReplyAt?.getTime() === click.getTime(),
+        `${row.status} ${row.firstReplyAt?.toISOString()}`,
+      )
+      return "first reply = the day applied was recorded"
+    },
+  )
+
+  await step(
+    "GET /api/inbox groups real events; assign, accept and dismiss work through the real routes",
+    async () => {
+      const { GET: inbox } = await import("../src/app/api/inbox/route")
+      const { POST: assignRoute } = await import(
+        "../src/app/api/inbox/[id]/assign/route"
+      )
+      const { POST: acceptRoute } = await import(
+        "../src/app/api/inbox/[id]/accept/route"
+      )
+      const { POST: dismissRoute } = await import(
+        "../src/app/api/inbox/[id]/dismiss/route"
+      )
+      const target = await packet("applied", day(5))
+      // A mail that names nobody, then a suggestion on another packet.
+      const lost = await recordMail(
+        {
+          ...mail(
+            target,
+            "<unmatched-inbox@mail.example>",
+            "We would like to schedule an interview PRIVATE-INBOX",
+          ),
+          to: ["nobody@elsewhere.example"],
+        },
+        deps,
+      )
+      check(
+        lost.kind === "stored" && lost.applicationId === null,
+        JSON.stringify(lost),
+      )
+      const other = await packet("applied", day(5))
+      await recordMail(
+        mail(other, "<sugg-inbox@mail.example>", "We are not moving forward"),
+        deps,
+      )
+      let body = await (await inbox()).json()
+      check(
+        Array.isArray(body.unmatched) &&
+          body.unmatched.some((r: { subject: string }) =>
+            r.subject.includes("PRIVATE-INBOX"),
+          ),
+        "unmatched missing",
+      )
+      check(
+        body.top.some(
+          (r: { class: string; canAccept: boolean }) =>
+            r.class === "rejection" && r.canAccept,
+        ),
+        "rejection not on top with accept",
+      )
+      check(
+        !JSON.stringify(body).includes("messageId") &&
+          !JSON.stringify(body).includes("<unmatched-inbox"),
+        "message id leaked",
+      )
+      check(
+        body.applications.some((a: { id: string }) => a.id === target.id),
+        "packet not listed",
+      )
+      const ev = body.unmatched.find((r: { subject: string }) =>
+        r.subject.includes("PRIVATE-INBOX"),
+      )
+      const ctx = (id: string) => ({ params: Promise.resolve({ id }) })
+      const post = (b?: unknown) =>
+        new Request("http://x", {
+          method: "POST",
+          body: b === undefined ? undefined : JSON.stringify(b),
+        })
+      const bad = await assignRoute(post({ applicationId: "../x" }), ctx(ev.id))
+      check(bad.status === 400, `bad body ${bad.status}`)
+      const assigned = await assignRoute(
+        post({ applicationId: target.id }),
+        ctx(ev.id),
+      )
+      const aj = await assigned.json()
+      check(
+        assigned.status === 200 && aj.status === "interview",
+        JSON.stringify(aj),
+      )
+      check((await statusOf(target.id)) === "interview", "status not set")
+      check(
+        (await assignRoute(post({ applicationId: target.id }), ctx(ev.id)))
+          .status === 409,
+        "assigned twice",
+      )
+      check(
+        (await assignRoute(post({ applicationId: target.id }), ctx("nope")))
+          .status === 404,
+        "unknown event",
+      )
+      body = await (await inbox()).json()
+      const sug = body.suggestions.find(
+        (r: { applicationId: string }) => r.applicationId === other.id,
+      )
+      const first = await acceptRoute(post(), ctx(sug.id))
+      check(
+        first.status === 200 && (await first.json()).changed === true,
+        "accept",
+      )
+      const again = await acceptRoute(post(), ctx(sug.id))
+      check(
+        again.status === 200 && (await again.json()).alreadyResolved === true,
+        "accept again",
+      )
+      check((await statusOf(other.id)) === "rejected", "not rejected")
+      const third = await packet("applied", day(5))
+      await recordMail(
+        mail(third, "<sugg2-inbox@mail.example>", "We are not moving forward"),
+        deps,
+      )
+      const evt = await prisma.emailEvent.findUniqueOrThrow({
+        where: { messageId: "<sugg2-inbox@mail.example>" },
+      })
+      check(
+        (await (await dismissRoute(post(), ctx(evt.id))).json()).dismissed ===
+          true,
+        "dismiss",
+      )
+      check(
+        (await acceptRoute(post(), ctx(evt.id))).status === 200,
+        "accept after dismiss is the already-answered 200",
+      )
+      check(
+        (await statusOf(third.id)) === "applied",
+        "dismissed suggestion applied",
+      )
+      const fourth = await packet("applied", day(5))
+      await recordMail(
+        mail(fourth, "<sugg3-inbox@mail.example>", "We are not moving forward"),
+        deps,
+      )
+      const ev4 = await prisma.emailEvent.findUniqueOrThrow({
+        where: { messageId: "<sugg3-inbox@mail.example>" },
+      })
+      await prisma.application.update({
+        where: { id: fourth.id },
+        data: { status: "offer" },
+      })
+      const nf = await acceptRoute(post(), ctx(ev4.id))
+      check(
+        nf.status === 409 && (await nf.json()).error === "not_forward",
+        `not_forward ${nf.status}`,
+      )
+      body = await (await inbox()).json()
+      check(
+        !body.suggestions.some((r: { id: string }) => r.id === ev4.id),
+        "a suggestion that is not forward is still offered",
+      )
+      return "grouped, assigned, accepted, dismissed, not_forward 409"
+    },
+  )
+
   await step(
     "the migration applies on a database that already has data, and backfills NULL warnings",
     async () => {
