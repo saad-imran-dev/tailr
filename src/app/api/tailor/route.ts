@@ -1,6 +1,7 @@
 import { generateCoverLetter } from "@/lib/cover-letter"
 import { guardRequest } from "@/lib/guard-request"
 import { loadProfileSnapshot } from "@/lib/profile-snapshot"
+import { errorLabel } from "@/lib/safe-error"
 import { tailorCV } from "@/lib/tailoring"
 import { NextResponse } from "next/server"
 
@@ -34,7 +35,7 @@ export async function POST(req: Request) {
     })
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown error"
-    console.error("[/api/tailor]", err)
+    console.error("[/api/tailor]", errorLabel(err))
     return NextResponse.json({ error: message }, { status: 500 })
   }
 }

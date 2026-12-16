@@ -13,7 +13,7 @@ import {
 // (through a MailSource, which can only read), hand each message to recordMail,
 // then save the cursor. The result is counts and codes: no mail text.
 
-export const SYNC_LIMITS = {
+const SYNC_LIMITS = {
   // The whole run, checked between messages.
   overallMs: 180_000,
   // How long a lock holds if its run dies without releasing it. A live run

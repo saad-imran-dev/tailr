@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { guardRequest } from "@/lib/guard-request"
 import { cvHtml, renderPdf } from "@/lib/pdf"
+import { errorLabel } from "@/lib/safe-error"
 import { NextResponse } from "next/server"
 
 export const runtime = "nodejs"
@@ -49,7 +50,7 @@ export async function POST(req: Request) {
     })
   } catch (err) {
     const message = err instanceof Error ? err.message : "Unknown error"
-    console.error("[/api/save]", err)
+    console.error("[/api/save]", errorLabel(err))
     return NextResponse.json({ error: message }, { status: 500 })
   }
 }

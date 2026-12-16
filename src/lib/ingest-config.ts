@@ -57,7 +57,8 @@ function readConfigFile(path: string): string | null {
 }
 
 // For callers that do not send employer text anywhere: a missing file means the
-// defaults, with an empty blocklist.
+// defaults, with an empty blocklist. (Production code uses requireIngestConfig;
+// this one is kept for the tests and for such callers.)
 export function loadIngestConfig(path = "ingest.config.json"): IngestConfig {
   const raw = readConfigFile(path)
   if (raw === null) return defaults()

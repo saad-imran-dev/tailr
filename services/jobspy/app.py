@@ -14,11 +14,13 @@ Politeness limits, enforced here and not left to the caller:
 import datetime
 import logging
 import math
+import re
 import threading
 import time
 from typing import Annotated, Literal, Optional
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, field_validator
 
 MAX_RESULTS_PER_SITE = 30
@@ -285,6 +287,22 @@ def _scrape_site(site: str, req: SearchRequest):
 
 
 app = FastAPI(title="tailr-jobspy")
+
+
+# Only a request that names this machine (or the compose service, "jobspy") is
+# answered. The port is published on 127.0.0.1 only, which keeps other devices
+# out; this keeps out a web page in the owner's browser that reaches it through a
+# name made to point at 127.0.0.1 (DNS rebinding) and would make this IP scrape.
+# One plain host with an optional port: a duplicated header (joined by a comma),
+# credentials or a path do not match.
+ALLOWED_HOST = re.compile(r"^(localhost|127\.0\.0\.1|jobspy)(:\d{1,5})?$", re.IGNORECASE)
+
+
+@app.middleware("http")
+async def only_local_hosts(request: Request, call_next):
+    if not ALLOWED_HOST.match(request.headers.get("host", "")):
+        return JSONResponse({"error": "forbidden_host"}, status_code=403)
+    return await call_next(request)
 _search_lock = threading.Lock()  # one search at a time keeps the request rate low
 
 

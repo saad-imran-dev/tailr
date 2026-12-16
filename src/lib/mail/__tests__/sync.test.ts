@@ -165,6 +165,11 @@ beforeEach(() => {
   effects.markStale.mockResolvedValue(0)
 })
 
+// Yields to the event loop n times, so that two runs overlap without a clock.
+const ticks = async (n: number) => {
+  for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r))
+}
+
 describe("the sync loop", () => {
   it("records each message with its folder, the addresses as an array, and the injected clock; then marks stale ones", async () => {
     effects.markStale.mockResolvedValue(2)
@@ -556,7 +561,7 @@ describe("one sync at a time", () => {
     })
     const slow = fakeSource({ INBOX: { fetch: () => gate } })
     const first = syncMailbox(deps(slow.source))
-    await new Promise((r) => setTimeout(r, 10))
+    await ticks(10)
     const other = fakeSource({ INBOX: { fetch: () => result([9]) } })
     await expect(syncMailbox(deps(other.source))).rejects.toMatchObject({
       code: "sync_busy",
@@ -573,7 +578,7 @@ describe("one sync at a time", () => {
     const a = fakeSource({
       INBOX: {
         fetch: async () => {
-          await new Promise((r) => setTimeout(r, 20))
+          await ticks(5)
           return result([1])
         },
       },
@@ -581,7 +586,7 @@ describe("one sync at a time", () => {
     const b = fakeSource({
       INBOX: {
         fetch: async () => {
-          await new Promise((r) => setTimeout(r, 20))
+          await ticks(5)
           return result([1])
         },
       },

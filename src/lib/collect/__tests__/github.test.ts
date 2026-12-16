@@ -74,6 +74,12 @@ const base =
     return extra(url)
   }
 
+// Yields to the event loop n times: lets concurrent work overlap or run away
+// without waiting on the clock.
+const ticks = async (n: number) => {
+  for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r))
+}
+
 describe("collectGithub", () => {
   it("issues one search per year from account creation and combines them", async () => {
     const { f, calls } = fakeFetch((url) => {
@@ -355,7 +361,7 @@ describe("collectGithub", () => {
       if (isPull) {
         inFlight++
         max = Math.max(max, inFlight)
-        await new Promise((r) => setTimeout(r, 5))
+        await ticks(3)
         inFlight--
       }
       const out = handler(url) ?? null
@@ -467,7 +473,7 @@ describe("hardening", () => {
         pulls++
         // Only the first call fails; the rest would succeed if they were sent.
         if (pulls === 1) return new Response("", { status: 500 })
-        await new Promise((r) => setTimeout(r, 5))
+        await ticks(3)
         return new Response(
           JSON.stringify({ additions: 1, deletions: 1, changed_files: 1 }),
         )
@@ -480,7 +486,7 @@ describe("hardening", () => {
     const err = await collectGithub({ token: TOKEN }, f).catch((e) => e)
     expect(String(err.message)).toMatch(/\(500\).*pulls/)
     // Give any runaway worker time to keep dispatching before counting.
-    await new Promise((r) => setTimeout(r, 60))
+    await ticks(50)
     expect(pulls).toBeLessThanOrEqual(4)
   })
 })

@@ -1,7 +1,7 @@
 // Pure helpers for the packet pages: no server code, nothing touches the DOM.
 // Every text that reaches the page (the summary, the letter, the answers, an
 // error) is shown as plain text; nothing here builds HTML.
-import { PDF_FAILED_WARNING, PREPARING_MARKER, STALE_AFTER_MS } from "./status"
+import { PREPARING_MARKER, STALE_AFTER_MS } from "./status"
 
 export const ALIAS_NOTE =
   "Use this address in the email field of the application form: replies to it are matched to this packet."
@@ -120,8 +120,6 @@ export function groupWarnings(warnings: string[]): WarningGroups {
 
 export const warningCount = (warnings: string[]) =>
   warnings.filter((w) => w !== PREPARING_MARKER).length
-
-export const PDF_WARNING = PDF_FAILED_WARNING
 
 // ------------------------------------------------------------------ loading
 

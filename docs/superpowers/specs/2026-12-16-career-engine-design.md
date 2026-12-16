@@ -56,6 +56,8 @@ The earlier design was over-built for one person's dataset (evidence tables, syn
 - **CV variants:** `CvVariant { id, name, summary, skillOrder String[], experienceBulletIds String[], projectIds String[] }`, 3–5 named variants such as Backend, Full-stack, AI/agentic. A page edits them. Seeded from the first import.
 
 ### 2. Search Profiles (in-app, replaces Preferences and SearchConfig)
+> **As built (Part 1):** the Search Profile is stored flat (`workRightsAuthorized` and `workRightsNeedsSponsorship` as free text, one `minScore`); the nested `sponsorship`/`workRights` objects and the Part 2 fields (`applyEnabled`, `dailyCap`, `coverLetter`, `minScoreFull`) do not exist. See "As built (Part 1)" at the end.
+
 `SearchProfile { id, name, enabled, jobTypes[], countries[], remote, queries[], excludeKeywords[], excludeCompanies[], languages[] (default ["en"]), maxHoursPerWeek?, sponsorship { needed, requireSignal }, workRights { authorized, requiresSponsorship }, salaryFloor?, salaryAnswer, minScoreApply (default 3.0), minScoreFull (default 4.0), dailyCap, cvVariantIds[], coverLetter (when_field_exists | never), applyEnabled }`.
 - `workRights` holds the literal answers the app gives to "authorized to work?" and "need sponsorship?". They are set per profile (for example Italy part-time: authorized yes, sponsorship no; full-time: authorized no, sponsorship yes). **A profile cannot be enabled for applying until both are set.** The remote-for-foreign-employers profile starts with `applyEnabled = false`.
 - Part-time and student profiles filter on stated hours. Unknown hours go to the manual queue.
@@ -65,10 +67,12 @@ The earlier design was over-built for one person's dataset (evidence tables, syn
 - **Sources**, one adapter each, run per Search Profile: JobSpy sidecar (FastAPI, LinkedIn, Indeed, Glassdoor, `country_indeed` from the profile's countries); Greenhouse, Lever, Ashby board APIs from a `CompanyPortal` list; Remotive and RemoteOK for remote profiles.
 - **Normalize and dedupe:** by source id, and by normalized company + title. Detect the ATS from the apply URL (including the common European ones, for coverage stats).
 - **Code filters:** language (detected from the description, must be in `languages`); sponsorship signal (`offered`, `not_offered`, `unknown`, from phrases such as "visa sponsorship" and "no sponsorship"; profiles with `requireSignal` need `offered`); hours; excluded keywords and companies; title/keyword match with `queries`.
-- **Scoring:** a cheap keyword score first. Claude (Haiku-class model) scores only jobs above a keyword threshold, 1–5 with reasons. Tiers: **≥ `minScoreFull`** gets summary and cover letter, **between** the two thresholds gets summary only, **below `minScoreApply`** is dropped.
+- **Scoring (as built: not this; see "As built (Part 1)"):** a cheap keyword score first. Claude (Haiku-class model) scores only jobs above a keyword threshold, 1–5 with reasons. Tiers: **≥ `minScoreFull`** gets summary and cover letter, **between** the two thresholds gets summary only, **below `minScoreApply`** is dropped.
 - Jobs of a profile are queued only if that profile has `applyEnabled`. Others stay on the shortlist for manual action.
 
 ### 4. Preparing an application (`src/lib/apply/prepare.ts`)
+> **As built (Part 1):** `src/lib/apply/packet.ts` and `writing.ts`; every packet gets a summary and a cover letter (no tiers), the texts are read-only, and the writers send only sanitized profile text. See "As built (Part 1)".
+
 - Pick the best `CvVariant` for the job (keyword overlap with its bullets). Reorder skills and bullets deterministically. Build the PDF with the existing template (`src/templates/cv-template.tsx`, Puppeteer from `/api/save`).
 - **Description:** one short Claude call writes a 2–4 sentence professional summary for the job, grounded in the profile and job text. A checker rejects any number or skill not in the profile.
 - **Contact email:** each application gets its own alias (`name+<applicationId>@<application mailbox>`). The PDF is built per application and prints that alias, and the form's email field uses it too, so replies to either are matched. If the form rejects `+`, the plain mailbox address is used and matching falls back to sender, company and title.
@@ -83,7 +87,7 @@ The earlier design was over-built for one person's dataset (evidence tables, syn
   - attestation and "I certify" boxes are never ticked automatically; if required, the application goes to needs_review
 - **Pre-submit assertions** (all must pass, else needs_review): company name and job title appear in the cover letter; no placeholders (`{{`, `[Company]`, `TODO`); output language is English; the PDF is attached; every required field is filled.
 
-### 5. Apply engine (Part 2, built later; `src/lib/apply/*`, `npm run apply:run`)
+### 5. Apply engine (Part 2: NOT BUILT in Part 1; `src/lib/apply/*`, `npm run apply:run`)
 - **Queue:** each `Application` moves `queued → preparing → ready → filling → submitted`, or ends in `needs_review`, `manual`, `uncertain` or `failed`. One application at a time.
 - **Adapters (Playwright):** Greenhouse, Lever and Ashby first. Add the one or two most common European systems that the coverage spike shows. Any other ATS goes to **manual** with the CV, summary and answers ready and the page link.
 - **Caps:** per profile daily cap, a global daily cap, and per company (default at most 2 applications per company per 90 days). All are settings.
@@ -97,7 +101,7 @@ The earlier design was over-built for one person's dataset (evidence tables, syn
 - **Sync:** polls INBOX (and spam) for new messages; stores `EmailEvent { messageId @unique, receivedAt, from, subject, snippet, class, confidence, applicationId? }`.
 - **Classify:** rules first (known ATS sender domains), then a Haiku-class Claude call on subject, sender and a short snippet. Classes: `acknowledgement`, `rejection`, `recruiter_screen`, `interview_invite`, `assessment`, `info_request`, `offer`, `other`. Low confidence or no match goes to an **unmatched** list in `/inbox` for Saad to assign.
 - **Effects:** updates `Application.status` and timestamps (first reply, interview, rejection). A `uncertain` application with a confirmation email becomes `submitted`. After 30 days with no reply, an application becomes `no_response`. Interview invites and assessments appear at the top of `/inbox`.
-- **Privacy:** only the dedicated mailbox is read. Only subject, sender and a short snippet go to the model, and the full message is stored locally.
+- **Privacy:** only the dedicated mailbox is read. Only subject, sender and a short snippet go to the model, and the full message is stored locally. *As built: the full message is NOT stored; only the sender, the subject and the first 300 characters are, by a privacy decision (see "As built (Part 1)").*
 
 ### 7. Applications and insights (`/applications`, `/insights`)
 - `Application` records the Search Profile, CV variant, tier, source, ATS, summary text (hash), whether a cover letter was used, and timestamps.
@@ -108,6 +112,8 @@ The earlier design was over-built for one person's dataset (evidence tables, syn
 Applying and discovery run only when: a Profile exists; at least one role has at least 3 bullets; at least one `CvVariant` exists; and at least one enabled Search Profile has its `workRights` answers set. `/jobs` shows the checklist otherwise.
 
 ## Data model (new or changed)
+> **As built (Part 1):** `Application` has the ten Part 1 statuses (`prepared`, `applied`, `acknowledged`, `screen`, `assessment`, `interview`, `offer`, `rejected`, `no_response`, `withdrawn`), not the queue states of Part 2; `EmailEvent` holds `folder`, `matchedBy`, `conflict`, `effect`, `resolution`, `suggestedStatus` and the evidence fields; `StatusChange` (the status history for the insights) and `MailSync` (the read cursor and lock) are additions. `prisma/schema.prisma` is the source of truth.
+
 `SearchProfile`, `CvVariant`, `CompanyPortal`, `JobPosting` (source, externalId, url, applyUrl, ats, company, title, location, remote flag, language, sponsorship signal, hours, description, dedupeKey, status), `JobScore`, `Application` (as above), `EmailEvent`, `Certification`, `Language`, and `metric` on bullets. The old `SavedAnswer` bank is dropped: motivation answers are not reused, and factual answers come from the profile.
 
 ## Calls made by Claude (Saad to check)
@@ -174,3 +180,24 @@ In Part 1 every application is sent by Saad's hand, so the "approve rules and te
 - Add `ANTHROPIC_API_KEY` to `.env` (Shortcut and GitHub tokens are already set).
 - Set each Search Profile's work-rights answers, and check the remote-work and student-permit rules with your university or the Questura before enabling the remote profile.
 - Confirm the "desc" reading, and confirm your Italian-permit hours limit.
+
+## As built (Part 1)
+
+Part 1 (profile, search and shortlist, packets, reply tracking, insights) is built and released on `feat/career-engine`; Part 2 (applying automatically) is not. What follows is what differs from the sections above, and why. Where the code and this document disagree, the code is right.
+
+**What was built.** The profile slice (LinkedIn import, sanitized candidate drafting from Shortcut and GitHub, CV variants); search profiles, discovery from the JobSpy sidecar, the company boards and the remote sources, liveness and ghost checks, evidence-based scoring, the jobs page; packets (a CV PDF with a per-application alias address, a summary, a cover letter, an answers sheet) and the tracker; the read-only mail module (IMAP sync, rules and a model for classification, the inbox); `/insights`. The README is the user guide.
+
+**Deviations, and why.**
+- **Flat Search Profile**, not nested objects: `workRightsAuthorized` and `workRightsNeedsSponsorship` are free-text answers, there is one `minScore`, and the Part 2 fields are absent. (Plan B's global constraints.)
+- **Evidence-based fit scoring** instead of a keyword score followed by a 1 to 5 model score with tiers: the model only extracts the posting's requirements (it never sees the profile), and code matches them against the profile and computes the score. This is the spec's own Part 1 quality rule (no number from nowhere), and it keeps the profile off the scoring prompt.
+- **No tier-based generation.** Every packet gets a summary and a cover letter; there is no summary-only middle tier. The cost is small, Saad reads every packet before applying, and nothing is sent. To be decided again with the Part 2 apply engine.
+- **Mail: a 300-character snippet is stored, not the full message.** A deliberate privacy decision: only the sender, the subject and the first 300 characters are stored or sent to the model, and mail that names no packet by its address is dropped.
+- **The mailbox is read-only and a DEDICATED account** (never an everyday one): `EXAMINE` and `BODY.PEEK`, TLS verified, nothing is marked, moved, deleted or sent; a scope test fails if a sending package is added.
+- **A Host and Origin guard and the 127.0.0.1 binding**: the server listens on `127.0.0.1` only; a middleware and a check at the top of every API route refuse a foreign Host and cross-site writes (DNS rebinding and cross-site forms); `next` is pinned to a patched version (CVE-2025-29927).
+- **A status history for the insights** (`StatusChange`): the insights count what happened (what mail changed, what the owner accepted, what the owner set by hand); a status the owner corrects stops counting.
+- **The packet writers sanitize your own words** (bullets, metrics, the variant summary) with the same sanitizer and `ingest.config.json` blocklist as the candidate drafting, and do not call the model without that file.
+
+**The coverage spike (Plan A, Task 2) was not run.** It was meant to decide which European ATS adapters Part 2 builds (the 30% and 10% rule). Nothing in Part 1 depends on it: the ATS of every job is detected and stored, so `/insights` and the jobs table already give the ATS breakdown from real runs. Only the Part 2 adapter choice depends on it, and the decision can use that stored data. There is no `spikes/` folder.
+
+**Part 2 is not built**: no per-ATS adapters, no form filling, no queue, no caps, no shadow period, no `/runs`, no `needs_review` or `uncertain` states. The sections on them above describe the plan, not the code.
+

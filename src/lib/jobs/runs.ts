@@ -35,6 +35,7 @@ const runs = (): Record<RunKind, RunState> => {
 
 export const runsSnapshot = () => structuredClone(runs())
 
+// For the tests: forget the runs of this process.
 export function resetRuns() {
   g.__tailrRuns = blank()
 }

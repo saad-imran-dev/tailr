@@ -23,7 +23,7 @@ export const dimensionTitle = (dimension: string): string =>
     ? TITLES[dimension]
     : "By group"
 
-export const NOT_ENOUGH_DATA = "Not enough data (fewer than 20 applications)"
+const NOT_ENOUGH_DATA = "Not enough data (fewer than 20 applications)"
 
 export type RowView = {
   key: string

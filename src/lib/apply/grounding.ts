@@ -81,7 +81,7 @@ export const ALLOWED_PHRASES = [
 
 // Common capitalised nouns that are no claim: role words and the vocabulary of
 // a CV. Plural and singular match.
-export const COMMON_CAPITALISED = [
+const COMMON_CAPITALISED = [
   "manager",
   "engineer",
   "developer",
@@ -117,7 +117,7 @@ export const COMMON_CAPITALISED = [
 // Places, languages and demonyms that only count as known when the POSTING
 // names them ("an office in Milan", "Fluent English", "European banks"). A
 // place or a language the posting does not name is a claim.
-export const POSTING_PLACE_WORDS = [
+const POSTING_PLACE_WORDS = [
   "english",
   "italian",
   "german",
@@ -314,7 +314,7 @@ const SPELLED = new RegExp(
 
 // NFKC, no zero-width, soft-hyphen or bidi characters, one space between words.
 // Dates keep only their year; spelled-out numbers become digits.
-export function normalizeText(text: string): string {
+function normalizeText(text: string): string {
   let t = text
     .normalize("NFKC")
     .replace(/\p{Cf}/gu, "")
@@ -753,7 +753,7 @@ function profileDegrees(education: string): Set<string> {
 
 // Seniority words only a profile role can make true. The target job title does
 // not: "applying for the Senior Backend Engineer role" is fine, "Currently
-// Senior Backend Engineer at Aperture" is not.
+// Senior Backend Engineer at Example Corp" is not.
 const SENIORITY =
   /(?<![\p{L}])(senior|principal|staff|head|director|chief|architect|executive|vp|lead(?= +(?:engineer|developer|architect|designer|analyst|consultant|programmer)))(?![\p{L}])/giu
 

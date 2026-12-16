@@ -58,7 +58,7 @@
 - [ ] **Step 4: Write failing tests** in `seed-guard.test.ts`: `assertSeedable(0, [])` does not throw; `assertSeedable(3, [])` throws matching `/--force/`; `assertSeedable(3, ["--force"])` does not throw.
 - [ ] **Step 5:** Run `npx vitest run src/lib/__tests__/seed-guard.test.ts`. Expected: FAIL (module not found).
 - [ ] **Step 6:** Implement `assertSeedable`. In `prisma/seed.ts`, before any `deleteMany`, call it with the sum of `count()` over profile, experience, project, skill and education, and `process.argv`.
-- [ ] **Step 7:** Add `ANTHROPIC_API_KEY=""`, `SHORTCUT_API_TOKEN=""` and `GITHUB_TOKEN_PERSONAL=""` to `.env.example`. Add `ingest.config.json`, `spikes/coverage/.venv/` and `spikes/coverage/out/` to `.gitignore`. Add one README line: `npx prisma db seed -- --force` is needed on a non-empty database.
+- [ ] **Step 7:** Add `ANTHROPIC_API_KEY=""`, `SHORTCUT_API_TOKEN=""` and `GITHUB_TOKEN_PERSONAL=""` to `.env.example`. Add `ingest.config.json`, `spikes/coverage/.venv/` and `spikes/coverage/out/` to `.gitignore` *(as built: only `ingest.config.json`; the spike folder does not exist)*. Add one README line: `npx prisma db seed -- --force` is needed on a non-empty database.
 - [ ] **Step 8:** Run `npx vitest run && npm run check`. Expected: PASS. Commit the guard, then `git add docs && git commit -m "docs: career engine design and plans"`.
 
 ---
@@ -83,7 +83,7 @@ A spike gets no tests. It runs once, produces a report that Saad reads, and does
   - **ATS from the apply URL host** (`job_url_direct` when present): `greenhouse.io`, `lever.co`, `ashbyhq.com` are supported; also tally `myworkdayjobs.com`, `smartrecruiters.com`, `personio`, `teamtailor.com`, `workable.com`, `recruitee.com`, `join.com`, `bamboohr.com`, and `other:<host>`; jobs with no direct URL go to `no_direct_url` (never counted as supported)
 - [ ] **Step 5:** Compute and print per profile: filter-passing jobs (English or unknown language, sponsorship not `not_offered`, hours unknown or at most `max_hours_per_week`), the supported share of passing jobs, supported jobs per week (passing supported count divided by 1, because `hours_old=168`), and the top 10 apply hosts. Print the spec's verdict per profile: 30% or more supported and at least 25 supported jobs a week means "build S3 as designed"; 10–30% means "adapters for the supported ones, manual queue for the rest"; under 10% means "manual packet queue only".
 - [ ] **Step 6:** Run `spikes/coverage/.venv/bin/python spikes/coverage/run.py`. Expected: `report.md` exists and contains all four profiles, even if some have zero rows. Read it and fix script bugs only.
-- [ ] **Step 7:** Commit: `git add spikes docs && git commit -m "spike: apply-channel coverage report"`. Then stop and show Saad the report; S2/S3 planning waits for it.
+- [ ] **Step 7:** Commit: `git add spikes docs && git commit -m "spike: apply-channel coverage report"`. Then stop and show Saad the report; S2/S3 planning waits for it. *(As built: this step was never run and planning did not wait for it; see "As built (Part 1)" in the spec.)*
 
 ---
 

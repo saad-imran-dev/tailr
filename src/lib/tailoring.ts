@@ -1,6 +1,7 @@
 import { GoogleGenAI } from "@google/genai"
 import { z } from "zod"
 import { TAILOR_SYSTEM_PROMPT, buildTailorUserPrompt } from "./prompts"
+import { errorLabel } from "./safe-error"
 import type { ProfileSnapshot, TailoredCV } from "./types"
 
 const TailoredCVSchema = z.object({
@@ -65,7 +66,7 @@ export async function tailorCV(
     })
     raw = response.text ?? ""
   } catch (err) {
-    console.error("[tailoring] gemini call failed", err)
+    console.error("[tailoring] gemini call failed:", errorLabel(err))
     throw new Error(
       err instanceof Error
         ? `Gemini API error: ${err.message}`
@@ -81,13 +82,14 @@ export async function tailorCV(
   try {
     parsed = JSON.parse(raw)
   } catch {
-    console.error("[tailoring] JSON.parse failed. raw:", raw)
+    // The raw output is a tailored CV: it is not logged.
+    console.error("[tailoring] json_parse_failed")
     throw new Error("Model returned non-JSON output")
   }
 
   const result = TailoredCVSchema.safeParse(parsed)
   if (!result.success) {
-    console.error("[tailoring] schema validation failed", result.error.format())
+    console.error("[tailoring] schema_validation_failed")
     throw new Error("Model output did not match expected schema")
   }
 

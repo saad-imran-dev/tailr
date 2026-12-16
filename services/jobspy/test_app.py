@@ -60,7 +60,7 @@ def client(monkeypatch):
     monkeypatch.setattr(sidecar, "_clock", lambda: clock["t"])
     monkeypatch.setattr(sidecar, "_last_linkedin_end", None)
     monkeypatch.setattr(sidecar, "_abandoned", [])
-    c = TestClient(sidecar.app)
+    c = TestClient(sidecar.app, base_url="http://localhost")
     c.sleeps = sleeps
     c.clock = clock
     return c
@@ -809,3 +809,32 @@ def test_a_small_positive_amount_is_kept(client, monkeypatch):
     row = client.post("/search", json=BODY).json()["rows"][0]
     assert row["min_amount"] == pytest.approx(20.8)
     assert row["max_amount"] == pytest.approx(41.6)
+
+
+class TestHostCheck:
+    """A request that does not name this machine is refused before anything runs."""
+
+    @pytest.mark.parametrize("host", [
+        "localhost", "localhost:8099", "127.0.0.1", "127.0.0.1:8099", "jobspy", "jobspy:8099",
+        "LOCALHOST:8099",
+    ])
+    def test_allowed_hosts(self, client, host):
+        assert client.get("/health", headers={"host": host}).status_code == 200
+
+    @pytest.mark.parametrize("host", [
+        "evil.example", "evil.example:8099", "127.0.0.1.evil.com", "localhost.evil.com",
+        "localhost@evil.example", "evil.example@localhost", "localhost, evil.example",
+        "evil.example, localhost", "", "0.0.0.0:8099", "[::1]:8099", "localhost:abc",
+        "localhost/evil", "jobspy.evil.com", "localhost.:8099",
+    ])
+    def test_refused_hosts(self, client, host):
+        r = client.get("/health", headers={"host": host})
+        assert r.status_code == 403
+        assert r.json() == {"error": "forbidden_host"}
+
+    def test_a_search_from_another_host_never_scrapes(self, client, monkeypatch):
+        calls = fake_scrape(monkeypatch, lambda **kw: [])
+        r = client.post("/search", json=BODY, headers={"host": "evil.example"})
+        assert r.status_code == 403
+        assert calls == []
+

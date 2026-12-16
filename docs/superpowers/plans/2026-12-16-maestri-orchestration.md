@@ -8,7 +8,7 @@ Coordinator: `Claude Code #7`. Runs the three plans (`spike-and-profile-slice` =
 |---|---|---|---|---|
 | Forge | Claude Sonnet | Tailr Implementer | implementing features with database, routes and pages (the default tier) | whole build; restarted with `role assign` between plans |
 | Quill | Claude Sonnet | Tailr Implementer | pure libraries from signatures and tests; Haiku would take more turns on prose-described work | whole build; own worktree |
-| Pathfinder | Claude Sonnet | Tailr Implementer | spike script and JobSpy sidecar, where package-version debugging is likely | dismissed after A-T2 and B-T4 |
+| Pathfinder | Claude Sonnet | Tailr Implementer | spike script and JobSpy sidecar, where package-version debugging is likely | dismissed after A-T2 and B-T4 *(as built: A-T2, the coverage spike, was never run; Pathfinder built the sidecar, B-T4)* |
 | Lens | Claude Sonnet | Tailr Reviewer | per-task spec and quality review, a different agent from the implementer | whole build |
 | Tally | Claude Haiku | Tailr Gatekeeper | gates, git facts, merges, reading reports, README drafts: simple shell and reading | whole build |
 | Hawk | Claude Opus | Tailr Architect | risky-task reviews and one final review per plan | on demand, dismissed after each wave |

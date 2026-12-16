@@ -43,5 +43,3 @@ saved
 
 # Career engine
 ingest.config.json
-spikes/coverage/.venv/
-spikes/coverage/out/

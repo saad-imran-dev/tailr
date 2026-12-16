@@ -2,7 +2,7 @@ import { z } from "zod"
 import { completeJson } from "../llm"
 import type { ProfileSnapshot } from "../types"
 
-export const REQUIREMENT_KINDS = [
+const REQUIREMENT_KINDS = [
   "skill",
   "years",
   "education",
@@ -725,7 +725,7 @@ function mentionsTechnology(text: string, snapshot: ProfileSnapshot): boolean {
 // "education" line without a degree word, a "language" line without a language
 // and a "soft" line with a technology in it would otherwise drop out of the
 // coverage basis and lift the score.
-export function effectiveKind(
+function effectiveKind(
   req: Requirement,
   snapshot: ProfileSnapshot,
 ): RequirementKind {

@@ -733,3 +733,49 @@ describe("README: the packet writers and your client names (B-1)", () => {
     }
   })
 })
+
+describe("README: the first-run order (mailbox, config, start command) and what is not tracked", () => {
+  const steps = (() => {
+    const start = readme.indexOf("## First run")
+    return readme.slice(start, readme.indexOf("\n## ", start + 1))
+  })()
+  it("APPLICATION_MAILBOX is set in step 1, before packets, and not introduced in step 19", () => {
+    const one = steps.slice(
+      steps.indexOf("1. **Install"),
+      steps.indexOf("2. **Get"),
+    )
+    expect(one).toContain("APPLICATION_MAILBOX")
+    const nineteen = steps.slice(steps.indexOf("19. **Track replies"))
+    expect(nineteen).not.toMatch(/In `\.env` set `APPLICATION_MAILBOX`/)
+    expect(steps.indexOf("APPLICATION_MAILBOX")).toBeLessThan(
+      steps.indexOf("18. **Prepare"),
+    )
+  })
+  it("ingest.config.json is required before packets, and step 6 starts the built app", () => {
+    expect(steps).toContain("so does packet preparation")
+    const six = steps.slice(
+      steps.indexOf("6. **Start the app"),
+      steps.indexOf("7. **Import"),
+    )
+    expect(six).toContain("npm run start")
+    expect(six).toContain("not `npm run dev`")
+  })
+  it("says that applications without the alias are not tracked and that the repository names an employer", () => {
+    expect(readme).toContain(
+      "Applications made without the alias address are not tracked",
+    )
+    expect(readme).toContain("Your employer's name is in this repository")
+  })
+})
+
+describe("README: the sidecar's Host check", () => {
+  it("names the hosts the sidecar allows, and the sidecar code agrees", () => {
+    const app = readFileSync("services/jobspy/app.py", "utf8")
+    for (const host of ["localhost", "127.0.0.1", "jobspy"]) {
+      expect(readme).toContain(`\`${host}\``)
+      expect(app.replace(/\\/g, "")).toContain(host)
+    }
+    expect(app).toContain("forbidden_host")
+    expect(readme).toContain("docker build --target test")
+  })
+})
