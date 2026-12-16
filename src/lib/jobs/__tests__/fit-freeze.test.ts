@@ -104,9 +104,30 @@ describe("business, very good and excellent are mapped to levels", () => {
     })
   })
 
-  it("Very good is read as a high level (C1), like excellent and fluent", () => {
+  it("Very good English is B2: met by B2 and above, not met by B1", () => {
+    expect(asked("Very good English", "English", B2).covered).toBe(true)
     expect(asked("Very good English", "English", C1).covered).toBe(true)
-    expect(asked("Very good English", "English", B2).covered).toBe(false)
+    const b1 = asked("Very good English", "English", B1)
+    expect(b1.covered).toBe(false)
+    expect(b1.languageGaps).toEqual([
+      { language: "English", asked: "B2", have: "B1", gate: false },
+    ])
+    // "a very good command of English" does not make a B2 speaker look short
+    expect(asked("A very good command of English", "English", B2).covered).toBe(
+      true,
+    )
+  })
+
+  it("Excellent English still needs C1, and fluent too", () => {
+    expect(asked("Excellent English", "English", B2).covered).toBe(false)
+    expect(asked("Excellent English", "English", C1).covered).toBe(true)
+    expect(asked("Fluent English", "English", B2).covered).toBe(false)
+  })
+
+  it("very good is still tested before good: it is not B1", () => {
+    // B1 would meet "good"; it must not meet "very good"
+    expect(asked("Good English", "English", B1).covered).toBe(true)
+    expect(asked("Very good English", "English", B1).covered).toBe(false)
   })
 
   it("keeps every earlier word where it was", () => {

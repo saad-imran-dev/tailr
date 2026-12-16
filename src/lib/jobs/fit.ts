@@ -596,12 +596,11 @@ function askedLevel(text: string): number {
   const code = /\b([abc][12])\b/.exec(text)
   if (code) return CEFR_LABELS.indexOf(code[1].toUpperCase()) + 1
   if (/native|mother tongue|madrelingua|bilingual/.test(text)) return 6
-  // C1: very good and excellent are read like fluent; "very good" is tested before
-  // "good" (B1) below.
-  if (/fluent|fluency|advanced|proficient|very good|excellent/.test(text))
-    return 5
-  // B2: "business-level Italian" and "Business English" mean working-professional
-  if (/business|professional/.test(text)) return 4
+  // C1: excellent is read like fluent.
+  if (/fluent|fluency|advanced|proficient|excellent/.test(text)) return 5
+  // B2: "business-level Italian", "Business English" and "very good" mean a
+  // working-professional level; "very good" is tested before "good" (B1) below.
+  if (/business|professional|very good/.test(text)) return 4
   if (/working knowledge|good|conversational|intermediate/.test(text)) return 3
   if (/basic|elementary|beginner/.test(text)) return 2
   return 0
