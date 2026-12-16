@@ -23,6 +23,9 @@ export type MatchedRequirement = Requirement & {
   covered: boolean
   bulletId: string | null
   evidence: string | null
+  // false for a years requirement with no number to read: shown as not judged,
+  // not as a tick or a cross.
+  judged?: boolean
   // A language the requirement asks for and the profile does not meet.
   languageGaps?: {
     language: string
@@ -350,9 +353,11 @@ function matchYears(
 ): MatchedRequirement {
   const experience = totalExperienceYears(snapshot.experiences, now)
   const needed = requiredYears(req.text)
+  if (needed === null) return { ...uncovered(req), judged: false }
   return {
     ...req,
-    covered: needed === null || needed <= experience + 1,
+    covered: needed <= experience + 1,
+    judged: true,
     bulletId: null,
     evidence: `${floorTenth(experience).toFixed(1)} years of experience`,
   }
@@ -472,6 +477,15 @@ function askedLevel(text: string): number {
 
 const nameRe = (name: string) =>
   new RegExp(`\\b${escapeRegex(fold(name.trim()))}\\b`)
+
+// The languages a (folded) text names: the well known ones and the profile's own.
+const namedLanguages = (text: string, snapshot: ProfileSnapshot): string[] =>
+  [
+    ...new Set([
+      ...LANGUAGE_NAMES,
+      ...(snapshot.languages ?? []).map((l) => fold(l.name.trim())),
+    ]),
+  ].filter((n) => n && nameRe(n).test(text))
 const capitalised = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
 // Every language the requirement names must be met at or above the level asked
@@ -483,9 +497,7 @@ function matchLanguage(
 ): MatchedRequirement {
   const text = fold(req.text)
   const held = snapshot.languages ?? []
-  const names = [
-    ...new Set([...LANGUAGE_NAMES, ...held.map((l) => fold(l.name.trim()))]),
-  ].filter((n) => n && nameRe(n).test(text))
+  const names = namedLanguages(text, snapshot)
   if (names.length === 0) return uncovered(req)
 
   // A level written next to a language is that language's; one written once
@@ -528,6 +540,64 @@ function matchLanguage(
       })),
   }
 }
+
+const DEGREE_WORD =
+  /degree|bachelor|master|msc|bsc|phd|ph\.d|doctorate|diploma|laurea|undergraduate|graduate|student|enrolled|universit|studente|dottorato/
+// Technologies that need no profile to be recognised as one.
+const KNOWN_TECH = new Set(
+  `java kotlin swift rust golang python ruby php scala elixir haskell docker kubernetes terraform
+  ansible aws azure gcp react angular vue svelte nodejs django flask spring rails laravel sql mysql
+  postgresql mongodb redis kafka linux git graphql jenkins typescript javascript`
+    .split(/\s+/)
+    .filter(Boolean),
+)
+
+function mentionsTechnology(text: string, snapshot: ProfileSnapshot): boolean {
+  // A skill named like an ordinary word ("Make") would turn a soft line technical.
+  const ordinary = (name: string) => isStrictName(name.trim())
+  if (
+    snapshot.skills.some(
+      (s) => !ordinary(s.name) && skillMatcher(s.name)?.(text),
+    )
+  ) {
+    return true
+  }
+  for (const raw of canonText(text).match(WORD_RE) ?? []) {
+    const t = canonToken(raw)
+    if (t && KNOWN_TECH.has(t)) return true
+    if (
+      /\p{Lu}/u.test(raw.slice(1)) &&
+      !LANGUAGE_NAMES.includes(raw.toLowerCase())
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+// The model's label is honoured only when the text supports it; otherwise the
+// requirement is judged as a skill. A "years" line without a number, an
+// "education" line without a degree word, a "language" line without a language
+// and a "soft" line with a technology in it would otherwise drop out of the
+// coverage basis and lift the score.
+export function effectiveKind(
+  req: Requirement,
+  snapshot: ProfileSnapshot,
+): RequirementKind {
+  const kind = req.kind ?? "skill"
+  const text = fold(req.text)
+  if (kind === "years") return requiredYears(req.text) !== null ? kind : "skill"
+  if (kind === "education") return DEGREE_WORD.test(text) ? kind : "skill"
+  if (kind === "language") {
+    return namedLanguages(text, snapshot).length > 0 ? kind : "skill"
+  }
+  if (kind === "soft") {
+    return mentionsTechnology(req.text, snapshot) ? "skill" : kind
+  }
+  return kind
+}
+
+const MAX_CORE = 3
 
 export function matchRequirement(
   req: Requirement,
@@ -789,6 +859,8 @@ export async function scoreJob(
   blockers: string[]
   summary: string
   model: string
+  // How many core flags were honoured (see MAX_CORE).
+  coreCount: number
 }> {
   // Only the posting goes to the model: nothing from the profile is sent.
   const result = await llm({
@@ -801,9 +873,15 @@ export async function scoreJob(
     model: MODEL,
   })
 
-  const requirements = result.requirements.map((r) =>
-    matchRequirement(r, snapshot, now),
-  )
+  // Core is honoured for the first three skill must-haves flagged, in the order
+  // returned: a model that flags everything cannot make one miss hide the job.
+  let coreCount = 0
+  const requirements = result.requirements.map((r) => {
+    const kind = effectiveKind(r, snapshot)
+    const core = !!r.core && r.must && kind === "skill" && coreCount < MAX_CORE
+    if (core) coreCount++
+    return matchRequirement({ ...r, kind, core }, snapshot, now)
+  })
   const musts = requirements.filter((r) => r.must)
   const yearsBasis = musts.length > 0 ? musts : requirements
   const { score, blockers } = computeScore({
@@ -829,5 +907,6 @@ export async function scoreJob(
     blockers,
     summary: result.summary,
     model: MODEL,
+    coreCount,
   }
 }

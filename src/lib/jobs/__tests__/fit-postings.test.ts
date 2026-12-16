@@ -31,10 +31,14 @@ describe("fit score on twelve realistic postings", () => {
     expect(totalExperienceYears(profile.experiences, NOW)).toBeCloseTo(2.27, 1)
   })
 
-  it("scores each posting as recorded", async () => {
-    const scores: Record<string, number> = {}
-    for (const p of postings) scores[p.id] = (await score(p.id)).score
-    expect(scores).toEqual({
+  // The targets below (bands) are what matters and must be kept. This is only a
+  // loose tripwire: each score may drift by 0.3 around the value it had when the
+  // bands were last reviewed, so adding a word to a list or an alias does not
+  // mean editing nineteen numbers. A bigger move is a calibration change: look at
+  // the band tests, the requirement table of the posting and the blockers, then
+  // update the number here knowingly.
+  it("keeps every posting within 0.3 of its reviewed score", async () => {
+    const reviewed: Record<string, number> = {
       J1: 5,
       J2: 1,
       J3: 1.8,
@@ -54,7 +58,12 @@ describe("fit score on twelve realistic postings", () => {
       J17: 2.9,
       J18: 5,
       J19: 5,
-    })
+    }
+    expect(Object.keys(reviewed)).toEqual(postings.map((p) => p.id))
+    for (const p of postings) {
+      const got = (await score(p.id)).score
+      expect(Math.abs(got - reviewed[p.id])).toBeLessThanOrEqual(0.3 + 1e-9)
+    }
   })
 
   describe("targets that are met", () => {

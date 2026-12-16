@@ -1,7 +1,11 @@
 import { prisma } from "./prisma"
 import type { ProfileSnapshot } from "./types"
 
-export async function loadProfileSnapshot(): Promise<ProfileSnapshot> {
+// Languages are only for scoring a job: the snapshot that goes to Gemini for
+// tailoring is exactly what it was before, so they are left out unless asked for.
+export async function loadProfileSnapshot(
+  opts: { includeLanguages?: boolean } = {},
+): Promise<ProfileSnapshot> {
   const [profile, skills, experiences, projects, education, languages] =
     await Promise.all([
       prisma.profile.findFirst(),
@@ -21,7 +25,9 @@ export async function loadProfileSnapshot(): Promise<ProfileSnapshot> {
         },
       }),
       prisma.education.findMany({ orderBy: { order: "asc" } }),
-      prisma.language.findMany({ orderBy: { name: "asc" } }),
+      opts.includeLanguages
+        ? prisma.language.findMany({ orderBy: { name: "asc" } })
+        : Promise.resolve(null),
     ])
 
   return {
@@ -79,9 +85,13 @@ export async function loadProfileSnapshot(): Promise<ProfileSnapshot> {
       startDate: e.startDate.toISOString().slice(0, 10),
       endDate: e.endDate ? e.endDate.toISOString().slice(0, 10) : null,
     })),
-    languages: languages.map((l) => ({
-      name: l.name,
-      proficiency: l.proficiency,
-    })),
+    ...(languages
+      ? {
+          languages: languages.map((l) => ({
+            name: l.name,
+            proficiency: l.proficiency,
+          })),
+        }
+      : {}),
   }
 }

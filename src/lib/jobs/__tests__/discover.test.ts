@@ -1495,6 +1495,40 @@ describe("runDiscovery: dedupe", () => {
     })
   })
 
+  it("never re-qualifies a posting the scoring run found closed", async () => {
+    db.profiles = [searchProfile({ queries: ["marketing"] })]
+    await runDiscovery(deps({ jobspy: vi.fn(async () => ok([firstSource()])) }))
+    // the same row, as the scoring run leaves a dead posting
+    db.jobs[0].filterReason = "closed"
+    db.profiles = [searchProfile({ queries: ["backend"] })]
+    const [p] = (
+      await runDiscovery(
+        deps({ jobspy: vi.fn(async () => ok([firstSource()])) }),
+      )
+    ).profiles
+    expect(p).toMatchObject({ created: 0, duplicates: 1, requalified: 0 })
+    expect(db.jobs[0]).toMatchObject({
+      status: "filtered_out",
+      filterReason: "closed",
+    })
+  })
+
+  it("never re-qualifies a closed posting through a dedupe-key match either", async () => {
+    db.profiles = [searchProfile({ queries: ["marketing"] })]
+    await runDiscovery(deps({ jobspy: vi.fn(async () => ok([firstSource()])) }))
+    db.jobs[0].filterReason = "closed"
+    db.profiles = [searchProfile({ queries: ["backend"] })]
+    const other = { ...firstSource(), externalId: "other-id" }
+    const [p] = (
+      await runDiscovery(deps({ jobspy: vi.fn(async () => ok([other])) }))
+    ).profiles
+    expect(p).toMatchObject({ requalified: 0 })
+    expect(db.jobs[0]).toMatchObject({
+      status: "filtered_out",
+      filterReason: "closed",
+    })
+  })
+
   it("re-evaluates a stored filtered_out job on the next run, for example after a profile edit", async () => {
     db.profiles = [searchProfile({ queries: ["marketing"] })]
     const d1 = deps({ jobspy: vi.fn(async () => ok([firstSource()])) })

@@ -115,6 +115,7 @@ const result = (over: Record<string, unknown> = {}) => ({
   blockers: [] as string[],
   summary: "A role.",
   model: "claude-haiku-5-5",
+  coreCount: 1,
   ...over,
 })
 
@@ -293,10 +294,58 @@ describe("scoreNewJobs stores the score", () => {
     )
   })
 
-  it("loads the profile snapshot once per run", async () => {
+  it("loads the profile snapshot once per run, with the languages", async () => {
     db.jobs = [job("j1"), job("j2")]
     await scoreNewJobs({}, deps())
     expect(snapshotMock).toHaveBeenCalledTimes(1)
+    // Without the languages every "Fluent English" must-have reads as uncovered.
+    expect(snapshotMock).toHaveBeenCalledWith({ includeLanguages: true })
+  })
+})
+
+describe("scoreNewJobs flags a run where no job has a core item", () => {
+  it("counts the scored jobs whose scoring honoured no core item", async () => {
+    db.jobs = [job("j1"), job("j2"), job("j3"), job("j4")]
+    const out = await scoreNewJobs(
+      {},
+      deps({
+        score: fakeScore((j) =>
+          result({ coreCount: j.title === "Title j1" ? 2 : 0 }),
+        ),
+      }),
+    )
+    expect(out.scored).toBe(4)
+    expect(out.noCoreItems).toBe(3)
+  })
+
+  it("does not count closed or failed jobs", async () => {
+    db.jobs = [job("j1"), job("j2")]
+    const live = vi.fn(async (j: { url: string }) =>
+      j.url.endsWith("/j1") ? "closed" : "open",
+    ) as unknown as Live
+    const out = await scoreNewJobs(
+      {},
+      deps({
+        live,
+        score: fakeScore(() => {
+          throw new Error("boom")
+        }),
+      }),
+    )
+    expect(out.noCoreItems).toBe(0)
+  })
+
+  it("is shown in the printed summary", () => {
+    expect(
+      formatSummary({
+        scored: 3,
+        shortlisted: 1,
+        closed: 0,
+        shortDescriptions: 0,
+        noCoreItems: 2,
+        errors: [],
+      }),
+    ).toContain("Scored with no core item: 2")
   })
 })
 
@@ -460,12 +509,14 @@ describe("runScoring and formatSummary", () => {
       shortlisted: 2,
       closed: 1,
       shortDescriptions: 1,
+      noCoreItems: 0,
       errors: ["Scoring failed for job j1: Model output was cut off"],
     })
     expect(lines).toEqual([
       "Scored: 3 (shortlisted: 2)",
       "Closed: 1",
       "Short descriptions (under 300 characters): 1",
+      "Scored with no core item: 0",
       "Errors: 1",
       "  Scoring failed for job j1: Model output was cut off",
     ])

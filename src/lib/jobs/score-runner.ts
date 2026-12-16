@@ -13,6 +13,9 @@ export type ScoreRunSummary = {
   // Descriptions under 300 characters among the scored jobs: a source that
   // returns only snippets would be penalised, and hidden, all at once.
   shortDescriptions: number
+  // Scored jobs for which the model flagged no core item: a high share means
+  // the extraction prompt has regressed and wrong-stack jobs are not gated.
+  noCoreItems: number
   errors: string[]
 }
 
@@ -73,6 +76,7 @@ async function run(
     shortlisted: 0,
     closed: 0,
     shortDescriptions: 0,
+    noCoreItems: 0,
     errors: [],
   }
 
@@ -83,7 +87,8 @@ async function run(
     include: { searchProfile: { select: { minScore: true } } },
   })
   if (jobs.length === 0) return summary
-  const snapshot = await loadProfileSnapshot()
+  // The languages are what a "Fluent English" must-have is judged against.
+  const snapshot = await loadProfileSnapshot({ includeLanguages: true })
 
   for (const job of jobs) {
     try {
@@ -158,6 +163,7 @@ async function run(
         if (job.description.trim().length < SHORT_DESCRIPTION) {
           summary.shortDescriptions++
         }
+        if (result.coreCount === 0) summary.noCoreItems++
       }
     } catch (err) {
       // The job stays "new" for the next run. Only the job id and the error's
@@ -182,6 +188,7 @@ export function formatSummary(s: ScoreRunSummary): string[] {
     `Scored: ${s.scored} (shortlisted: ${s.shortlisted})`,
     `Closed: ${s.closed}`,
     `Short descriptions (under ${SHORT_DESCRIPTION} characters): ${s.shortDescriptions}`,
+    `Scored with no core item: ${s.noCoreItems}`,
     `Errors: ${s.errors.length}`,
     ...s.errors.map((e) => `  ${e}`),
   ]

@@ -205,8 +205,15 @@ describe("years requirements are judged once, against the experience", () => {
     expect(covered("5+ years of experience", "years")).toBe(false)
   })
 
-  it("covers a years line that states no number", () => {
-    expect(covered("Relevant professional experience", "years")).toBe(true)
+  it("does not judge a years line that states no number (not a tick)", () => {
+    expect(covered("Relevant professional experience", "years")).toBe(false)
+    expect(
+      matchRequirement(
+        { text: "Relevant professional experience", must: true, kind: "years" },
+        snap(),
+        NOW,
+      ).judged,
+    ).toBe(false)
   })
 })
 

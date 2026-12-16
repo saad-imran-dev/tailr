@@ -473,6 +473,10 @@ async function ingestJobs(
     salary: null,
   })
 
+  // A posting the scoring run found closed stays closed: another profile's
+  // discovery must not bring a dead job back.
+  const CLOSED = "closed"
+
   // Only a row that is still filtered_out can change: a job the user has since
   // dismissed, scored, shortlisted or applied to is never touched.
   const requalify = async (id: string): Promise<boolean> => {
@@ -498,6 +502,7 @@ async function ingestJobs(
         })
         if (
           stored?.status === "filtered_out" &&
+          stored.filterReason !== CLOSED &&
           judge(rowToRaw(stored)).pass &&
           (await requalify(row.id))
         ) {
@@ -534,6 +539,7 @@ async function ingestJobs(
       }
       if (
         same.status === "filtered_out" &&
+        same.filterReason !== CLOSED &&
         judge(rowToRaw(same)).pass &&
         (await requalify(same.id))
       ) {

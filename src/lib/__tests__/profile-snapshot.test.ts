@@ -181,12 +181,12 @@ describe("loadProfileSnapshot", () => {
     })
   })
 
-  it("maps languages with their proficiency, which may be null", async () => {
+  it("maps languages with their proficiency, which may be null, when asked", async () => {
     prismaMock.language.findMany.mockResolvedValue([
       { id: "l1", name: "English", proficiency: "Fluent" },
       { id: "l2", name: "Italian", proficiency: null },
     ])
-    const { languages } = await loadProfileSnapshot()
+    const { languages } = await loadProfileSnapshot({ includeLanguages: true })
     expect(languages).toEqual([
       { name: "English", proficiency: "Fluent" },
       { name: "Italian", proficiency: null },
@@ -196,7 +196,56 @@ describe("loadProfileSnapshot", () => {
     })
   })
 
-  it("returns an empty languages list when there are none", async () => {
-    expect((await loadProfileSnapshot()).languages).toEqual([])
+  it("returns an empty languages list when there are none and they are asked for", async () => {
+    expect(
+      (await loadProfileSnapshot({ includeLanguages: true })).languages,
+    ).toEqual([])
+  })
+
+  it("leaves languages out, and does not query them, by default (the Gemini payload)", async () => {
+    prismaMock.language.findMany.mockResolvedValue([
+      { id: "l1", name: "English", proficiency: "Fluent" },
+    ])
+    const snapshot = await loadProfileSnapshot()
+    expect(snapshot).not.toHaveProperty("languages")
+    expect(prismaMock.language.findMany).not.toHaveBeenCalled()
+  })
+
+  it("sends the same JSON to Gemini with and without the languages feature", async () => {
+    prismaMock.profile.findFirst.mockResolvedValue({
+      id: "x",
+      name: "Ada",
+      email: "ada@example.com",
+      phone: null,
+      location: "London",
+      summary: "Summary",
+      githubUrl: null,
+      linkedinUrl: null,
+      portfolioUrl: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
+    prismaMock.skill.findMany.mockResolvedValue([
+      {
+        id: "s1",
+        name: "TS",
+        category: "L",
+        proficiency: 4,
+        yearsExperience: 2,
+        notes: null,
+      },
+    ])
+    prismaMock.language.findMany.mockResolvedValue([
+      { id: "l1", name: "English", proficiency: "Fluent" },
+    ])
+    const gemini = JSON.stringify(await loadProfileSnapshot())
+    const { languages, ...rest } = await loadProfileSnapshot({
+      includeLanguages: true,
+    })
+    expect(languages).toHaveLength(1)
+    // the only difference is the added key: everything else, in order, is byte for byte the same
+    expect(gemini).toBe(JSON.stringify(rest))
+    expect(gemini).not.toContain("English")
+    expect(gemini).not.toContain("languages")
   })
 })
