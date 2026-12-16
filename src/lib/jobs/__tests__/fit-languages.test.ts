@@ -278,3 +278,113 @@ describe("a profile with no languages: language requirements are not judged (N)"
     ).toEqual({ score: 1, blockers: ["No requirements could be judged"] })
   })
 })
+
+describe('an "or" language line gates only when every alternative gates', () => {
+  const profileOf = (
+    languages: { name: string; proficiency: string | null }[],
+  ) => withLanguages(languages)
+
+  it("Fluent English or German: English B2 and German unlisted does not gate", async () => {
+    const out = await run(
+      profileOf([
+        { name: "English", proficiency: "Professional working proficiency" },
+      ]),
+      { text: "Fluent English or German" },
+    )
+    expect(out.blockers).toEqual([])
+    expect(out.requirements[4].covered).toBe(false)
+    // not covered, so it costs its share, but no cap
+    expect(out.score).toBe(4.3)
+    expect(
+      out.requirements[4].languageGaps?.every((g) => g.gate === false),
+    ).toBe(true)
+  })
+
+  it("Fluent English or German: English A2 and German unlisted gates on both", async () => {
+    const out = await run(
+      profileOf([{ name: "English", proficiency: "Elementary proficiency" }]),
+      { text: "Fluent English or German" },
+    )
+    expect(out.blockers).toEqual([
+      "Requires English C1; you have A2",
+      "Requires German C1; you have none",
+    ])
+    expect(out.score).toBe(2.9)
+  })
+
+  it("English or Italian C1: English C1 and Italian A2 is covered", async () => {
+    const out = await run(
+      profileOf([
+        { name: "English", proficiency: "Full professional proficiency" },
+        { name: "Italian", proficiency: "Elementary proficiency" },
+      ]),
+      { text: "English or Italian C1" },
+    )
+    expect(out.blockers).toEqual([])
+    expect(out.requirements[4].covered).toBe(true)
+    expect(out.score).toBe(5)
+  })
+
+  it("an alternative one level away stops the gate even when the other is a full gap", async () => {
+    const out = await run(
+      profileOf([
+        { name: "English", proficiency: "Professional working proficiency" },
+        { name: "Italian", proficiency: "Elementary proficiency" },
+      ]),
+      { text: "English (C1) or Italian (C1)" },
+    )
+    // English is one level short (B2 against C1), Italian is three
+    expect(out.blockers).toEqual([])
+    expect(out.requirements[4].covered).toBe(false)
+  })
+
+  it("lists each unmet alternative with its own level, none of them gating, when one is close", () => {
+    const m = matchRequirement(
+      { text: "English (C1) or Italian (C1)", must: true, kind: "language" },
+      profileOf([
+        { name: "English", proficiency: "Professional working proficiency" },
+        { name: "Italian", proficiency: "Elementary proficiency" },
+      ]),
+      NOW,
+    )
+    expect(m.languageGaps).toEqual([
+      { language: "English", asked: "C1", have: "B2", gate: false },
+      { language: "Italian", asked: "C1", have: "A2", gate: false },
+    ])
+  })
+
+  it("an unlisted alternative gates only if every alternative gates", async () => {
+    // Italian unlisted, English listed at C1 but the line asks nothing of it
+    const out = await run(
+      profileOf([
+        { name: "English", proficiency: "Full professional proficiency" },
+      ]),
+      { text: "Italian or German" },
+    )
+    expect(out.blockers).toEqual([
+      "Requires Italian; you have none",
+      "Requires German; you have none",
+    ])
+    expect(out.score).toBe(2.9)
+  })
+
+  it('"and" lines are unchanged: every language must be met, and each gap gates on its own', async () => {
+    const mixed = profileOf([
+      { name: "English", proficiency: "Professional working proficiency" },
+      { name: "Italian", proficiency: "Elementary proficiency" },
+    ])
+    // English one level short does not gate, Italian three levels short does
+    const out = await run(mixed, { text: "English (C1) and Italian (C1)" })
+    expect(out.blockers).toEqual(["Requires Italian C1; you have A2"])
+    expect(out.score).toBe(2.9)
+    // one level short on every language: no gate
+    const close = await run(
+      profileOf([
+        { name: "English", proficiency: "Professional working proficiency" },
+        { name: "Italian", proficiency: "Professional working proficiency" },
+      ]),
+      { text: "English (C1) and Italian (C1)" },
+    )
+    expect(close.blockers).toEqual([])
+  })
+})

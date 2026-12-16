@@ -664,6 +664,10 @@ function matchLanguage(
   })
   const any = /\bor\b/.test(text)
   const covered = any ? checks.some((c) => c.met) : checks.every((c) => c.met)
+  // "A or B" gates only when every alternative is a gap that gates: one that is
+  // close (a level short) means the job is not out of reach, and an unlisted
+  // language counts as no level at all, so it gates only alongside the others.
+  const everyAlternativeGates = checks.every((c) => c.gate)
   if (covered) {
     const shown = checks.find((c) => c.met)?.entry
     return {
@@ -687,7 +691,7 @@ function matchLanguage(
             ? CEFR_LABELS[c.have - 1]
             : (c.entry.proficiency?.trim() ?? null)
           : null,
-        gate: c.gate,
+        gate: any ? everyAlternativeGates : c.gate,
       })),
   }
 }
