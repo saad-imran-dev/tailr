@@ -6,7 +6,6 @@
     "node": ">=22.3"
   },
   "scripts": {
-    "postinstall": "prisma generate",
     "dev": "next dev -H 127.0.0.1",
     "build": "next build",
     "check:build": "next build",

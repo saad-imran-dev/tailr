@@ -19,6 +19,7 @@ import {
   mkdtempSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs"
 import { createServer } from "node:net"
@@ -1951,12 +1952,34 @@ async function partMailSync() {
 // next start, bound to 127.0.0.1, against the throwaway database: the sync route
 // is called over HTTP, as the page and a browser would. (Needs a build.)
 
+// The newest modification time under a folder, tests excluded (they are not in
+// the build).
+function newestSourceTime(dir: string): number {
+  let newest = 0
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    if (e.name === "__tests__" || /\.test\.[tj]sx?$/.test(e.name)) continue
+    const full = join(dir, e.name)
+    newest = Math.max(
+      newest,
+      e.isDirectory() ? newestSourceTime(full) : statSync(full).mtimeMs,
+    )
+  }
+  return newest
+}
+
 async function partServer() {
   await step(
     "the real server (next start -H 127.0.0.1): the sync route refuses a request without its header or from another origin, answers a coded error when no mailbox is set, and is not reachable from another interface",
     async () => {
-      if (!existsSync(join(REPO, ".next", "BUILD_ID"))) {
-        throw new Error("no build: run npm run check:build first")
+      const buildId = join(REPO, ".next", "BUILD_ID")
+      if (!existsSync(buildId)) {
+        throw new Error("no build: run npm run build first")
+      }
+      const newest = newestSourceTime(join(REPO, "src"))
+      if (statSync(buildId).mtimeMs < newest) {
+        throw new Error(
+          "the build is older than src: run npm run build first (an old build would test old code)",
+        )
       }
       const port = await new Promise<number>((resolve, reject) => {
         const probe = createServer()

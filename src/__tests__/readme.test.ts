@@ -362,9 +362,11 @@ describe("README: mail tracking", () => {
     expect(readme).toMatch(/schema change/i)
   })
 
-  it("the package.json scripts the mail section names exist, and prisma generate runs after an install", () => {
+  it("the package.json scripts the mail section names exist; there is no postinstall (it breaks production and offline installs), and the README keeps the db:generate step", () => {
     expect(pkg.scripts["mail:sync"]).toContain("scripts/mail-sync.ts")
-    expect(pkg.scripts.postinstall).toBe("prisma generate")
+    expect(pkg.scripts.postinstall).toBeUndefined()
+    expect(readme).toContain("npm run db:generate")
+    expect(readme).not.toMatch(/also runs after `npm install`/)
   })
 
   it("Tailr listens on 127.0.0.1 only, the scripts say so, and the README says why and what an exposed host needs", () => {
@@ -422,5 +424,52 @@ describe("README: mail tracking", () => {
   it("the e2e section says the server step needs a build", () => {
     expect(readme).toMatch(/npm run check:build/)
     expect(readme).toMatch(/next start/)
+  })
+})
+
+describe("README: mailbox advice (R-C9) and what is read", () => {
+  it("says to use a SEPARATE account for applications, and that label filters do not work", () => {
+    expect(mailSection).toMatch(/separate (?:Gmail )?account/i)
+    expect(mailSection).toMatch(/label/i)
+    expect(mailSection).toMatch(/do(?:es)? not work|cannot work|will not work/i)
+    expect(mailSection).toMatch(/saad\.jobs|you\.jobs|\+<id>@/)
+  })
+
+  it("says what Gmail needs: 2-Step Verification, IMAP on, an app password", () => {
+    expect(mailSection).toMatch(/2-Step Verification/)
+    expect(mailSection).toMatch(
+      /IMAP (?:must be|is) (?:turned )?on|enable IMAP|IMAP enabled/i,
+    )
+    expect(mailSection).toMatch(/app password/i)
+  })
+
+  it("says exactly what is read, what reaches the model, and what is stored", () => {
+    expect(mailSection).toMatch(/every message in/i)
+    expect(mailSection).toMatch(/company name/i)
+    expect(mailSection).toMatch(/phrase rule/i)
+    expect(mailSection).toMatch(
+      /only[^.]*(?:sender, subject|subject, sender) and (?:the )?first 300 characters/i,
+    )
+    expect(mailSection).not.toMatch(
+      /it is not sent to the model and it is not stored otherwise/i,
+    )
+    expect(mailSection).toMatch(
+      /never (?:read by )?(?:sent to )?the model|not sent to the model/i,
+    )
+  })
+
+  it("says the first read starts with the newest messages, an ATS acknowledgement is a suggestion, and a run that did not finish exits 0", () => {
+    expect(mailSection).toMatch(/newest 25/)
+    expect(mailSection).toMatch(/acknowledgement[^.]*suggest/i)
+    expect(mailSection).toMatch(/\(not finished\)/)
+    expect(mailSection).toMatch(/exits? (?:with )?(?:code )?0|exit code 0/i)
+  })
+
+  it("says the real-server e2e step needs a current build, and the script says so too", () => {
+    expect(readme).toMatch(/npm run build/)
+    expect(readme).toMatch(/older than/i)
+    const script = readFileSync("scripts/e2e-check.ts", "utf8")
+    expect(script).toMatch(/older than/)
+    expect(script).toMatch(/npm run build/)
   })
 })
