@@ -356,9 +356,81 @@ describe("scoreNewJobs flags a run where no job has a core item", () => {
         closed: 0,
         shortDescriptions: 0,
         noCoreItems: 2,
+        languagesMissing: 0,
         errors: [],
       }),
     ).toContain("Scored with no core item: 2")
+  })
+})
+
+describe("scoreNewJobs reports language requirements it could not judge", () => {
+  const unjudgedLanguage = {
+    text: "Fluent English",
+    must: true,
+    kind: "language",
+    core: false,
+    covered: false,
+    judged: false,
+    bulletId: null,
+    evidence: null,
+    note: "Add your languages to judge language requirements",
+  }
+
+  it("counts the scored jobs that had a language requirement left unjudged", async () => {
+    db.jobs = [job("j1"), job("j2"), job("j3")]
+    const out = await scoreNewJobs(
+      {},
+      deps({
+        score: fakeScore((j) =>
+          result({
+            requirements:
+              j.title === "Title j2"
+                ? [...result().requirements]
+                : [
+                    ...result().requirements,
+                    unjudgedLanguage,
+                    unjudgedLanguage,
+                  ],
+          }),
+        ),
+      }),
+    )
+    // two jobs, however many such lines each has
+    expect(out.languagesMissing).toBe(2)
+    expect(out.scored).toBe(3)
+  })
+
+  it("is zero when every language line was judged", async () => {
+    db.jobs = [job("j1")]
+    const out = await scoreNewJobs({}, deps())
+    expect(out.languagesMissing).toBe(0)
+  })
+
+  it("does not count closed or failed jobs", async () => {
+    db.jobs = [job("j1")]
+    const out = await scoreNewJobs(
+      {},
+      deps({
+        score: fakeScore(() => {
+          throw new Error("boom")
+        }),
+      }),
+    )
+    expect(out.languagesMissing).toBe(0)
+  })
+
+  it("is shown in the printed summary", () => {
+    expect(
+      formatSummary({
+        scored: 3,
+        shortlisted: 1,
+        closed: 0,
+        shortDescriptions: 0,
+        noCoreItems: 0,
+        languagesMissing: 2,
+        errors: [],
+      }),
+    ).toContain("Language requirements not judged (add your languages): 2")
   })
 })
 
@@ -570,6 +642,7 @@ describe("runScoring and formatSummary", () => {
       closed: 1,
       shortDescriptions: 1,
       noCoreItems: 0,
+      languagesMissing: 0,
       errors: ["Scoring failed for job j1: Model output was cut off"],
     })
     expect(lines).toEqual([
@@ -577,6 +650,7 @@ describe("runScoring and formatSummary", () => {
       "Closed: 1",
       "Short descriptions (under 300 characters): 1",
       "Scored with no core item: 0",
+      "Language requirements not judged (add your languages): 0",
       "Errors: 1",
       "  Scoring failed for job j1: Model output was cut off",
     ])

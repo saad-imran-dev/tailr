@@ -17,6 +17,9 @@ export type ScoreRunSummary = {
   // Scored jobs for which the model flagged no core item: a high share means
   // the extraction prompt has regressed and wrong-stack jobs are not gated.
   noCoreItems: number
+  // Scored jobs with a language requirement that was left unjudged because the
+  // profile lists no languages.
+  languagesMissing: number
   errors: string[]
 }
 
@@ -78,6 +81,7 @@ async function run(
     closed: 0,
     shortDescriptions: 0,
     noCoreItems: 0,
+    languagesMissing: 0,
     errors: [],
   }
 
@@ -166,6 +170,13 @@ async function run(
           summary.shortDescriptions++
         }
         if (result.coreCount === 0) summary.noCoreItems++
+        if (
+          result.requirements.some(
+            (r) => r.kind === "language" && r.judged === false,
+          )
+        ) {
+          summary.languagesMissing++
+        }
       }
     } catch (err) {
       // The job stays "new" for the next run. Only the job id and the error's
@@ -189,6 +200,7 @@ export function formatSummary(s: ScoreRunSummary): string[] {
     `Closed: ${s.closed}`,
     `Short descriptions (under ${SHORT_DESCRIPTION} characters): ${s.shortDescriptions}`,
     `Scored with no core item: ${s.noCoreItems}`,
+    `Language requirements not judged (add your languages): ${s.languagesMissing}`,
     `Errors: ${s.errors.length}`,
     ...s.errors.map((e) => `  ${e}`),
   ]

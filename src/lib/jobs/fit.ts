@@ -32,10 +32,16 @@ export type MatchedRequirement = Requirement & {
   // not as a tick or a cross.
   judged?: boolean
   // A language the requirement asks for and the profile does not meet.
+  // Why a requirement was left out of the score (shown next to it).
+  note?: string
+  // gate: the gap is two or more CEFR levels, or native is asked against a
+  // level below C1, or the language is not listed at all. Only those gate the
+  // score; a smaller gap just leaves the requirement uncovered.
   languageGaps?: {
     language: string
     asked: string | null
     have: string | null
+    gate: boolean
   }[]
 }
 
@@ -608,17 +614,31 @@ const namedLanguages = (text: string, snapshot: ProfileSnapshot): string[] =>
   ].filter((n) => n && nameRe(n).test(text))
 const capitalised = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
+const NO_LANGUAGES_NOTE = "Add your languages to judge language requirements"
+
+// "Fluent English, German is a plus": only the clauses that are not optional
+// are judged.
+const requiredClauses = (text: string) =>
+  text
+    .split(/[;,]/)
+    .filter((clause) => clause.trim() && !hasPlusTail(clause))
+    .join(", ")
+
 // Every language the requirement names must be met at or above the level asked
 // ("Fluent Italian and English" needs both at C1); "A or B" needs one. A language
-// listed with no proficiency counts as covered.
+// listed with no proficiency counts as covered. A profile that lists no language
+// at all cannot be judged, so the requirement is left out of the score.
 function matchLanguage(
   req: Requirement,
   snapshot: ProfileSnapshot,
 ): MatchedRequirement {
-  const text = fold(req.text)
+  const text = fold(requiredClauses(req.text) || req.text)
   const held = snapshot.languages ?? []
   const names = namedLanguages(text, snapshot)
   if (names.length === 0) return uncovered(req)
+  if (held.length === 0) {
+    return { ...uncovered(req), judged: false, note: NO_LANGUAGES_NOTE }
+  }
 
   // A level written next to a language is that language's; one written once
   // ("Fluent Italian and English") applies to the others.
@@ -630,7 +650,11 @@ function matchLanguage(
     const entry = held.find((l) => fold(l.name.trim()) === name)
     const have = entry ? profileLevel(entry.proficiency) : null
     const met = !!entry && (have === null || have >= asked)
-    return { name, asked, entry, have, met }
+    // Two levels or more gate; so does native (C2) asked against anything below
+    // C1, which is by definition two levels or more. A language the profile does
+    // not list is a full gap.
+    const gate = !met && (!entry || (have !== null && asked - have >= 2))
+    return { name, asked, entry, have, met, gate }
   })
   const any = /\bor\b/.test(text)
   const covered = any ? checks.some((c) => c.met) : checks.every((c) => c.met)
@@ -657,6 +681,7 @@ function matchLanguage(
             ? CEFR_LABELS[c.have - 1]
             : (c.entry.proficiency?.trim() ?? null)
           : null,
+        gate: c.gate,
       })),
   }
 }
@@ -717,7 +742,11 @@ export function matchRequirement(
 ): MatchedRequirement {
   // "... is a plus", "nice to have", "preferred": optional, so never core and
   // never a blocker.
-  const req: Requirement = hasPlusTail(requirement.text)
+  // A language line keeps its required clauses ("Fluent English, German is a plus").
+  const optional =
+    hasPlusTail(requirement.text) &&
+    !(requirement.kind === "language" && requiredClauses(requirement.text))
+  const req: Requirement = optional
     ? { ...requirement, must: false, core: false }
     : requirement
   if (req.kind === "years") return matchYears(req, snapshot, now)
@@ -915,10 +944,15 @@ export function computeScore(input: {
   // A years line is judged once, by the blocker, and a soft quality cannot be
   // proven by a bullet, so neither counts toward coverage (unless nothing else
   // is left to judge).
-  const judged = input.matched.filter(
+  const judgeable = input.matched.filter((r) => r.judged !== false)
+  const judged = judgeable.filter(
     (r) => r.kind !== "years" && r.kind !== "soft",
   )
-  const pool = judged.length > 0 ? judged : input.matched
+  const pool = judged.length > 0 ? judged : judgeable
+  if (pool.length === 0) {
+    blockers.push("No requirements could be judged")
+    return { score: 1, blockers }
+  }
   const musts = pool.filter((r) => r.must)
   const basis = musts.length > 0 ? musts : pool
 
@@ -940,6 +974,7 @@ export function computeScore(input: {
   const languageGaps = basis
     .filter((r) => r.must && !r.covered)
     .flatMap((r) => r.languageGaps ?? [])
+    .filter((gap) => gap.gate)
   for (const gap of languageGaps) {
     blockers.push(
       `Requires ${gap.language}${gap.asked ? ` ${gap.asked}` : ""}; you have ${gap.have ?? "none"}`,

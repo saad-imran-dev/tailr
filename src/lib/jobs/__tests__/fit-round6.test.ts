@@ -243,7 +243,7 @@ describe("language levels on the CEFR scale (I3)", () => {
     )
     expect(m.covered).toBe(false)
     expect(m.languageGaps).toEqual([
-      { language: "Italian", asked: "C2", have: "A2" },
+      { language: "Italian", asked: "C2", have: "A2", gate: true },
     ])
     const none = matchRequirement(
       { text: "German B2", must: true, kind: "language" },
@@ -251,7 +251,7 @@ describe("language levels on the CEFR scale (I3)", () => {
       NOW,
     )
     expect(none.languageGaps).toEqual([
-      { language: "German", asked: "B2", have: null },
+      { language: "German", asked: "B2", have: null, gate: true },
     ])
   })
 })
@@ -277,7 +277,9 @@ describe("a must-have language gates the score like a core item (I3)", () => {
     m({
       kind: "language",
       covered: false,
-      languageGaps: [{ language: "Italian", asked: "C2", have: "A2" }],
+      languageGaps: [
+        { language: "Italian", asked: "C2", have: "A2", gate: true },
+      ],
       ...over,
     })
 
@@ -290,7 +292,11 @@ describe("a must-have language gates the score like a core item (I3)", () => {
   it("says 'none' when the language is not listed, and omits an unasked level", () => {
     const out = run([
       m({}),
-      gap({ languageGaps: [{ language: "German", asked: null, have: null }] }),
+      gap({
+        languageGaps: [
+          { language: "German", asked: null, have: null, gate: true },
+        ],
+      }),
     ])
     expect(out.blockers).toEqual(["Requires German; you have none"])
   })
@@ -300,8 +306,8 @@ describe("a must-have language gates the score like a core item (I3)", () => {
       m({}),
       gap({
         languageGaps: [
-          { language: "Italian", asked: "C1", have: "A2" },
-          { language: "German", asked: "C1", have: null },
+          { language: "Italian", asked: "C1", have: "A2", gate: true },
+          { language: "German", asked: "C1", have: null, gate: true },
         ],
       }),
     ])
