@@ -15,22 +15,32 @@ const STATUS: Record<RerenderErrorCode, number> = {
   no_variant: 400,
   no_profile: 400,
   render_failed: 500,
+  has_pdf: 409,
+  applied: 409,
+  busy: 409,
 }
+
+// What forcing would replace: the owner may decide to.
+const FORCEABLE = new Set<RerenderErrorCode>(["has_pdf", "applied"])
 
 // Makes the packet's PDF again, from what is stored.
 export async function POST(
-  _req: Request,
+  req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params
+  // The body is optional; only { force: true } forces.
+  const body = await req.json().catch(() => null)
+  const force = (body as { force?: unknown } | null)?.force === true
   try {
-    return NextResponse.json(await rerenderPdf(id))
+    return NextResponse.json(await rerenderPdf(id, { force }))
   } catch (err) {
     if (err instanceof RerenderError) {
       return NextResponse.json(
         {
           error: err.message,
           ...(err.code === "preparing" ? { preparing: true } : {}),
+          ...(FORCEABLE.has(err.code) ? { needsForce: true } : {}),
         },
         { status: STATUS[err.code] },
       )

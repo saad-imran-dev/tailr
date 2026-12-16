@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises"
 import path from "node:path"
 import type { Application } from "@prisma/client"
 import { prisma } from "../prisma"
@@ -12,6 +13,13 @@ export type RerenderErrorCode =
   | "no_variant"
   | "no_profile"
   | "render_failed"
+  // Not done, because it would replace something worth keeping (a PDF that is
+  // there, or the one that was used for an application): forcing it is the
+  // owner's decision.
+  | "has_pdf"
+  | "applied"
+  // Another request is making this packet's PDF right now.
+  | "busy"
 
 // A failure with a plain message for the person who clicked: never the text of
 // the error that caused it.
@@ -27,18 +35,55 @@ export class RerenderError extends Error {
 
 const PACKETS_DIR = path.join("saved", "applications")
 
+// One render per packet at a time, across requests of this server (the state
+// sits on globalThis so every route bundle sees the same set).
+const g = globalThis as { __tailrRendering?: Set<string> }
+const rendering = () => {
+  g.__tailrRendering ??= new Set()
+  return g.__tailrRendering
+}
+
 // Makes the CV PDF of a packet again (the first one failed, for instance on an
 // old Node or from the wrong folder). Everything comes from what is stored: the
 // summary text, the variant and the alias; the texts are not written again and
 // nothing is sent anywhere. The snapshot is the plain one (no metrics, no
 // languages): it only builds the CV.
+//
+// It refuses to replace a PDF that is there, or the PDF of a packet that was
+// applied to (that one is the file that was used), unless force is set; and it
+// refuses a second render of the same packet while one is running.
 export async function rerenderPdf(
   id: string,
   deps: {
     pdf?: typeof renderCvPdf
     snapshot?: typeof loadProfileSnapshot
     outRoot?: string
+    force?: boolean
   } = {},
+): Promise<Application> {
+  const running = rendering()
+  if (running.has(id)) {
+    throw new RerenderError(
+      "busy",
+      "The PDF of this packet is already being made: wait for it to finish",
+    )
+  }
+  running.add(id)
+  try {
+    return await render(id, deps)
+  } finally {
+    running.delete(id)
+  }
+}
+
+async function render(
+  id: string,
+  deps: {
+    pdf?: typeof renderCvPdf
+    snapshot?: typeof loadProfileSnapshot
+    outRoot?: string
+    force?: boolean
+  },
 ): Promise<Application> {
   const application = await prisma.application.findUnique({ where: { id } })
   if (!application || !PACKET_ID_SHAPE.test(application.id)) {
@@ -49,6 +94,28 @@ export async function rerenderPdf(
       "preparing",
       "This packet is still being prepared: try again in a moment",
     )
+  }
+  const outPath = path.join(
+    deps.outRoot ?? path.join(process.cwd(), PACKETS_DIR),
+    application.id,
+    "cv.pdf",
+  )
+  if (!deps.force) {
+    if (application.status === "applied" || application.appliedAt) {
+      throw new RerenderError(
+        "applied",
+        "This packet was applied to, so its PDF is the one that was used. It is kept unless you ask for a new one",
+      )
+    }
+    // A file with something in it. A path in the database with no file is the
+    // same as no PDF.
+    const existing = await stat(outPath).catch(() => null)
+    if (existing?.isFile() && existing.size > 0) {
+      throw new RerenderError(
+        "has_pdf",
+        "This packet already has a PDF. It is kept unless you ask for a new one",
+      )
+    }
   }
   const variant = application.cvVariantId
     ? await prisma.cvVariant.findUnique({
@@ -66,11 +133,6 @@ export async function rerenderPdf(
     throw new RerenderError("no_profile", "There is no profile yet")
   }
 
-  const outPath = path.join(
-    deps.outRoot ?? path.join(process.cwd(), PACKETS_DIR),
-    application.id,
-    "cv.pdf",
-  )
   try {
     const render = deps.pdf ?? (await import("./render-cv")).renderCvPdf
     await render({

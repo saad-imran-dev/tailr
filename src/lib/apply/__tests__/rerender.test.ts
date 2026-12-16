@@ -187,3 +187,143 @@ describe("rerenderPdf", () => {
     ])
   })
 })
+
+describe("rerenderPdf guards", () => {
+  const withPdfFile = async () => {
+    await mkdir(path.join(root, "abcd1234abcd1234"), { recursive: true })
+    await writeFile(path.join(root, "abcd1234abcd1234", "cv.pdf"), "%PDF-used")
+  }
+
+  it("refuses to replace a PDF that is there, unless it is forced", async () => {
+    await withPdfFile()
+    const d = deps()
+    const err = await rerenderPdf("abcd1234abcd1234", d).catch(
+      (e: unknown) => e,
+    )
+    expect((err as RerenderError).code).toBe("has_pdf")
+    expect(d.pdf).not.toHaveBeenCalled()
+    expect(prismaMock.application.update).not.toHaveBeenCalled()
+
+    const forced = deps()
+    await rerenderPdf("abcd1234abcd1234", { ...forced, force: true })
+    expect(forced.pdf).toHaveBeenCalledTimes(1)
+  })
+
+  it("refuses a packet that was applied to (its PDF is the one that was used), unless forced", async () => {
+    for (const over of [
+      { status: "applied" },
+      { appliedAt: new Date("2026-12-01") },
+      { status: "interview", appliedAt: new Date("2026-12-01") },
+    ]) {
+      prismaMock.application.findUnique.mockResolvedValue(stored(over))
+      const d = deps()
+      const err = await rerenderPdf("abcd1234abcd1234", d).catch(
+        (e: unknown) => e,
+      )
+      expect((err as RerenderError).code, JSON.stringify(over)).toBe("applied")
+      expect(d.pdf).not.toHaveBeenCalled()
+    }
+    prismaMock.application.findUnique.mockResolvedValue(
+      stored({ status: "applied" }),
+    )
+    const forced = deps()
+    await rerenderPdf("abcd1234abcd1234", { ...forced, force: true })
+    expect(forced.pdf).toHaveBeenCalledTimes(1)
+  })
+
+  it("renders a packet whose PDF failed or is missing without being forced", async () => {
+    // A path in the database but no file on disk is the same as no PDF.
+    prismaMock.application.findUnique.mockResolvedValue(
+      stored({ pdfPath: "saved/applications/abcd1234abcd1234/cv.pdf" }),
+    )
+    const d = deps()
+    await rerenderPdf("abcd1234abcd1234", d)
+    expect(d.pdf).toHaveBeenCalledTimes(1)
+  })
+
+  it("an empty file is not a PDF that is there", async () => {
+    await mkdir(path.join(root, "abcd1234abcd1234"), { recursive: true })
+    await writeFile(path.join(root, "abcd1234abcd1234", "cv.pdf"), "")
+    const d = deps()
+    await rerenderPdf("abcd1234abcd1234", d)
+    expect(d.pdf).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("two renders of one packet", () => {
+  it("render once: the second is refused as already rendering", async () => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((r) => {
+      release = r
+    })
+    const d = deps({
+      pdf: vi.fn(async ({ outPath }: { outPath: string }) => {
+        await gate
+        await mkdir(path.dirname(outPath), { recursive: true })
+        await writeFile(outPath, "%PDF")
+      }),
+    })
+    const first = rerenderPdf("abcd1234abcd1234", d)
+    const second = await rerenderPdf("abcd1234abcd1234", d).catch(
+      (e: unknown) => e,
+    )
+    expect((second as RerenderError).code).toBe("busy")
+    release()
+    await first
+    expect(d.pdf).toHaveBeenCalledTimes(1)
+  })
+
+  it("the lock is per packet, and is let go of after a success and after a failure", async () => {
+    prismaMock.application.findUnique.mockImplementation(
+      async ({ where }: { where: { id: string } }) => stored({ id: where.id }),
+    )
+    prismaMock.application.update.mockImplementation(
+      async ({
+        where,
+        data,
+      }: { where: { id: string }; data: Record<string, unknown> }) => ({
+        ...stored({ id: where.id }),
+        ...data,
+      }),
+    )
+    let release: () => void = () => {}
+    const gate = new Promise<void>((r) => {
+      release = r
+    })
+    const slow = deps({
+      pdf: vi.fn(async () => {
+        await gate
+      }),
+    })
+    const a = rerenderPdf("abcd1234abcd1234", slow)
+    // Another packet is not blocked.
+    const other = await rerenderPdf("wxyz9876wxyz9876", deps())
+    expect(other.id).toBe("wxyz9876wxyz9876")
+    release()
+    await a
+
+    // After a failure the packet can be tried again.
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const failing = deps({
+      pdf: vi.fn(async () => {
+        throw new Error("boom")
+      }),
+    })
+    await expect(
+      rerenderPdf("abcd1234abcd1234", failing),
+    ).rejects.toMatchObject({ code: "render_failed" })
+    const ok = deps()
+    await rerenderPdf("abcd1234abcd1234", ok)
+    expect(ok.pdf).toHaveBeenCalledTimes(1)
+  })
+
+  it("the lock is let go of when the packet is refused too", async () => {
+    prismaMock.application.findUnique.mockResolvedValueOnce(null)
+    await expect(rerenderPdf("abcd1234abcd1234", deps())).rejects.toMatchObject(
+      { code: "not_found" },
+    )
+    const d = deps()
+    await rerenderPdf("abcd1234abcd1234", d)
+    expect(d.pdf).toHaveBeenCalledTimes(1)
+  })
+})

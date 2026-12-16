@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest"
+import { initialPoll, nextPollState } from "../../jobs/poll"
 import { PDF_FAILED_WARNING, PREPARING_MARKER, STALE_AFTER_MS } from "../status"
 import {
   ALIAS_NOTE,
+  GONE_TEXT,
   answerRows,
   apiErrorText,
   formatDay,
   groupWarnings,
   listRow,
+  loadOutcome,
   packetActions,
+  pollEventFor,
   pollRunning,
+  preparedTarget,
   preparingInfo,
   scoreText,
 } from "../view"
@@ -336,5 +341,108 @@ describe("small formatters", () => {
   it("says where to use the alias", () => {
     expect(ALIAS_NOTE).toMatch(/email/i)
     expect(ALIAS_NOTE).toMatch(/form/i)
+  })
+})
+
+describe("preparedTarget: where the page goes after 'Prepare again'", () => {
+  it("is the id the route answers with: a 202 names the new packet, a 200 is the packet", () => {
+    expect(
+      preparedTarget(202, {
+        preparing: true,
+        applicationId: "abcd1234abcd1234",
+      }),
+    ).toBe("abcd1234abcd1234")
+    expect(preparedTarget(200, { id: "abcd1234abcd1234", warnings: [] })).toBe(
+      "abcd1234abcd1234",
+    )
+  })
+
+  it("is nothing for an answer that has no usable id", () => {
+    for (const [status, body] of [
+      [202, { preparing: true }],
+      [202, { applicationId: 5 }],
+      [202, { applicationId: "../x" }],
+      [202, { applicationId: "a b" }],
+      [200, {}],
+      [200, null],
+      [409, { missing: ["A CV variant"], applicationId: "abcd1234abcd1234" }],
+      [500, { applicationId: "abcd1234abcd1234" }],
+    ] as [number, unknown][]) {
+      expect(
+        preparedTarget(status, body),
+        `${status} ${JSON.stringify(body)}`,
+      ).toBeNull()
+    }
+  })
+})
+
+describe("pollEventFor", () => {
+  it("is a good poll for a 2xx answer and a failed one for anything else", () => {
+    expect(pollEventFor(200, true)).toEqual({ type: "pollOk", running: true })
+    expect(pollEventFor(200, false)).toEqual({ type: "pollOk", running: false })
+    for (const status of [400, 404, 500, 502]) {
+      expect(pollEventFor(status, true)).toEqual({ type: "pollFailed" })
+    }
+  })
+})
+
+describe("loadOutcome: what one look at the packet means", () => {
+  const finished = packet({ warnings: [] })
+  const preparing = packet({
+    warnings: [PREPARING_MARKER],
+    createdAt: ago(minutes(1)),
+  })
+
+  it("an answer with a packet is ok, and keeps polling only while it is being prepared", () => {
+    expect(loadOutcome(200, preparing, NOW)).toEqual({
+      kind: "ok",
+      event: { type: "pollOk", running: true },
+    })
+    expect(loadOutcome(200, finished, NOW)).toEqual({
+      kind: "ok",
+      event: { type: "pollOk", running: false },
+    })
+  })
+
+  it("a 404 means the packet is gone: say so, and stop", () => {
+    const out = loadOutcome(404, { error: "Application not found" }, NOW)
+    expect(out).toEqual({ kind: "gone", message: GONE_TEXT })
+    expect(GONE_TEXT).toMatch(/no longer exists/)
+  })
+
+  it("any other answer that is not ok fails the poll, with the server's plain message", () => {
+    expect(loadOutcome(500, { error: "Something broke" }, NOW)).toEqual({
+      kind: "failed",
+      message: "Something broke",
+      event: { type: "pollFailed" },
+    })
+    expect(loadOutcome(502, null, NOW)).toMatchObject({
+      kind: "failed",
+      message: "Could not load this packet",
+    })
+  })
+
+  it("a 200 that is not a packet fails the poll too", () => {
+    for (const body of [null, "x", [], {}, { warnings: "no" }]) {
+      expect(loadOutcome(200, body, NOW), JSON.stringify(body)).toMatchObject({
+        kind: "failed",
+        event: { type: "pollFailed" },
+      })
+    }
+  })
+
+  it("three failed polls in a row stop the polling; a 404 stops it at once", () => {
+    let state = nextPollState(initialPoll, { type: "pollOk", running: true })
+    expect(state.active).toBe(true)
+    for (let i = 0; i < 2; i++) {
+      const out = loadOutcome(500, null, NOW)
+      state = nextPollState(
+        state,
+        (out as { event: Parameters<typeof nextPollState>[1] }).event,
+      )
+    }
+    expect(state).toMatchObject({ active: true, lost: false })
+    state = nextPollState(state, { type: "pollFailed" })
+    expect(state).toMatchObject({ active: false, lost: true })
   })
 })

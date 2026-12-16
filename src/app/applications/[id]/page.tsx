@@ -4,19 +4,21 @@ import { copyText } from "@/lib/apply/clipboard"
 import { APPLICATION_STATUSES } from "@/lib/apply/status"
 import {
   ALIAS_NOTE,
+  GONE_TEXT,
   answerRows,
   apiErrorText,
   formatDay,
   groupWarnings,
+  loadOutcome,
   packetActions,
-  pollRunning,
+  preparedTarget,
   preparingInfo,
   scoreText,
 } from "@/lib/apply/view"
 import { LOST_CONTACT_TEXT, initialPoll, nextPollState } from "@/lib/jobs/poll"
 import { safePostingUrl } from "@/lib/jobs/view"
 import Link from "next/link"
-import { useParams } from "next/navigation"
+import { useParams, useRouter } from "next/navigation"
 import { useCallback, useEffect, useRef, useState } from "react"
 
 type Detail = {
@@ -51,6 +53,10 @@ export default function PacketPage() {
   const [statusDraft, setStatusDraft] = useState("")
   const [now, setNow] = useState(() => Date.now())
   const [poll, setPoll] = useState(initialPoll)
+  // Set when a render again was refused because it would replace a PDF that is
+  // there or was used: the message, and a button to do it anyway.
+  const [forceOffer, setForceOffer] = useState("")
+  const router = useRouter()
   const request = useRef(0)
 
   const load = useCallback(async () => {
@@ -59,25 +65,24 @@ export default function PacketPage() {
       const res = await fetch(`/api/applications/${encodeURIComponent(id)}`)
       const body = await res.json().catch(() => null)
       if (n !== request.current) return
-      if (res.status === 404) {
-        setNotFound(true)
-        return
-      }
-      if (!res.ok) {
-        setError(apiErrorText(body, "Could not load this packet"))
-        return
-      }
       const time = Date.now()
+      const outcome = loadOutcome(res.status, body, time)
+      if (outcome.kind === "gone") {
+        // The packet is not there any more: stop asking.
+        setNotFound(true)
+        setPoll((p) => nextPollState(p, { type: "unmount" }))
+        return
+      }
+      if (outcome.kind === "failed") {
+        setError(outcome.message)
+        setPoll((p) => nextPollState(p, outcome.event))
+        return
+      }
       setNow(time)
       setError("")
       setData(body as Detail)
       setStatusDraft((body as Detail).status)
-      setPoll((p) =>
-        nextPollState(p, {
-          type: "pollOk",
-          running: pollRunning(body as Detail, time),
-        }),
-      )
+      setPoll((p) => nextPollState(p, outcome.event))
     } catch {
       if (n !== request.current) return
       setPoll((p) => nextPollState(p, { type: "pollFailed" }))
@@ -87,7 +92,16 @@ export default function PacketPage() {
     }
   }, [id])
 
+  // A new packet (after "Prepare again" the page moves to the new one): start
+  // from a clean page.
   useEffect(() => {
+    setData(null)
+    setNotFound(false)
+    setLoading(true)
+    setError("")
+    setNotice("")
+    setForceOffer("")
+    setPoll(initialPoll)
     load()
   }, [load])
 
@@ -116,9 +130,26 @@ export default function PacketPage() {
       const body = await res.json().catch(() => null)
       if (!res.ok && res.status !== 202) {
         setError(apiErrorText(body, "That did not work"))
+        // A render again that was refused, and that the owner may force.
+        if (kind === "pdf" && res.status === 409 && body?.needsForce === true) {
+          setForceOffer(apiErrorText(body, "This PDF is kept"))
+          setError("")
+        }
       } else {
         setError("")
-        setNotice(done)
+        setForceOffer("")
+        // "Prepare again" makes a new packet: go to it, not back to the old one.
+        const target =
+          kind === "prepare" ? preparedTarget(res.status, body) : null
+        if (target && target !== id) {
+          router.push(`/applications/${target}`)
+          return
+        }
+        setNotice(
+          kind === "status" && body?.alreadyApplied === true
+            ? `Already marked as applied: nothing was changed. Its status is ${String(body.status ?? "").replace("_", " ")}`
+            : done,
+        )
         await load()
       }
     } catch {
@@ -140,7 +171,7 @@ export default function PacketPage() {
   if (notFound) {
     return (
       <p className="text-sm">
-        That application does not exist.{" "}
+        {GONE_TEXT}{" "}
         <Link className="underline" href="/applications">
           Back to the applications
         </Link>
@@ -282,6 +313,30 @@ export default function PacketPage() {
           >
             {busy === "pdf" ? "Making the PDF…" : "Render the PDF again"}
           </button>
+          {forceOffer && (
+            <div className="space-y-2 border-t border-red-300 pt-2">
+              <p className="text-sm text-red-900">{forceOffer}</p>
+              <button
+                type="button"
+                className={btnGhost}
+                disabled={busy !== null}
+                onClick={() =>
+                  call(
+                    "pdf",
+                    `/api/applications/${encodeURIComponent(data.id)}/pdf`,
+                    {
+                      method: "POST",
+                      headers: { "content-type": "application/json" },
+                      body: JSON.stringify({ force: true }),
+                    },
+                    "The PDF was made",
+                  )
+                }
+              >
+                Render it anyway
+              </button>
+            </div>
+          )}
         </section>
       )}
 

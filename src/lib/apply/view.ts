@@ -123,6 +123,67 @@ export const warningCount = (warnings: string[]) =>
 
 export const PDF_WARNING = PDF_FAILED_WARNING
 
+// ------------------------------------------------------------------ loading
+
+export const GONE_TEXT =
+  "This packet no longer exists (it may have been prepared again)."
+
+const PLAIN_ID = /^[a-z0-9]{1,64}$/
+
+// Where the page goes after "Prepare again": a 202 names the packet being
+// prepared (a new one: the dead run's row is removed), a 200 is the packet. No
+// other answer, and no id that is not a plain id, leads anywhere.
+export function preparedTarget(status: number, body: unknown): string | null {
+  const o = (body ?? {}) as { id?: unknown; applicationId?: unknown }
+  const id = status === 202 ? o.applicationId : status === 200 ? o.id : null
+  return typeof id === "string" && PLAIN_ID.test(id) ? id : null
+}
+
+export type PollEventLike =
+  | { type: "pollOk"; running: boolean }
+  | { type: "pollFailed" }
+
+// One answer of a poll: a good one tells whether to go on, any other one is a
+// failed poll (three in a row stop the polling).
+export function pollEventFor(status: number, running: boolean): PollEventLike {
+  return status >= 200 && status < 300
+    ? { type: "pollOk", running }
+    : { type: "pollFailed" }
+}
+
+export type LoadOutcome =
+  | { kind: "ok"; event: PollEventLike }
+  | { kind: "gone"; message: string }
+  | { kind: "failed"; message: string; event: PollEventLike }
+
+const isPacketBody = (body: unknown): body is Packet =>
+  typeof body === "object" &&
+  body !== null &&
+  Array.isArray((body as Packet).warnings) &&
+  typeof (body as Packet).createdAt === "string"
+
+// What one look at the packet means for the page. A 404 means the packet is
+// gone (stop for good); an answer that is not ok, or not a packet, fails the
+// poll.
+export function loadOutcome(
+  status: number,
+  body: unknown,
+  nowMs: number,
+): LoadOutcome {
+  if (status === 404) return { kind: "gone", message: GONE_TEXT }
+  if (status < 200 || status >= 300 || !isPacketBody(body)) {
+    return {
+      kind: "failed",
+      message: apiErrorText(body, "Could not load this packet"),
+      event: { type: "pollFailed" },
+    }
+  }
+  return {
+    kind: "ok",
+    event: pollEventFor(status, pollRunning(body, nowMs)),
+  }
+}
+
 // ------------------------------------------------------------------ answers
 
 export type AnswerRow = {

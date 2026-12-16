@@ -224,6 +224,26 @@ describe("PUT /api/applications/[id]", () => {
     expect(res.status).toBe(200)
     expect(markApplied).toHaveBeenCalledWith("a1")
     expect(prismaMock.application.update).not.toHaveBeenCalled()
+    expect((await res.json()).alreadyApplied).toBe(false)
+  })
+
+  it("says so, with a 200, when the packet was already applied: nothing changed", async () => {
+    markApplied.mockResolvedValue({
+      kind: "unchanged",
+      application: row({
+        status: "interview",
+        appliedAt: new Date("2026-12-01"),
+      }),
+    })
+    const res = await putOne(
+      json("http://x", "PUT", { status: "applied" }),
+      ctx(),
+    )
+    expect(res.status).toBe(200)
+    const body = await res.json()
+    expect(body.alreadyApplied).toBe(true)
+    // The real status, so the page can show what it is.
+    expect(body.status).toBe("interview")
   })
 })
 
@@ -390,6 +410,53 @@ describe("POST /api/applications/[id]/pdf (render again)", () => {
     )
     expect(res.status).toBe(status)
     expect((await res.json()).error).toBe(`message for ${code}`)
+  })
+
+  it.each([
+    ["has_pdf", true],
+    ["applied", true],
+    ["busy", false],
+  ] as const)(
+    "answers 409 for %s, and says whether forcing would help",
+    async (code, needsForce) => {
+      rerenderPdf.mockRejectedValueOnce(
+        new RerenderError(code, `message for ${code}`),
+      )
+      const res = await rerender(
+        new Request("http://x", { method: "POST" }),
+        ctx(),
+      )
+      expect(res.status).toBe(409)
+      const body = await res.json()
+      expect(body.error).toBe(`message for ${code}`)
+      expect(body.needsForce === true).toBe(needsForce)
+    },
+  )
+
+  it("passes force only when the body says exactly force: true", async () => {
+    rerenderPdf.mockResolvedValue(row())
+    const send = (body: unknown) =>
+      rerender(
+        new Request("http://x", {
+          method: "POST",
+          body: typeof body === "string" ? body : JSON.stringify(body),
+        }),
+        ctx(),
+      )
+    await send({ force: true })
+    expect(rerenderPdf).toHaveBeenLastCalledWith("a1", { force: true })
+    for (const body of [
+      { force: "true" },
+      { force: 1 },
+      {},
+      "not json",
+      null,
+    ]) {
+      await send(body)
+      expect(rerenderPdf).toHaveBeenLastCalledWith("a1", { force: false })
+    }
+    await rerender(new Request("http://x", { method: "POST" }), ctx())
+    expect(rerenderPdf).toHaveBeenLastCalledWith("a1", { force: false })
   })
 
   it("answers a fixed message for anything else, never the error text", async () => {

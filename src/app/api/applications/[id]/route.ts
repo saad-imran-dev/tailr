@@ -77,7 +77,12 @@ export async function PUT(req: Request, { params }: Ctx) {
         { status: 409 },
       )
     }
-    return NextResponse.json(result.application)
+    // A packet that was applied to before is not changed: say so, with its
+    // real status, so the page does not look as if the status was saved.
+    return NextResponse.json({
+      ...result.application,
+      alreadyApplied: result.kind === "unchanged",
+    })
   }
 
   const existing = await prisma.application.findUnique({ where: { id } })

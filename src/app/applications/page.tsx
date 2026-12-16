@@ -5,6 +5,7 @@ import {
   type ListRow,
   apiErrorText,
   listRow,
+  pollEventFor,
   pollRunning,
 } from "@/lib/apply/view"
 import { LOST_CONTACT_TEXT, initialPoll, nextPollState } from "@/lib/jobs/poll"
@@ -48,6 +49,8 @@ export default function ApplicationsPage() {
       if (id !== request.current) return
       if (!res.ok) {
         setError(apiErrorText(body, "Could not load the applications"))
+        // An answer that is not ok is a failed poll (three stop the polling).
+        setPoll((p) => nextPollState(p, pollEventFor(res.status, false)))
         return
       }
       const now = Date.now()
@@ -60,10 +63,13 @@ export default function ApplicationsPage() {
           new Set([...prev].filter((s) => list.some((r) => r.id === s))),
       )
       setPoll((p) =>
-        nextPollState(p, {
-          type: "pollOk",
-          running: (body as ApiRow[]).some((a) => pollRunning(a, now)),
-        }),
+        nextPollState(
+          p,
+          pollEventFor(
+            res.status,
+            (body as ApiRow[]).some((a) => pollRunning(a, now)),
+          ),
+        ),
       )
     } catch {
       if (id !== request.current) return
