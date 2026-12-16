@@ -39,9 +39,15 @@ describe("markApplied", () => {
       .mockResolvedValueOnce(app({ status: "applied", appliedAt: NOW }))
     const out = await markApplied("a1", () => NOW)
     expect(out).toMatchObject({ kind: "marked" })
+    // The date is set first (once); the status only moves a packet that is
+    // still only "prepared".
     expect(prismaMock.application.updateMany).toHaveBeenCalledWith({
       where: { id: "a1", appliedAt: null },
-      data: { status: "applied", appliedAt: NOW },
+      data: { appliedAt: NOW },
+    })
+    expect(prismaMock.application.updateMany).toHaveBeenCalledWith({
+      where: { id: "a1", status: "prepared" },
+      data: { status: "applied" },
     })
     expect(prismaMock.jobPosting.update).toHaveBeenCalledTimes(1)
     expect(prismaMock.jobPosting.update).toHaveBeenCalledWith({
@@ -60,6 +66,42 @@ describe("markApplied", () => {
     expect(prismaMock.application.updateMany).not.toHaveBeenCalled()
     expect(prismaMock.jobPosting.update).not.toHaveBeenCalled()
     expect(prismaMock.application.update).not.toHaveBeenCalled()
+  })
+
+  it("never moves a later status back to applied: the date is set, the status stays", async () => {
+    // A packet that a suggestion moved on, or that was set by hand, before it
+    // was marked applied.
+    for (const status of [
+      "acknowledged",
+      "screen",
+      "assessment",
+      "interview",
+      "offer",
+      "rejected",
+      "no_response",
+      "withdrawn",
+    ]) {
+      prismaMock.application.updateMany.mockClear()
+      prismaMock.application.findUnique.mockReset()
+      prismaMock.application.findUnique.mockResolvedValue(app({ status }))
+      prismaMock.application.updateMany.mockImplementation(
+        async ({ where }: { where: { status?: string } }) => ({
+          count:
+            where.status === undefined ? 1 : where.status === status ? 1 : 0,
+        }),
+      )
+      const out = await markApplied("a1", () => NOW)
+      expect(out.kind, status).toBe("marked")
+      // The second update names "prepared" only, so it cannot touch this status.
+      const statusCalls = prismaMock.application.updateMany.mock.calls.filter(
+        (c: unknown[]) =>
+          (c[0] as { data: { status?: string } }).data.status !== undefined,
+      )
+      expect(statusCalls, status).toHaveLength(1)
+      expect(
+        (statusCalls[0][0] as { where: { status: string } }).where.status,
+      ).toBe("prepared")
+    }
   })
 
   it("two clicks at once change the job once: the guarded update lets one through", async () => {

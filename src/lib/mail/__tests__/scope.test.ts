@@ -31,6 +31,8 @@ const ALLOWLIST: Record<string, Rule> = {
   "src/lib/mail/imap.ts": { allow: ["imapflow", "mailparser"], hosts: true },
   // sync.ts reads through the reader module and nothing else.
   "src/lib/mail/sync.ts": { allow: ["./imap"] },
+  // Applies what one parsed mail says to the database. No mailbox, no network.
+  "src/lib/mail/effects.ts": { allow: [] },
 }
 const NARROW = { allow: [] as string[] }
 
@@ -401,8 +403,10 @@ describe("the source tree", () => {
   })
 
   it("does not list a mail file that is not on the allowlist as one that may reach the network", async () => {
-    // The allowlist is exactly the two files the plan names for Tasks 6 and 7.
+    // The allowlist is exactly the files that may use the database or a mailbox:
+    // effects (Task 6), imap and sync (Task 7).
     expect(Object.keys(ALLOWLIST).sort()).toEqual([
+      "src/lib/mail/effects.ts",
       "src/lib/mail/imap.ts",
       "src/lib/mail/sync.ts",
     ])

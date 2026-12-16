@@ -837,6 +837,231 @@ async function partB() {
   )
 }
 
+// ------------------------------------------------------------ mail effects
+// The real database: one Message-ID is applied once, even when several arrive at
+// the same moment, and a mail never moves a packet that it should not.
+
+async function partMail() {
+  const { prisma } = await import("../src/lib/prisma")
+  const { recordMail, markStale } = await import("../src/lib/mail/effects")
+  const NOW = new Date("2026-12-16T12:00:00Z")
+  const day = (n: number) => new Date(NOW.getTime() - n * 86_400_000)
+  const MAILBOX = "saad@example.com"
+  let n = 0
+  const packet = async (
+    status: string,
+    appliedAt: Date | null,
+    company = `Mailco${n}`,
+  ) => {
+    n++
+    const job = await prisma.jobPosting.create({
+      data: {
+        source: "e2e",
+        externalId: `mail-e2e-${n}`,
+        url: `https://jobs.example/${n}`,
+        company,
+        title: "Engineer",
+        description: "x",
+        dedupeKey: `mail-e2e-${n}`,
+      },
+    })
+    return prisma.application.create({
+      data: {
+        jobId: job.id,
+        status,
+        alias: `e2email${String(n).padStart(8, "0")}`,
+        appliedAt,
+      },
+    })
+  }
+  const mail = (app: { id: string }, messageId: string, subject: string) => ({
+    messageId,
+    folder: "INBOX",
+    receivedAt: new Date("2026-12-15T09:00:00Z"),
+    from: "hr@mail.example",
+    // The alias is the mailbox plus the packet's id.
+    to: [`saad+${app.id}@example.com`],
+    subject,
+    text: "Hello",
+  })
+  const deps = { now: () => NOW, mailbox: MAILBOX }
+  const statusOf = async (id: string) =>
+    (await prisma.application.findUniqueOrThrow({ where: { id } })).status
+
+  await step("the same Message-ID twice applies its effect once", async () => {
+    const a = await packet("applied", day(5))
+    const m = mail(
+      a,
+      "<once@mail.example>",
+      "We would like to schedule an interview",
+    )
+    const first = await recordMail(m, deps)
+    const firstReply = (
+      await prisma.application.findUniqueOrThrow({ where: { id: a.id } })
+    ).firstReplyAt
+    check(first.kind === "stored", `first ${first.kind}`)
+    check((await statusOf(a.id)) === "interview", "status not interview")
+    // Put the packet back, so a second effect would show.
+    await prisma.application.update({
+      where: { id: a.id },
+      data: { status: "applied", firstReplyAt: null },
+    })
+    const second = await recordMail(m, deps)
+    check(second.kind === "duplicate", `second ${second.kind}`)
+    check((await statusOf(a.id)) === "applied", "second run changed the status")
+    check(firstReply !== null, "no first reply")
+    check(
+      (await prisma.emailEvent.count({ where: { messageId: m.messageId } })) ===
+        1,
+      "event stored twice",
+    )
+    return "stored once, duplicate untouched"
+  })
+
+  await step(
+    "eight at the same moment: one stored, seven duplicates, one effect",
+    async () => {
+      const a = await packet("applied", day(5))
+      const m = mail(
+        a,
+        "<race@mail.example>",
+        "We would like to schedule an interview",
+      )
+      const out = await Promise.all(
+        Array.from({ length: 8 }, () => recordMail(m, deps)),
+      )
+      const stored = out.filter((o) => o.kind === "stored").length
+      const dup = out.filter((o) => o.kind === "duplicate").length
+      check(stored === 1 && dup === 7, `stored ${stored}, duplicates ${dup}`)
+      check((await statusOf(a.id)) === "interview", "status not interview")
+      check(
+        (await prisma.emailEvent.count({
+          where: { messageId: m.messageId },
+        })) === 1,
+        "more than one event",
+      )
+      return "1 stored, 7 duplicates"
+    },
+  )
+
+  await step(
+    "a reply to a packet that was never applied to is recorded and moves nothing",
+    async () => {
+      const a = await packet("prepared", null)
+      const out = await recordMail(
+        mail(a, "<never@mail.example>", "Interview with the team"),
+        deps,
+      )
+      check(out.kind === "stored", out.kind)
+      const row = await prisma.application.findUniqueOrThrow({
+        where: { id: a.id },
+      })
+      check(
+        row.status === "prepared" && row.firstReplyAt === null,
+        "packet moved",
+      )
+      check(
+        (await prisma.emailEvent.count({ where: { applicationId: a.id } })) ===
+          1,
+        "event not linked",
+      )
+      return "recorded, status prepared"
+    },
+  )
+
+  await step(
+    "a rejection, and a mail that says two things, are only suggestions",
+    async () => {
+      const a = await packet("applied", day(5))
+      const rej = await recordMail(
+        mail(a, "<rej@mail.example>", "Unfortunately we cannot continue"),
+        deps,
+      )
+      const two = await recordMail(
+        mail(
+          a,
+          "<two@mail.example>",
+          "Your interview with Globex: unfortunately we will not be offering you the position",
+        ),
+        deps,
+      )
+      check(
+        rej.kind === "stored" &&
+          rej.applied === null &&
+          rej.suggested === "rejected",
+        JSON.stringify(rej),
+      )
+      check(
+        two.kind === "stored" &&
+          two.applied === null &&
+          two.suggested === "interview",
+        JSON.stringify(two),
+      )
+      check((await statusOf(a.id)) === "applied", "status moved")
+      return "applied stays applied"
+    },
+  )
+
+  await step(
+    "no_response: 30 days from the applied date, only for 'applied', clock injected",
+    async () => {
+      const old = await packet("applied", day(31))
+      const young = await packet("applied", day(10))
+      const replied = await packet("interview", day(60))
+      const changed = await markStale(NOW)
+      check(changed >= 1, `changed ${changed}`)
+      check((await statusOf(old.id)) === "no_response", "old not stale")
+      check((await statusOf(young.id)) === "applied", "young moved")
+      check((await statusOf(replied.id)) === "interview", "interview moved")
+      return `${changed} marked`
+    },
+  )
+
+  await step(
+    "a late reply after no_response is recorded with the first reply, flagged, status kept",
+    async () => {
+      const a = await packet("applied", day(45))
+      await markStale(NOW)
+      check((await statusOf(a.id)) === "no_response", "not stale first")
+      const out = await recordMail(
+        mail(
+          a,
+          "<late@mail.example>",
+          "We would like to schedule an interview",
+        ),
+        deps,
+      )
+      check(
+        out.kind === "stored" && out.lateReply && out.firstReply,
+        JSON.stringify(out),
+      )
+      const row = await prisma.application.findUniqueOrThrow({
+        where: { id: a.id },
+      })
+      check(
+        row.status === "no_response" && row.firstReplyAt !== null,
+        "status or first reply wrong",
+      )
+      return "flagged lateReply"
+    },
+  )
+
+  await step("marking applied does not move a later status back", async () => {
+    const { markApplied } = await import("../src/lib/apply/applied")
+    const a = await packet("acknowledged", null)
+    const out = await markApplied(a.id, () => NOW)
+    check(out.kind === "marked", out.kind)
+    const row = await prisma.application.findUniqueOrThrow({
+      where: { id: a.id },
+    })
+    check(
+      row.status === "acknowledged" && row.appliedAt !== null,
+      `${row.status}, ${row.appliedAt}`,
+    )
+    return "date set, status acknowledged"
+  })
+}
+
 // ------------------------------------------------------------ main
 
 async function main() {
@@ -850,6 +1075,7 @@ async function main() {
       process.env.DATABASE_URL = url
       await partA({ work })
       await partB()
+      await partMail()
       const { prisma } = await import("../src/lib/prisma")
       await prisma.$disconnect()
     })
