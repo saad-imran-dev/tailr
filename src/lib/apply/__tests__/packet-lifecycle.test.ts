@@ -194,6 +194,13 @@ const deps = (over: Record<string, unknown> = {}) => ({
   motivation: vi.fn(async () => null),
   pdf: vi.fn(async () => undefined),
   snapshot: vi.fn(async () => snapshot),
+  // A blocklist that is a decision: none to list.
+  ingestConfig: () => ({
+    blockedClientNames: [] as string[],
+    orgCompanies: {},
+    currentCompany: null,
+    githubAccounts: [],
+  }),
   env: { APPLICATION_MAILBOX: "sara@x.com" } as Record<
     string,
     string | undefined

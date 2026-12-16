@@ -705,3 +705,31 @@ describe("README: the dev websocket, the 403 and the corrections", () => {
     )
   })
 })
+
+describe("README: the packet writers and your client names (B-1)", () => {
+  it("lists every path that leaves the machine, and the three codes of the sanitized writers", () => {
+    for (const text of [
+      "Anthropic, packet writers",
+      "Anthropic, candidate drafting",
+      "Anthropic, scoring",
+      "Anthropic, mail classification",
+      "Google Gemini, the older `/generate`",
+      "ingest_config_missing",
+      "blocked_name_in_output",
+      "placeholder_in_output",
+      "**so does packet preparation**",
+    ]) {
+      expect(readme, text).toContain(text)
+    }
+  })
+  it("the codes are the ones the code emits", () => {
+    const packet = readFileSync("src/lib/apply/packet.ts", "utf8")
+    for (const code of [
+      "ingest_config_missing",
+      "blocked_name_in_output",
+      "placeholder_in_output",
+    ]) {
+      expect(packet).toContain(code)
+    }
+  })
+})

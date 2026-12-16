@@ -7,6 +7,7 @@ import {
   profileCorpus,
   withText,
 } from "./grounding"
+import { hasPlaceholder } from "./sanitize-inputs"
 
 export type EvidencePair = { requirement: string; evidence: string }
 
@@ -84,6 +85,7 @@ export function checkCoverLetter(
     issues.push(`The job title "${input.title}" is missing`)
   }
   if (PLACEHOLDER.test(text)) issues.push("Contains a placeholder")
+  if (hasPlaceholder(text)) issues.push("Contains a redaction placeholder")
   issues.push(...bannedIn(text))
   return issues
 }
@@ -105,6 +107,7 @@ function checkSummary(text: string): string[] {
     )
   }
   if (PLACEHOLDER.test(text)) issues.push("Contains a placeholder")
+  if (hasPlaceholder(text)) issues.push("Contains a redaction placeholder")
   issues.push(...bannedIn(text))
   return issues
 }
@@ -181,7 +184,11 @@ function retryPrompt(user: string, previous: string, issues: string[]) {
 
 // Why a result is not the model's own text. No error text: a failed call can
 // carry the key, the prompt or the reply in its message.
-export type FallbackReason = "checks_failed" | "model_error" | "too_long"
+export type FallbackReason =
+  | "checks_failed"
+  | "model_error"
+  | "too_long"
+  | "ingest_config_missing"
 
 const summaryTooLong = (text: string) => text.length > SUMMARY_MAX_CHARS
 const letterTooLong = (text: string) =>

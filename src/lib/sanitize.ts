@@ -29,8 +29,8 @@ import type { IngestConfig } from "./ingest-config"
 // The placeholder and "[redacted]" are never matched again, so a second pass
 // over already sanitised text changes nothing.
 
-const REDACTED = "[redacted]"
-const CLIENT_PLACEHOLDER = "an insurance carrier client"
+export const REDACTED = "[redacted]"
+export const CLIENT_PLACEHOLDER = "an insurance carrier client"
 const SUBSTRING_THRESHOLD = 5
 const MAX_JOINER = 8
 
@@ -439,6 +439,19 @@ function redactNames(
     last = e
   }
   return out + text.slice(last)
+}
+
+// Does the text still name a blocked client (a name on the list)? For checking
+// what a model wrote, which must not bring a name back.
+export function namesBlockedClient(
+  text: string,
+  cfg: Pick<IngestConfig, "blockedClientNames">,
+): boolean {
+  let found = false
+  redactNames(text, compileNames(cfg.blockedClientNames), () => {
+    found = true
+  })
+  return found
 }
 
 export function sanitizeText(

@@ -202,6 +202,13 @@ const deps = (over: Record<string, unknown> = {}) => ({
   ),
   pdf: vi.fn(async () => undefined),
   snapshot: vi.fn(async () => snapshot),
+  // A blocklist that is a decision: none to list.
+  ingestConfig: () => ({
+    blockedClientNames: [] as string[],
+    orgCompanies: {},
+    currentCompany: null,
+    githubAccounts: [],
+  }),
   env: { APPLICATION_MAILBOX: "sara@x.com" } as Record<
     string,
     string | undefined
@@ -546,9 +553,9 @@ describe("prepareApplication", () => {
       includeLanguages: true,
       includeMetrics: true,
     })
-    expect((d.write.mock.calls[0] as unknown[])[1]).toBe(snapshot)
-    expect((d.letter.mock.calls[0] as unknown[])[1]).toBe(snapshot)
-    expect((d.motivation.mock.calls[0] as unknown[])[1]).toBe(snapshot)
+    expect((d.write.mock.calls[0] as unknown[])[1]).toEqual(snapshot)
+    expect((d.letter.mock.calls[0] as unknown[])[1]).toEqual(snapshot)
+    expect((d.motivation.mock.calls[0] as unknown[])[1]).toEqual(snapshot)
   })
 
   it("gives the writers the posting and the covered requirements with their evidence", async () => {
@@ -644,7 +651,7 @@ describe("prepareApplication", () => {
       })
       await prepareApplication("job1", {}, d)
       const data = prismaMock.application.update.mock.calls[0][0].data
-      expect(data.summaryText).toBe("VARIANT")
+      expect(data.summaryText).toBe("v1 summary")
       expect(data.warnings).toContain("Summary used the variant fallback")
     })
 

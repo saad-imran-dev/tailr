@@ -2,12 +2,19 @@ import { randomBytes } from "node:crypto"
 import { mkdir, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import type { Application, SearchProfile } from "@prisma/client"
+import { type IngestConfig, requireIngestConfig } from "../ingest-config"
 import { totalExperienceYears } from "../jobs/fit"
 import { prisma } from "../prisma"
 import { loadProfileSnapshot } from "../profile-snapshot"
+import { namesBlockedClient } from "../sanitize"
 import type { ProfileSnapshot } from "../types"
 import { type VariantLike, cvFromVariant } from "./cv"
 import type { renderCvPdf } from "./render-cv"
+import {
+  hasPlaceholder,
+  sanitizeLine,
+  sanitizeSnapshot,
+} from "./sanitize-inputs"
 import {
   PACKET_ID_SHAPE,
   PDF_FAILED_WARNING,
@@ -287,6 +294,8 @@ export type PrepareDeps = {
   outRoot?: string
   env?: Record<string, string | undefined>
   snapshot?: typeof loadProfileSnapshot
+  // The blocklist the writers sanitize with; throws when there is none.
+  ingestConfig?: () => IngestConfig
   newId?: () => string
 }
 
@@ -413,28 +422,97 @@ export async function prepareApplication(
 
   try {
     const now = clock()
+    const originalSummary = variant.summary.trim() || profile.summary
     const writing: WritingInput = {
       company: job.company,
       title: job.title,
       description: job.description,
       pairs: evidencePairs(requirements),
-      variantSummary: variant.summary.trim() || profile.summary,
+      variantSummary: originalSummary,
     }
     const warnings: string[] = []
 
+    // What the model is sent is sanitized like the candidate drafting: the same
+    // blocklist, fail-closed. With no ingest.config.json nothing is sent at all.
+    let cfg: IngestConfig | null = null
+    try {
+      cfg = (deps.ingestConfig ?? (() => requireIngestConfig()))()
+    } catch {
+      cfg = null
+    }
+
     // The three texts do not depend on each other.
-    const [summary, letter, motivation] = await Promise.all([
-      (deps.write ?? writeSummary)(writing, snapshot),
-      (deps.letter ?? writeCoverLetter)(writing, snapshot),
-      (deps.motivation ?? writeMotivation)(
-        {
-          company: job.company,
-          title: job.title,
-          description: job.description,
-        },
-        snapshot,
-      ),
-    ])
+    let [summary, letter, motivation]: [
+      Awaited<ReturnType<typeof writeSummary>>,
+      Awaited<ReturnType<typeof writeCoverLetter>>,
+      Awaited<ReturnType<typeof writeMotivation>>,
+    ] = cfg
+      ? await (async () => {
+          const safeSnapshot = sanitizeSnapshot(snapshot, cfg)
+          const safe: WritingInput = {
+            ...writing,
+            pairs: writing.pairs.map((p) => ({
+              requirement: p.requirement,
+              evidence: sanitizeLine(p.evidence, cfg),
+            })),
+            variantSummary: sanitizeLine(writing.variantSummary, cfg),
+          }
+          return Promise.all([
+            (deps.write ?? writeSummary)(safe, safeSnapshot),
+            (deps.letter ?? writeCoverLetter)(safe, safeSnapshot),
+            (deps.motivation ?? writeMotivation)(
+              {
+                company: job.company,
+                title: job.title,
+                description: job.description,
+              },
+              safeSnapshot,
+            ),
+          ])
+        })()
+      : [
+          {
+            text: originalSummary,
+            usedFallback: true,
+            reason: "ingest_config_missing" as const,
+          },
+          {
+            text: "",
+            warnings: [] as string[],
+            reason: "ingest_config_missing" as const,
+          },
+          null,
+        ]
+    if (!cfg) {
+      warnings.push(
+        "ingest_config_missing",
+        "The texts were not written by the model: ingest.config.json is missing (copy ingest.config.example.json and list your client names)",
+      )
+    } else {
+      // The model works from sanitized text, so the summary it falls back to is
+      // the owner's own, not the sanitized copy.
+      if (summary.usedFallback) summary = { ...summary, text: originalSummary }
+      if (letter.text && hasPlaceholder(letter.text)) {
+        warnings.push(
+          "placeholder_in_output",
+          "The cover letter copied a redaction placeholder and was dropped",
+        )
+        letter = { ...letter, text: "" }
+      }
+      if (motivation && hasPlaceholder(motivation)) {
+        warnings.push("placeholder_in_output")
+        motivation = null
+      }
+      // A blocked name that is back in a text (the posting names the client, or
+      // the model guessed): the text is shown, marked.
+      const texts = [summary.text, letter.text, motivation ?? ""]
+      if (texts.some((t) => t && namesBlockedClient(t, cfg))) {
+        warnings.push(
+          "blocked_name_in_output",
+          "A client name from ingest.config.json appears in a generated text: read it before you use it",
+        )
+      }
+    }
 
     warnings.push(
       ...letterWarnings(

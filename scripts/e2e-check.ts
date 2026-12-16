@@ -2231,6 +2231,177 @@ async function partMail() {
   )
 
   await step(
+    "packet writers: a client name and a secret in bullets, metrics and the variant summary never reach a prompt; no ingest.config.json means no model call",
+    async () => {
+      const { prepareApplication } = await import("../src/lib/apply/packet")
+      const { writeSummary, writeCoverLetter, writeMotivation } = await import(
+        "../src/lib/apply/writing"
+      )
+      const CLIENT = "Acme Insurance"
+      const SECRET = "AKIAIOSFODNN7EXAMPLE"
+      const prompts: string[] = []
+      // A fake model that records everything it is sent. It answers badly the
+      // first time, so that the retry prompts are built too.
+      const attempts: Record<string, number> = {}
+      const llm = (async (req: { system: string; user: string }) => {
+        prompts.push(`${req.system}\n${req.user}`)
+        attempts[req.system] = (attempts[req.system] ?? 0) + 1
+        const first = attempts[req.system] === 1
+        if (req.system.includes("summary paragraph")) {
+          return { text: first ? "One." : "Backend engineer. Writes services." }
+        }
+        if (req.system.includes("cover letter")) {
+          return { text: first ? "Too short." : "Dear Acme, ".repeat(5) }
+        }
+        return { text: null }
+      }) as never
+      const snapshot = {
+        profile: {
+          name: "Sara Bianchi",
+          email: "sara@personal.example",
+          phone: null,
+          location: "Padova, Italy",
+          summary: `Engineer who built platforms for ${CLIENT}.`,
+          githubUrl: null,
+          linkedinUrl: null,
+          portfolioUrl: null,
+        },
+        skills: [],
+        experiences: [
+          {
+            id: "e1",
+            company: "Aperture",
+            role: "Engineer",
+            location: null,
+            startDate: "2025-01-07",
+            endDate: null,
+            bullets: [
+              {
+                id: "b1",
+                text: `Built pricing APIs for ${CLIENT} (key ${SECRET})`,
+                skills: [],
+                metric: `cut ${CLIENT} claim time by 40%`,
+              },
+            ],
+          },
+        ],
+        projects: [],
+        education: [],
+      }
+      const variant = await prisma.cvVariant.create({
+        data: {
+          name: "privacy-e2e",
+          summary: `Engineer on ${CLIENT} platforms.`,
+          skillOrder: [],
+          experienceBulletIds: [],
+          projectIds: [],
+        },
+      })
+      const makeJob = async (n: number) => {
+        const job = await prisma.jobPosting.create({
+          data: {
+            source: "privacy-e2e",
+            externalId: `privacy-${n}`,
+            url: `https://jobs.example/privacy-${n}`,
+            company: "Acme",
+            title: "Backend Engineer",
+            description: "Acme builds payment tools. You write TypeScript.",
+            dedupeKey: `privacy-${n}`,
+          },
+        })
+        await prisma.jobScore.create({
+          data: {
+            jobId: job.id,
+            score: 4.1,
+            requirements: [
+              {
+                text: "TypeScript",
+                must: true,
+                covered: true,
+                bulletId: "b1",
+                evidence: `Built pricing APIs for ${CLIENT} (key ${SECRET})`,
+              },
+            ],
+            blockers: [],
+            signals: [],
+            summary: "x",
+            model: "fake",
+          },
+        })
+        return job.id
+      }
+      const base = {
+        snapshot: async () => snapshot,
+        write: (w: never, sn: never) => writeSummary(w, sn, llm),
+        letter: (w: never, sn: never) => writeCoverLetter(w, sn, llm),
+        motivation: (w: never, sn: never) => writeMotivation(w, sn, llm),
+        pdf: async () => undefined,
+        env: { APPLICATION_MAILBOX: "saad@example.com" },
+        outRoot: mkdtempSync(join(tmpdir(), "tailr-privacy-")),
+        now: () => new Date("2026-12-16T12:00:00Z"),
+      }
+      try {
+        const clean = await prepareApplication(
+          await makeJob(1),
+          { cvVariantId: variant.id },
+          {
+            ...base,
+            ingestConfig: () => ({
+              blockedClientNames: [CLIENT],
+              orgCompanies: {},
+              currentCompany: null,
+              githubAccounts: [],
+            }),
+          } as never,
+        )
+        check(prompts.length >= 4, `only ${prompts.length} prompts captured`)
+        const all = prompts.join("\n").toLowerCase()
+        check(
+          !all.includes(CLIENT.toLowerCase()),
+          "the client name reached a prompt",
+        )
+        check(
+          !all.includes(SECRET.toLowerCase()),
+          "the secret reached a prompt",
+        )
+        check(
+          clean.summaryText === `Engineer on ${CLIENT} platforms.` ||
+            clean.summaryText === "Backend engineer. Writes services.",
+          `summary ${clean.summaryText}`,
+        )
+
+        const before = prompts.length
+        const missing = await prepareApplication(
+          await makeJob(2),
+          { cvVariantId: variant.id },
+          {
+            ...base,
+            ingestConfig: () => {
+              throw new Error("ingest.config.json not found")
+            },
+          } as never,
+        )
+        check(
+          prompts.length === before,
+          "the model was called without a blocklist",
+        )
+        check(
+          missing.warnings.includes("ingest_config_missing"),
+          `warnings ${JSON.stringify(missing.warnings)}`,
+        )
+        check(
+          missing.summaryText === `Engineer on ${CLIENT} platforms.` &&
+            missing.coverLetterText === "",
+          "fallback summary and no letter expected",
+        )
+        return `${prompts.length} prompts, none with the name or the secret; no config: 0 calls, coded warning`
+      } finally {
+        rmSync(base.outRoot, { recursive: true, force: true })
+      }
+    },
+  )
+
+  await step(
     "insights: every dimension, nothing divided by zero, no bare percentage, a bad dimension is 400",
     async () => {
       const { GET: insights } = await import("../src/app/api/insights/route")
