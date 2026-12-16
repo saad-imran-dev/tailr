@@ -97,15 +97,6 @@ export function snippetOf(text: string): string {
   return clean(text, SNIPPET_CHARS, MAX_BODY_SCAN_CHARS)
 }
 
-// Only a confidence is stored with an event. A phrase rule gives 0.9 and the
-// model never more than 0.85, so the confidence says which of them it was.
-export function sourceFromConfidence(
-  confidence: number,
-): "rules" | "llm" | "none" {
-  if (!(confidence > 0)) return "none"
-  return confidence >= RULE_CONFIDENCE ? "rules" : "llm"
-}
-
 export type RecordResult =
   | {
       kind: "skipped"

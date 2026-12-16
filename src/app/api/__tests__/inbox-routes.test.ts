@@ -110,6 +110,26 @@ describe("GET /api/inbox", () => {
     expect((await (await GET()).json()).lastStoredAt).toBe(at.toISOString())
   })
 
+  it("says when only the newest events are shown: it asks for one more than it shows", async () => {
+    const many = Array.from({ length: 301 }, (_, i) =>
+      ev({
+        id: `e${String(i).padStart(4, "0")}`,
+        receivedAt: ago(1 + i / 1000),
+      }),
+    )
+    prismaMock.emailEvent.findMany.mockResolvedValue(many)
+    const body = await (await GET()).json()
+    expect(prismaMock.emailEvent.findMany.mock.calls[0][0].take).toBe(301)
+    expect(body.limited).toBe(true)
+    expect(body.limit).toBe(300)
+    expect(body.recent.length).toBeLessThanOrEqual(50)
+    // Exactly 300 is not cut.
+    prismaMock.emailEvent.findMany.mockResolvedValue(many.slice(0, 300))
+    expect((await (await GET()).json()).limited).toBe(false)
+    prismaMock.emailEvent.findMany.mockResolvedValue([])
+    expect((await (await GET()).json()).limited).toBe(false)
+  })
+
   it("an empty mailbox is empty groups, not an error", async () => {
     const res = await GET()
     expect(res.status).toBe(200)
@@ -185,6 +205,8 @@ describe("POST /api/inbox/[id]/dismiss", () => {
     ],
     [{ kind: "not_found" }, 404, { error: "not_found" }],
     [{ kind: "no_suggestion" }, 409, { error: "no_suggestion" }],
+    [{ kind: "not_forward" }, 409, { error: "not_forward" }],
+    [{ kind: "busy" }, 409, { error: "busy" }],
   ])("%j is %i", async (result, status, body) => {
     dismissSuggestion.mockResolvedValue(result)
     const res = await dismiss(post(), ctx("e1"))

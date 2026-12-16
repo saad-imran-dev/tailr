@@ -1,6 +1,11 @@
 import { isPreparing } from "@/lib/apply/status"
 import type { MailClass } from "@/lib/mail/classify"
-import { effectiveStatus, isReply, nextStatus } from "@/lib/mail/status"
+import {
+  classSource,
+  effectiveStatus,
+  isReply,
+  planStatusChange,
+} from "@/lib/mail/status"
 import { prisma } from "@/lib/prisma"
 
 export type AssignResult =
@@ -75,24 +80,38 @@ export async function assignEvent(
     let suggested: string | null = null
     let current = first
     for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
-      const effective = effectiveStatus(
-        current.status,
-        current.manualStatusAt !== null,
-      )
-      const target = nextStatus(effective, cls)
-      if (target === effective) break
-      if (cls === "rejection" || cls === "offer") {
-        suggested = target
+      // The same policy as the sync, with the owner's choice standing in for the
+      // alias: a status is set only for a rule-read, clean, automatic class on a
+      // packet whose status the owner has not set by hand. Anything else (a
+      // model's reading, a mail with a rejection phrase next to it, a rejection,
+      // an offer) becomes a pending suggestion.
+      const source = classSource(event.confidence)
+      const plan = planStatusChange({
+        current: effectiveStatus(
+          current.status,
+          current.manualStatusAt !== null,
+        ),
+        cls,
+        how: "alias",
+        source,
+        applied: true,
+        conflict: event.conflict === true,
+        manual: current.manualStatusAt !== null,
+      })
+      if (!plan.apply) {
+        if (!plan.suggest) break
+        suggested = plan.suggest
         await tx.emailEvent.update({
           where: { id: eventId },
           data: {
             effect: "suggested",
-            suggestedStatus: target,
+            suggestedStatus: plan.suggest,
             resolution: "pending",
           },
         })
         break
       }
+      const target = plan.apply
       const { count } = await tx.application.updateMany({
         where: { id: applicationId, status: current.status },
         // Moved by a mail the owner placed: no longer their own setting.

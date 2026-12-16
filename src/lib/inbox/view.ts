@@ -1,5 +1,10 @@
 import { MAIL_CLASSES, type MailClass } from "@/lib/mail/classify"
-import { effectiveStatus, isReply, nextStatus } from "@/lib/mail/status"
+import {
+  classSource,
+  effectiveStatus,
+  isReply,
+  nextStatus,
+} from "@/lib/mail/status"
 
 // What the inbox shows, as plain data and pure functions, so the part that
 // decides what is on the page is tested without a browser. Everything that
@@ -20,7 +25,7 @@ export type EventRow = {
   class: MailClass
   confidence: number
   // Where the class came from (see classSource): a model's is a guess.
-  source: "rules" | "model" | "none"
+  source: "rules" | "llm" | "none"
   applicationId: string | null
   company: string | null
   title: string | null
@@ -68,14 +73,6 @@ function text(value: unknown): string {
   const last = cut.charCodeAt(cut.length - 1)
   // Never end on half of a surrogate pair.
   return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut
-}
-
-// Nothing stores where a class came from, but the confidence says: a phrase rule
-// gives 0.9, the model never more than 0.85, and 0 is nothing. One place, so the
-// page never shows a model's reading as a fact.
-export function classSource(confidence: unknown): "rules" | "model" | "none" {
-  if (typeof confidence !== "number" || !(confidence > 0)) return "none"
-  return confidence >= 0.9 ? "rules" : "model"
 }
 
 const isClass = (c: unknown): c is MailClass =>
@@ -210,7 +207,7 @@ export const visibleText = {
   // A model's reading is a guess and is worded as one.
   classLabel: (r: { class: string; source: string }): string => {
     const name = isClass(r.class) ? CLASS_NAMES[r.class] : CLASS_NAMES.other
-    return r.source === "model" && r.class !== "other"
+    return r.source === "llm" && r.class !== "other"
       ? `Possibly: ${name.toLowerCase()} (read by a model)`
       : name
   },
@@ -399,4 +396,12 @@ export function answerText(
       : "Done."
   }
   return actionErrorText(status, body)
+}
+
+// Said above the lists when the inbox was cut to the newest mails.
+export function limitNote(limited: unknown, limit: number): string {
+  if (limited !== true) return ""
+  return limit > 0
+    ? `Showing only the newest ${limit} mails; older mail is not listed here.`
+    : "Showing only the newest mails; older mail is not listed here."
 }

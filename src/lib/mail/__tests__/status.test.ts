@@ -4,6 +4,7 @@ import { MAIL_CLASSES } from "../classify"
 import {
   AUTOMATIC_CLASSES,
   STATUS_RANK,
+  classSource,
   countsAsHappened,
   effectiveStatus,
   isAutomatic,
@@ -474,5 +475,19 @@ describe("countsAsHappened: what the insights may count", () => {
       countsAsHappened({ effect: "APPLIED", resolution: "Accepted" }),
     ).toBe(false)
     expect(countsAsHappened({ effect: null, resolution: null })).toBe(false)
+  })
+})
+
+describe("classSource: the ONE place that says where a class came from (there is no column)", () => {
+  it("0.9 is a phrase rule, anything lower and above 0 is a model, 0 is nothing", () => {
+    expect(classSource(0.9)).toBe("rules")
+    expect(classSource(0.85)).toBe("llm")
+    expect(classSource(0.5)).toBe("llm")
+    expect(classSource(0.01)).toBe("llm")
+    expect(classSource(0)).toBe("none")
+    expect(classSource(Number.NaN)).toBe("none")
+    expect(classSource(-1)).toBe("none")
+    expect(classSource("0.9" as unknown as number)).toBe("none")
+    expect(classSource(undefined)).toBe("none")
   })
 })

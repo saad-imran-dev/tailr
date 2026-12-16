@@ -52,6 +52,10 @@ describe("the inbox page source", () => {
     expect(page).not.toMatch(/x-tailr-action/i)
   })
 
+  it("says when only the newest mails are shown, from the shared helper", () => {
+    expect(page).toMatch(/limitNote\(data\.limited/)
+  })
+
   it("holds no mail, address or password text of its own, and prints nothing to the console", () => {
     expect(page).not.toMatch(/console\./)
     expect(page).not.toMatch(/IMAP_PASSWORD\s*[:=]|process\.env/)

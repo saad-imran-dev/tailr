@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest"
 
+import { classSource } from "@/lib/mail/status"
 import {
   type EventRow,
   actionErrorText,
   answerText,
-  classSource,
   groupEvents,
   inboxPollEvent,
+  limitNote,
   sections,
   syncErrorText,
   syncLines,
@@ -563,9 +564,9 @@ describe("inboxPollEvent: the same stop rules as the other pages", () => {
 describe("classSource: where a class came from, from the confidence (there is no column)", () => {
   it("0.9 is a phrase rule, anything lower and above 0 is a model, 0 is nothing", () => {
     expect(classSource(0.9)).toBe("rules")
-    expect(classSource(0.85)).toBe("model")
-    expect(classSource(0.5)).toBe("model")
-    expect(classSource(0.01)).toBe("model")
+    expect(classSource(0.85)).toBe("llm")
+    expect(classSource(0.5)).toBe("llm")
+    expect(classSource(0.01)).toBe("llm")
     expect(classSource(0)).toBe("none")
     expect(classSource(Number.NaN)).toBe("none")
     expect(classSource(-1)).toBe("none")
@@ -575,7 +576,7 @@ describe("classSource: where a class came from, from the confidence (there is no
   it("a row carries it, and a model's class is worded as a guess, never as a fact", () => {
     expect(row({ confidence: 0.9 }).source).toBe("rules")
     const guess = row({ confidence: 0.8, class: "interview_invite" })
-    expect(guess.source).toBe("model")
+    expect(guess.source).toBe("llm")
     expect(visibleText.classLabel(guess)).toBe(
       "Possibly: interview invitation (read by a model)",
     )
@@ -641,5 +642,18 @@ describe("the answers of accept and dismiss, as the page words them", () => {
       "That did not work.",
     )
     expect(answerText("accept", 200, null)).toMatch(/done/i)
+  })
+})
+
+describe("limitNote: the inbox says when it shows only part of the mail", () => {
+  it("names the number when the list was cut, and says nothing otherwise", () => {
+    expect(limitNote(true, 300)).toBe(
+      "Showing only the newest 300 mails; older mail is not listed here.",
+    )
+    expect(limitNote(false, 300)).toBe("")
+    expect(limitNote(undefined, 300)).toBe("")
+    expect(limitNote(true, 0)).toBe(
+      "Showing only the newest mails; older mail is not listed here.",
+    )
   })
 })

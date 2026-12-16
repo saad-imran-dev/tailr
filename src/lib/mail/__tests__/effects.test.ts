@@ -158,7 +158,6 @@ import {
   markStale,
   recordMail,
   snippetOf,
-  sourceFromConfidence,
 } from "../effects"
 
 const NOW = new Date("2026-12-16T12:00:00Z")
@@ -711,21 +710,13 @@ describe("recordMail: what is stored", () => {
   })
 })
 
-describe("snippetOf and sourceFromConfidence", () => {
+describe("snippetOf", () => {
   it("cuts after collapsing, so 300 real characters are kept", () => {
     expect(snippetOf(`${" ".repeat(1000)}${"ab ".repeat(300)}`).length).toBe(
       300,
     )
     expect(snippetOf("a\n\n b\t c")).toBe("a b c")
     expect(snippetOf(undefined as unknown as string)).toBe("")
-  })
-
-  it("tells where a stored confidence came from (rules 0.9, the model below, nothing 0)", () => {
-    expect(sourceFromConfidence(0.9)).toBe("rules")
-    expect(sourceFromConfidence(0.85)).toBe("llm")
-    expect(sourceFromConfidence(0.5)).toBe("llm")
-    expect(sourceFromConfidence(0)).toBe("none")
-    expect(sourceFromConfidence(Number.NaN)).toBe("none")
   })
 })
 

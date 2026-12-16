@@ -48,7 +48,8 @@ export async function markApplied(
     const reply = await tx.emailEvent.findFirst({
       where: {
         applicationId: id,
-        matchedBy: "alias",
+        // Found by the alias, or placed by the owner.
+        matchedBy: { in: ["alias", "manual"] },
         class: { notIn: ["acknowledgement", "other"] },
       },
       orderBy: { receivedAt: "asc" },

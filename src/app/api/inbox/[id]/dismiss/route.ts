@@ -21,6 +21,10 @@ export async function POST(_req: Request, { params }: Ctx) {
         return NextResponse.json({ alreadyResolved: true })
       case "not_found":
         return NextResponse.json({ error: "not_found" }, { status: 404 })
+      case "not_forward":
+        return NextResponse.json({ error: "not_forward" }, { status: 409 })
+      case "busy":
+        return NextResponse.json({ error: "busy" }, { status: 409 })
       default:
         return NextResponse.json({ error: "no_suggestion" }, { status: 409 })
     }

@@ -7,6 +7,7 @@ import {
   actionErrorText,
   answerText,
   inboxPollEvent,
+  limitNote,
   sections,
   syncErrorText,
   syncLines,
@@ -20,6 +21,8 @@ type Packet = { id: string; company: string; title: string }
 type Inbox = InboxGroups & {
   applications: Packet[]
   lastStoredAt: string | null
+  limited?: boolean
+  limit?: number
 }
 
 const POLL_MS = 60_000
@@ -255,6 +258,12 @@ export default function InboxPage() {
       {poll.lost && (
         <p role="alert" className="text-sm text-red-700">
           {LOST_CONTACT_TEXT}
+        </p>
+      )}
+
+      {data && limitNote(data.limited, data.limit ?? 0) && (
+        <p className="text-xs text-gray-600">
+          {limitNote(data.limited, data.limit ?? 0)}
         </p>
       )}
 

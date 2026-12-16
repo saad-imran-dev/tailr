@@ -93,7 +93,8 @@ describe("markApplied", () => {
     expect(prismaMock.emailEvent.findFirst).toHaveBeenCalledWith({
       where: {
         applicationId: "a1",
-        matchedBy: "alias",
+        // Found by the alias, or placed by the owner.
+        matchedBy: { in: ["alias", "manual"] },
         class: { notIn: ["acknowledgement", "other"] },
       },
       orderBy: { receivedAt: "asc" },

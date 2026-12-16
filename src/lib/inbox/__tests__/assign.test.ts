@@ -18,6 +18,9 @@ const event = (over: Record<string, unknown> = {}) => ({
   applicationId: null,
   class: "interview_invite",
   receivedAt: day(2),
+  // Read by a phrase rule, with no rejection phrase next to it.
+  confidence: 0.9,
+  conflict: false,
   ...over,
 })
 const app = (over: Record<string, unknown> = {}) => ({
@@ -232,5 +235,112 @@ describe("assignEvent", () => {
     prismaMock.emailEvent.updateMany.mockResolvedValue({ count: 1 })
     prismaMock.application.updateMany.mockResolvedValue({ count: 1 })
     expect(await run()).toMatchObject({ status: null, changed: false })
+  })
+})
+
+describe("assignEvent: a status is set only where the sync would set it by itself", () => {
+  const assignWith = async (
+    eventOver: Record<string, unknown>,
+    appOver: Record<string, unknown> = {},
+  ) => {
+    vi.clearAllMocks()
+    prismaMock.emailEvent.findUnique.mockResolvedValue(event(eventOver))
+    prismaMock.application.findUnique.mockResolvedValue(app(appOver))
+    prismaMock.emailEvent.updateMany.mockResolvedValue({ count: 1 })
+    prismaMock.application.updateMany.mockResolvedValue({ count: 1 })
+    prismaMock.emailEvent.update.mockResolvedValue({})
+    return run()
+  }
+  const statusWrites = () =>
+    prismaMock.application.updateMany.mock.calls.filter(
+      (c) => c[0].data.status !== undefined,
+    )
+
+  it("a rule-read, clean, automatic class is applied (the owner's choice stands in for the alias)", async () => {
+    const out = await assignWith({
+      class: "recruiter_screen",
+      confidence: 0.9,
+      conflict: false,
+    })
+    expect(out).toEqual({
+      kind: "assigned",
+      status: "screen",
+      changed: true,
+      suggested: null,
+    })
+    expect(statusWrites()).toHaveLength(1)
+  })
+
+  it("a class the MODEL read (confidence below 0.9) is only a pending suggestion, even for an automatic class", async () => {
+    for (const confidence of [0.85, 0.5, 0.2]) {
+      const out = await assignWith({ class: "interview_invite", confidence })
+      expect(out, String(confidence)).toEqual({
+        kind: "assigned",
+        status: null,
+        changed: false,
+        suggested: "interview",
+      })
+      expect(statusWrites()).toHaveLength(0)
+      expect(prismaMock.emailEvent.update).toHaveBeenCalledWith({
+        where: { id: "e1" },
+        data: {
+          effect: "suggested",
+          suggestedStatus: "interview",
+          resolution: "pending",
+        },
+      })
+    }
+  })
+
+  it("a conflicted mail (a rejection phrase next to the class) is only a pending suggestion", async () => {
+    const out = await assignWith({
+      class: "interview_invite",
+      confidence: 0.9,
+      conflict: true,
+    })
+    expect(out).toMatchObject({
+      status: null,
+      changed: false,
+      suggested: "interview",
+    })
+    expect(statusWrites()).toHaveLength(0)
+  })
+
+  it("a mail with no confidence at all (0) is only a suggestion", async () => {
+    const out = await assignWith({ class: "assessment", confidence: 0 })
+    expect(out).toMatchObject({ status: null, suggested: "assessment" })
+    expect(statusWrites()).toHaveLength(0)
+  })
+
+  it("after the owner set the status by hand, an assignment only suggests", async () => {
+    const out = await assignWith(
+      { class: "interview_invite" },
+      { manualStatusAt: day(1) },
+    )
+    expect(out).toMatchObject({ status: null, suggested: "interview" })
+    expect(statusWrites()).toHaveLength(0)
+  })
+
+  it("a rejection and an offer stay suggestions even when rule-read and clean", async () => {
+    for (const [cls, target] of [
+      ["rejection", "rejected"],
+      ["offer", "offer"],
+    ] as const) {
+      const out = await assignWith({
+        class: cls,
+        confidence: 0.9,
+        conflict: false,
+      })
+      expect(out).toMatchObject({ status: null, suggested: target })
+      expect(statusWrites()).toHaveLength(0)
+    }
+  })
+
+  it("the reply is still the first reply, whatever the class source", async () => {
+    await assignWith({ class: "interview_invite", confidence: 0.6 })
+    expect(prismaMock.application.updateMany).toHaveBeenCalledWith({
+      where: { id: "a1", firstReplyAt: null },
+      data: { firstReplyAt: day(2) },
+    })
   })
 })

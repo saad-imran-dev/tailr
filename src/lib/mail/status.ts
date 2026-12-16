@@ -123,3 +123,11 @@ export function countsAsHappened(event: {
 }): boolean {
   return event.effect === "applied" || event.resolution === "accepted"
 }
+
+// Where a class came from. Nothing stores it, but the confidence says: a phrase
+// rule gives 0.9, the model never more than 0.85, and 0 is nothing. The ONE
+// place that rule lives: the sync, the inbox and the assignment all use it.
+export function classSource(confidence: unknown): "rules" | "llm" | "none" {
+  if (typeof confidence !== "number" || !(confidence > 0)) return "none"
+  return confidence >= 0.9 ? "rules" : "llm"
+}

@@ -16,7 +16,8 @@ export async function GET() {
   const [events, applications, latest] = await Promise.all([
     prisma.emailEvent.findMany({
       orderBy: [{ receivedAt: "desc" }, { id: "desc" }],
-      take: MAX_EVENTS,
+      // One more than is shown, to know whether the list was cut.
+      take: MAX_EVENTS + 1,
       include: {
         application: {
           select: {
@@ -42,13 +43,16 @@ export async function GET() {
       select: { createdAt: true },
     }),
   ])
+  const limited = events.length > MAX_EVENTS
   const now = Date.now()
   const groups = groupEvents(
-    events.map((e) => toEventRow(e, now)),
+    events.slice(0, MAX_EVENTS).map((e) => toEventRow(e, now)),
     now,
   )
   return NextResponse.json({
     ...groups,
+    limited,
+    limit: MAX_EVENTS,
     applications: applications
       .filter((a) => !isPreparing(a))
       .map((a) => ({
