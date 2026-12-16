@@ -1,6 +1,10 @@
 import { prisma } from "./prisma"
 import type { ProfileSnapshot } from "./types"
 
+// Every ordering ends with the id: rows with equal order values (a delete leaves
+// them) would otherwise come back in any order, and a CV could change between
+// two renders.
+//
 // Languages are only for scoring a job: the snapshot that goes to Gemini for
 // tailoring is exactly what it was before, so they are left out unless asked for.
 export async function loadProfileSnapshot(
@@ -10,23 +14,33 @@ export async function loadProfileSnapshot(
     await Promise.all([
       prisma.profile.findFirst(),
       prisma.skill.findMany({
-        orderBy: [{ category: "asc" }, { name: "asc" }],
+        orderBy: [{ category: "asc" }, { name: "asc" }, { id: "asc" }],
       }),
       prisma.experience.findMany({
-        orderBy: { order: "asc" },
+        orderBy: [{ order: "asc" }, { id: "asc" }],
         include: {
-          bullets: { orderBy: { order: "asc" }, include: { skills: true } },
+          bullets: {
+            orderBy: [{ order: "asc" }, { id: "asc" }],
+            include: { skills: true },
+          },
         },
       }),
       prisma.project.findMany({
-        orderBy: { order: "asc" },
+        orderBy: [{ order: "asc" }, { id: "asc" }],
         include: {
-          bullets: { orderBy: { order: "asc" }, include: { skills: true } },
+          bullets: {
+            orderBy: [{ order: "asc" }, { id: "asc" }],
+            include: { skills: true },
+          },
         },
       }),
-      prisma.education.findMany({ orderBy: { order: "asc" } }),
+      prisma.education.findMany({
+        orderBy: [{ order: "asc" }, { id: "asc" }],
+      }),
       opts.includeLanguages
-        ? prisma.language.findMany({ orderBy: { name: "asc" } })
+        ? prisma.language.findMany({
+            orderBy: [{ name: "asc" }, { id: "asc" }],
+          })
         : Promise.resolve(null),
     ])
 

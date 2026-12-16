@@ -196,3 +196,46 @@ describe("cvFromVariant", () => {
     expect(cv.missingKeywords).toEqual([])
   })
 })
+
+describe("cvFromVariant with stale or odd variants", () => {
+  it("skips bullet and project ids that no longer exist without throwing", () => {
+    const cv = cvFromVariant(
+      variant({
+        experienceBulletIds: ["deleted-bullet", "b1"],
+        projectIds: ["deleted-project", "p1"],
+      }),
+      snapshot,
+      "S",
+    )
+    expect(cv.selectedExperiences.map((e) => e.bullets)).toEqual([
+      ["Built NestJS services"],
+    ])
+    expect(cv.selectedProjects.map((p) => p.name)).toEqual(["Tailr"])
+    const all = cvFromVariant(
+      variant({ experienceBulletIds: ["gone"], projectIds: ["gone"] }),
+      snapshot,
+      "S",
+    )
+    expect(all.selectedExperiences).toEqual([])
+    expect(all.selectedProjects).toEqual([])
+  })
+
+  it("matches skill names exactly: a different case is dropped", () => {
+    const cv = cvFromVariant(
+      variant({ skillOrder: ["typescript", "TypeScript"] }),
+      snapshot,
+      "S",
+    )
+    expect(cv.selectedSkills.map((s) => s.name)).toEqual(["TypeScript"])
+  })
+
+  // Pinned as it behaves today: a name listed twice is listed twice.
+  it("keeps a skill name that appears twice in skillOrder twice", () => {
+    const cv = cvFromVariant(
+      variant({ skillOrder: ["Docker", "Docker"] }),
+      snapshot,
+      "S",
+    )
+    expect(cv.selectedSkills.map((s) => s.name)).toEqual(["Docker", "Docker"])
+  })
+})

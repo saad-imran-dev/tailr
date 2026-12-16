@@ -192,7 +192,7 @@ describe("loadProfileSnapshot", () => {
       { name: "Italian", proficiency: null },
     ])
     expect(prismaMock.language.findMany).toHaveBeenCalledWith({
-      orderBy: { name: "asc" },
+      orderBy: [{ name: "asc" }, { id: "asc" }],
     })
   })
 
@@ -247,5 +247,83 @@ describe("loadProfileSnapshot", () => {
     expect(gemini).toBe(JSON.stringify(rest))
     expect(gemini).not.toContain("English")
     expect(gemini).not.toContain("languages")
+  })
+})
+
+describe("loadProfileSnapshot ordering", () => {
+  type Order = Record<string, "asc" | "desc">
+  const keys = (orderBy: Order | Order[] | undefined) =>
+    ([] as Order[]).concat(orderBy ?? []).flatMap((o) => Object.entries(o))
+
+  // A findMany that applies orderBy like the database does, to rows given in
+  // the order the test chooses (the database makes no promise for ties).
+  const sorted = <T extends Record<string, unknown>>(
+    rows: T[],
+    orderBy: Order | Order[] | undefined,
+  ) =>
+    [...rows].sort((a, b) => {
+      for (const [key, dir] of keys(orderBy)) {
+        const x = a[key] as string | number
+        const y = b[key] as string | number
+        if (x === y) continue
+        return (x < y ? -1 : 1) * (dir === "asc" ? 1 : -1)
+      }
+      return 0
+    })
+
+  it("adds the id as the last key of every ordering", async () => {
+    await loadProfileSnapshot({ includeLanguages: true })
+    const calls = [
+      prismaMock.skill.findMany.mock.calls[0][0],
+      prismaMock.experience.findMany.mock.calls[0][0],
+      prismaMock.experience.findMany.mock.calls[0][0].include.bullets,
+      prismaMock.project.findMany.mock.calls[0][0],
+      prismaMock.project.findMany.mock.calls[0][0].include.bullets,
+      prismaMock.education.findMany.mock.calls[0][0],
+      prismaMock.language.findMany.mock.calls[0][0],
+    ]
+    expect(calls).toHaveLength(7)
+    for (const call of calls) {
+      const order = keys(call.orderBy)
+      expect(order.length).toBeGreaterThanOrEqual(2)
+      expect(order[order.length - 1]).toEqual(["id", "asc"])
+    }
+  })
+
+  it("renders bullets with equal order values the same way whatever the row order", async () => {
+    const bullet = (id: string, order: number) => ({
+      id,
+      order,
+      text: `text ${id}`,
+      skills: [],
+    })
+    const rows = [
+      bullet("c", 1),
+      bullet("a", 1),
+      bullet("b", 1),
+      bullet("d", 0),
+    ]
+    const experience = (bullets: ReturnType<typeof bullet>[]) => ({
+      id: "e1",
+      company: "Co",
+      role: "Dev",
+      location: null,
+      startDate: new Date("2025-01-01"),
+      endDate: null,
+      bullets,
+    })
+    const run = async (input: typeof rows) => {
+      prismaMock.experience.findMany.mockImplementation(
+        async (args: {
+          include: { bullets: { orderBy: Order | Order[] } }
+        }) => [experience(sorted(input, args.include.bullets.orderBy))],
+      )
+      const snapshot = await loadProfileSnapshot()
+      return snapshot.experiences[0].bullets.map((b) => b.id)
+    }
+    const first = await run(rows)
+    const second = await run([...rows].reverse())
+    expect(first).toEqual(["d", "a", "b", "c"])
+    expect(second).toEqual(first)
   })
 })
