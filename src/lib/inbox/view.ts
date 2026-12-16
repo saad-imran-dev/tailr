@@ -108,9 +108,12 @@ export function toEventRow(event: RawEvent, _nowMs: number): EventRow {
     applicationStatus: app?.status ?? null,
     applied: app?.appliedAt != null,
     lateReply:
-      app?.status === "no_response" &&
-      event.matchedBy === "alias" &&
-      isReply(cls),
+      // Stored as "late" when the owner's own no_response or withdrawn could not
+      // act on it, or: an alias-found reply on a packet marked no_response.
+      event.effect === "late" ||
+      (app?.status === "no_response" &&
+        event.matchedBy === "alias" &&
+        isReply(cls)),
     // Never a suggestion whose target is not above the packet's status now.
     canAccept:
       pending && effective !== null && nextStatus(effective, cls) !== effective,

@@ -212,6 +212,7 @@ describe("the sync loop", () => {
         suggested: 1,
         lateReplies: 1,
         skipped: 1,
+        unrelated: 0,
         warnings: ["message_too_large"],
         complete: true,
       },
@@ -320,6 +321,24 @@ describe("the sync loop", () => {
     expect(out.folders[0]).toMatchObject({ skipped: 1, stored: 0 })
     expect(out.folders[0].warnings).toContain("no_message_id")
     expect(table.get("INBOX")?.lastUid).toBe(1)
+  })
+
+  it("mail that matched nothing and is not job mail is counted as unrelated, not as a warning, and the cursor goes past it", async () => {
+    effects.recordMail
+      .mockResolvedValueOnce({ kind: "skipped", reason: "skipped_unrelated" })
+      .mockResolvedValueOnce({ kind: "skipped", reason: "skipped_unrelated" })
+      .mockResolvedValueOnce(stored("c"))
+    const { source } = fakeSource({ INBOX: { fetch: () => result([1, 2, 3]) } })
+    const out = await syncMailbox(deps(source))
+    expect(out.folders[0]).toMatchObject({
+      unrelated: 2,
+      skipped: 0,
+      stored: 1,
+      complete: true,
+    })
+    expect(out.folders[0].warnings).toEqual([])
+    expect(table.get("INBOX")?.lastUid).toBe(3)
+    expect(formatSummary(out).join("\n")).toContain("2 unrelated")
   })
 
   it("a mail the effects refuse (bad_mail) is a coded warning, and the folder goes on past it", async () => {

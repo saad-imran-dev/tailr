@@ -230,12 +230,17 @@ model EmailEvent {
   conflict      Boolean      @default(false)
   // What the mail asked for, in the status vocabulary, when it was not applied.
   suggestedStatus String?
-  // What the mail did to the packet: applied | suggested | none.
+  // What the mail did to the packet: applied | suggested | late (a reply the
+  // owner's final status could not act on) | none.
   effect        String       @default("none")
   // For a suggestion: pending | accepted | dismissed; none otherwise.
   resolution    String       @default("none")
   resolvedAt    DateTime?
   createdAt     DateTime     @default(now())
+
+  @@index([applicationId])
+  @@index([receivedAt(sort: Desc)])
+  @@index([resolution, effect])
 }
 
 model MailSync {

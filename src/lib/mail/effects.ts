@@ -1,7 +1,12 @@
 import { isPreparing } from "../apply/status"
 import { prisma } from "../prisma"
 import { applicationIdFromAddresses } from "./alias"
-import { type MailClass, classifyMail } from "./classify"
+import {
+  type MailClass,
+  classifyByRules,
+  classifyMail,
+  hasAcknowledgementPhrase,
+} from "./classify"
 import { matchApplication } from "./match"
 import {
   effectiveStatus,
@@ -38,7 +43,15 @@ export type IncomingMail = {
   to: string[]
   subject: string
   text: string
+  // The headers say it is an automatic reply or bulk mail (Auto-Submitted,
+  // X-Autoreply, Precedence bulk or list, List-Unsubscribe): never acted on by
+  // itself. The subject is looked at here too.
+  auto?: boolean
 }
+
+// An out-of-office or other automatic reply says so at the start of its subject.
+const AUTO_SUBJECT =
+  /^\s*(?:automatic reply|auto:|out of office|abwesenheit|risposta automatica)/i
 
 // A string that is well formed UTF-16: a half of a surrogate pair (an emoji cut
 // at a limit, or a broken input) would make the database refuse the whole mail.
@@ -94,7 +107,11 @@ export function sourceFromConfidence(
 }
 
 export type RecordResult =
-  | { kind: "skipped"; reason: "no_message_id" | "bad_mail" }
+  | {
+      kind: "skipped"
+      // skipped_unrelated: nothing matched a packet and no rule says job mail.
+      reason: "no_message_id" | "bad_mail" | "skipped_unrelated"
+    }
   | { kind: "duplicate"; eventId: string }
   | {
       kind: "stored"
@@ -125,6 +142,7 @@ function isUnavailable(err: unknown): boolean {
     e?.name === "PrismaClientRustPanicError" ||
     /^P1\d{3}$/.test(e?.code ?? "") ||
     e?.code === "P2024" ||
+    e?.code === "P2034" ||
     e?.code === "P2028"
   )
 }
@@ -179,21 +197,6 @@ async function record(mail: IncomingMail, deps: Deps): Promise<RecordResult> {
       ? mail.receivedAt
       : now()
 
-  // The classifier never throws, but a replacement might: a failure is "other".
-  let classification: Awaited<ReturnType<typeof classifyMail>>
-  try {
-    classification = await (deps.classify ?? classifyMail)({
-      subject,
-      snippet,
-      from,
-    })
-  } catch {
-    classification = { class: "other", confidence: 0, source: "none" }
-  }
-  const { class: cls, confidence, source } = classification
-  const conflict = classification.conflict === true
-  const suggestOnly = classification.suggestOnly === true
-
   // The alias names the packet (looked up by its id, whatever the number of
   // packets); only without it are companies loaded, for the name fallback.
   const aliasId = applicationIdFromAddresses(
@@ -229,6 +232,33 @@ async function record(mail: IncomingMail, deps: Deps): Promise<RecordResult> {
       how = "company"
     }
   }
+
+  // The model is asked only about mail that matched a packet. Mail that matched
+  // none is read by the phrase rules alone, and is kept only when they say it is
+  // job mail: a bank, a doctor or a family mail is not read by a model and not
+  // stored.
+  let classification: Awaited<ReturnType<typeof classifyMail>>
+  if (applicationId) {
+    // The classifier never throws, but a replacement might: a failure is "other".
+    try {
+      classification = await (deps.classify ?? classifyMail)({
+        subject,
+        snippet,
+        from,
+      })
+    } catch {
+      classification = { class: "other", confidence: 0, source: "none" }
+    }
+  } else {
+    const byRules = classifyByRules(subject, snippet, from)
+    if (!byRules) return { kind: "skipped", reason: "skipped_unrelated" }
+    classification = { ...byRules, source: "rules" }
+  }
+  const { class: cls, confidence, source } = classification
+  const conflict = classification.conflict === true
+  // An automatic reply or bulk mail is never acted on by itself.
+  const autoMail = mail.auto === true || AUTO_SUBJECT.test(subject)
+  const suggestOnly = classification.suggestOnly === true || autoMail
 
   try {
     return await prisma.$transaction(async (tx) => {
@@ -319,9 +349,17 @@ async function record(mail: IncomingMail, deps: Deps): Promise<RecordResult> {
       // A reply by the alias is a reply, whatever read it and whatever it says
       // (a rejection too): only the status waits for the owner. A spoofed one
       // can only set a date, kept between the applied date and now.
+      // A rejection that thanks the candidate for applying is a template, and an
+      // automatic reply is not a person: neither is a reply.
       const reply =
         how === "alias" &&
         isReply(cls) &&
+        !autoMail &&
+        !(
+          cls === "rejection" &&
+          source === "rules" &&
+          hasAcknowledgementPhrase(`${subject}\n${snippet}`)
+        ) &&
         current !== null &&
         current.appliedAt !== null
       let firstReply = false
@@ -340,16 +378,28 @@ async function record(mail: IncomingMail, deps: Deps): Promise<RecordResult> {
         firstReply = count === 1
       }
 
-      if (applied || suggested) {
+      // A reply the owner's final status cannot act on (their own no_response,
+      // or withdrawn) is kept as "late", so the inbox can show it.
+      const late =
+        reply &&
+        !applied &&
+        !suggested &&
+        current !== null &&
+        ((current.status === "no_response" &&
+          current.manualStatusAt !== null) ||
+          current.status === "withdrawn")
+      if (applied || suggested || late) {
         await tx.emailEvent.update({
           where: { id: event.id },
           data: applied
             ? { effect: "applied" }
-            : {
-                effect: "suggested",
-                suggestedStatus: suggested,
-                resolution: "pending",
-              },
+            : suggested
+              ? {
+                  effect: "suggested",
+                  suggestedStatus: suggested,
+                  resolution: "pending",
+                }
+              : { effect: "late" },
         })
       }
       return {
@@ -357,7 +407,10 @@ async function record(mail: IncomingMail, deps: Deps): Promise<RecordResult> {
         applied,
         suggested,
         firstReply,
-        lateReply: reply && current?.status === "no_response",
+        lateReply:
+          reply &&
+          (current?.status === "no_response" ||
+            current?.status === "withdrawn"),
       }
     })
   } catch (err) {
@@ -415,13 +468,21 @@ export async function acceptSuggestion(
       if (
         event.effect !== "suggested" ||
         event.resolution !== "pending" ||
-        !app
+        !app ||
+        app.appliedAt === null
       ) {
         return { kind: "no_suggestion" } as const
       }
       const effective = effectiveStatus(app.status, app.manualStatusAt !== null)
       const target = nextStatus(effective, event.class as MailClass)
-      if (target === effective) return { kind: "not_forward" } as const
+      if (target === effective) {
+        // The packet has moved past it: the suggestion is over.
+        await tx.emailEvent.updateMany({
+          where: { id: eventId, resolution: "pending" },
+          data: { resolution: "dismissed", resolvedAt: clock() },
+        })
+        return { kind: "not_forward" } as const
+      }
 
       // Claim the suggestion first: of two accepts at once only one gets it, and
       // the other finds it accepted on its next look.
@@ -498,7 +559,16 @@ export async function markStale(now: Date, days = 30): Promise<number> {
       events: {
         none: {
           OR: [
-            { effect: "suggested", resolution: "pending" },
+            // A suggestion that waits blocks it, but a company-name one older
+            // than 30 days (a newsletter nobody cleared) does not.
+            {
+              effect: "suggested",
+              resolution: "pending",
+              OR: [
+                { matchedBy: "alias" },
+                { receivedAt: { gte: new Date(now.getTime() - 30 * DAY_MS) } },
+              ],
+            },
             {
               matchedBy: "alias",
               class: { notIn: ["acknowledgement", "other"] },

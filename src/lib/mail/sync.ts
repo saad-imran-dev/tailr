@@ -31,6 +31,9 @@ export type FolderSummary = {
   suggested: number
   lateReplies: number
   skipped: number
+  // Mail that matched no packet and that no rule calls job mail: not read by a
+  // model, not stored.
+  unrelated: number
   // Codes only, each once.
   warnings: string[]
   // False when something stopped the folder before its last message.
@@ -90,6 +93,7 @@ const empty = (folder: string): FolderSummary => ({
   suggested: 0,
   lateReplies: 0,
   skipped: 0,
+  unrelated: 0,
   warnings: [],
   complete: true,
 })
@@ -201,7 +205,9 @@ async function run(
           sum.complete = false
           break
         }
-        if (out.kind === "skipped") {
+        if (out.kind === "skipped" && out.reason === "skipped_unrelated") {
+          sum.unrelated++
+        } else if (out.kind === "skipped") {
           sum.skipped++
           warn(out.reason)
         } else if (out.kind === "duplicate") {
@@ -250,6 +256,7 @@ export function formatSummary(summary: SyncSummary): string[] {
       `${f.suggested} suggested`,
       `${f.lateReplies} late replies`,
       `${f.skipped} skipped`,
+      `${f.unrelated} unrelated`,
     ]
     const tail = f.warnings.length > 0 ? ` [${f.warnings.join(", ")}]` : ""
     return `${f.folder}: ${parts.join(", ")}${f.complete ? "" : " (not finished)"}${tail}`

@@ -68,24 +68,34 @@ const STRONG_REJECTION = [
   "decided not to proceed",
   "will not be proceeding",
   "will not progress",
-  "not progress",
+  // As a word: not "cannot progress" (a portal that will not go on).
+  /\bnot progress/,
   "not be progressing",
-  "decided to move on",
+  // Not "decided to move on to the next stage with you".
+  /decided to move on(?! to the next)/,
   "moved forward with other",
   "chosen another",
   "no longer considering",
-  "position has been filled",
+  // Not "once the position has been filled" or "when ...": a future event.
+  /(?<!(?:once|when)(?: the)? )position has been filled/,
   "role is closed",
   "regret to inform",
+  "not moving ahead",
+  "not be moving ahead",
+  /decided to go with (?:a |another |other )?(?:candidate|applicant|profile)/,
+  /decided (?:for|on) (?:a |another )?(?:different|other) (?:candidate|applicant)/,
 ]
 const WEAK_REJECTION = [
   "unfortunately",
   "other candidates",
   "another candidate",
   "other applicants",
-  "regret",
+  // Not "we regret the inconvenience" or "you won't regret it".
+  /(?<!(?:won't|will not|wont) )regret(?! the inconvenience)/,
   "sadly",
 ]
+// A reschedule says "unfortunately" about the calendar, not about the candidate.
+const RESCHEDULE = ["reschedul", "new time", "new slot"]
 // An automatic reply that says it cannot answer each applicant: the
 // "unfortunately" in it is about the reply, not about the application.
 const NO_INDIVIDUAL_REPLY = [
@@ -105,10 +115,14 @@ const NO_INDIVIDUAL_REPLY = [
   "can't respond",
   "not be able to reply",
   "not be able to respond",
+  // A volume notice: the "unfortunately" in it is about who will be contacted.
+  "high volume",
+  "only shortlisted",
+  "will be contacted",
 ]
 
 // A phrase, or several that must all be there.
-type Phrase = string | string[]
+type Phrase = string | string[] | RegExp
 
 // The other classes, in this order. For each, AUTOMATIC phrases say what the
 // mail is by themselves (an invitation names the interview, an acknowledgement
@@ -126,25 +140,33 @@ const RULES: { cls: MailClass; auto: Phrase[]; soft: Phrase[] }[] = [
   {
     cls: "assessment",
     auto: [
-      "coding challenge",
+      // Yours to do: not a competition, a newsletter or a colleague's question.
+      /\b(?:your|complete|do|take|start|attempt)\s+(?:(?:the|our|a|this)\s+)?(?:\w+\s+){0,2}coding challenge/,
       "take-home",
       ["technical assessment", "complete"],
     ],
-    soft: ["assessment", "hackerrank", "codility"],
+    soft: ["coding challenge", "assessment", "hackerrank", "codility"],
   },
   {
     cls: "interview_invite",
     auto: [
       "schedule an interview",
       "invite you to interview",
-      "would like to invite you",
+      // To an interview, a call or a chat: not a webinar or a talent community.
+      /would like to invite you to (?:\w+ ){0,3}(?:interview|call|chat)\b/,
     ],
     soft: ["interview with", "book a time", "calendly"],
   },
   {
     cls: "recruiter_screen",
-    auto: ["schedule a call", "screening call"],
-    soft: ["quick call", "intro call", "chat with"],
+    auto: [
+      // Not "we'll reach out to schedule a call", "if ...", "once ...", "to ...".
+      /(?<!(?:reach out to|if|once)(?: \w+){0,3} )(?<!\bto )schedule a call/,
+      "screening call",
+      // "we'd love to have a quick call with you"
+      /(?:love|like) to have a (?:quick |short |brief )?(?:call|chat)/,
+    ],
+    soft: ["schedule a call", "quick call", "intro call", "chat with"],
   },
   {
     cls: "acknowledgement",
@@ -183,21 +205,28 @@ export function classifyByRules(
   conflict?: true
   suggestOnly?: true
 } | null {
-  const text = plain(`${clip(subject)}\n${clip(snippet)}\n${clip(from)}`)
+  // What a mail quotes (the message it answers) is not what it says.
+  const own = (t: string) =>
+    t.split(/original message|\bon [^\n]{0,80} wrote:/i)[0]
+  const text = plain(`${clip(subject)}\n${own(clip(snippet))}\n${clip(from)}`)
   const has = (phrases: Phrase[]) =>
     phrases.some((p) =>
       typeof p === "string"
         ? text.includes(p)
-        : p.every((q) => text.includes(q)),
+        : p instanceof RegExp
+          ? p.test(text)
+          : p.every((q) => text.includes(q)),
     )
 
   // A rejection needs a plain phrase and no offer in the same mail, or a weak
   // phrase and nothing positive and no "we cannot reply to each of you".
   const strong = has(STRONG_REJECTION)
   const weak = has(WEAK_REJECTION)
+  // "Unfortunately" in a reschedule is not a rejection (it stays a conflict).
+  const weakCounts = weak && !has(RESCHEDULE)
   const rejection = strong
     ? !has(DECISIVE)
-    : weak && !has(NO_INDIVIDUAL_REPLY) && !has(POSITIVE)
+    : weakCounts && !has(NO_INDIVIDUAL_REPLY) && !has(POSITIVE)
   if (rejection) return { class: "rejection", confidence: RULE_CONFIDENCE }
 
   // Any rejection phrase next to another class: the class is returned, with a
@@ -284,4 +313,12 @@ export async function classifyMail(
     // Never the error: it can carry the prompt or the key.
     return NONE
   }
+}
+
+// Does the mail say the application arrived? (A rejection that also says so is
+// a template that thanks the candidate: not a person's reply.)
+export function hasAcknowledgementPhrase(text: string): boolean {
+  const t = plain(text)
+  const ack = RULES.find((r) => r.cls === "acknowledgement")?.auto ?? []
+  return ack.some((p) => typeof p === "string" && t.includes(p))
 }

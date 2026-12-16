@@ -77,8 +77,20 @@ export async function PUT(req: Request, { params }: Ctx) {
         { status: 409 },
       )
     }
-    // A packet that was applied to before is not changed: say so, with its
-    // real status, so the page does not look as if the status was saved.
+    // A packet that was applied to before keeps its date. If mail (or anything
+    // else) moved it on, this is the owner's way back to "applied": the status
+    // is set, and marked as theirs so mail only suggests after it.
+    if (
+      result.kind === "unchanged" &&
+      result.application.status !== "applied"
+    ) {
+      const back = await prisma.application.update({
+        where: { id },
+        data: { status: "applied", manualStatusAt: new Date() },
+      })
+      return NextResponse.json({ ...back, alreadyApplied: false })
+    }
+    // Already "applied": nothing changed, and the page is told so.
     return NextResponse.json({
       ...result.application,
       alreadyApplied: result.kind === "unchanged",

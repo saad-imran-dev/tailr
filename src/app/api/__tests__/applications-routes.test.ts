@@ -228,11 +228,37 @@ describe("PUT /api/applications/[id]", () => {
     expect((await res.json()).alreadyApplied).toBe(false)
   })
 
-  it("says so, with a 200, when the packet was already applied: nothing changed", async () => {
+  it("a packet that was applied to and has moved on can be put back to 'applied' by the owner: the status and the manual mark are set, the date is not touched", async () => {
     markApplied.mockResolvedValue({
       kind: "unchanged",
       application: row({
         status: "interview",
+        appliedAt: new Date("2026-12-01"),
+      }),
+    })
+    prismaMock.application.update.mockResolvedValue(
+      row({ status: "applied", appliedAt: new Date("2026-12-01") }),
+    )
+    const res = await putOne(
+      json("http://x", "PUT", { status: "applied" }),
+      ctx(),
+    )
+    expect(res.status).toBe(200)
+    expect(prismaMock.application.update).toHaveBeenCalledWith({
+      where: { id: "a1" },
+      data: { status: "applied", manualStatusAt: expect.any(Date) },
+    })
+    const body = await res.json()
+    expect(body.status).toBe("applied")
+    // Something changed, so the page must not say that nothing did.
+    expect(body.alreadyApplied).toBe(false)
+  })
+
+  it("says so, with a 200, when the packet is already 'applied': nothing changed", async () => {
+    markApplied.mockResolvedValue({
+      kind: "unchanged",
+      application: row({
+        status: "applied",
         appliedAt: new Date("2026-12-01"),
       }),
     })
@@ -241,10 +267,10 @@ describe("PUT /api/applications/[id]", () => {
       ctx(),
     )
     expect(res.status).toBe(200)
+    expect(prismaMock.application.update).not.toHaveBeenCalled()
     const body = await res.json()
     expect(body.alreadyApplied).toBe(true)
-    // The real status, so the page can show what it is.
-    expect(body.status).toBe("interview")
+    expect(body.status).toBe("applied")
   })
 })
 

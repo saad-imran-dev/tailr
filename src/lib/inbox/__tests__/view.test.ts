@@ -142,6 +142,19 @@ describe("toEventRow", () => {
     expect(row({ class: "interview_invite" }).lateReply).toBe(false)
   })
 
+  it("a reply stored as 'late' (after the owner's own no_response or withdrawn) is flagged too", () => {
+    const late = {
+      class: "interview_invite",
+      effect: "late",
+      application: { ...raw().application, status: "withdrawn" },
+    }
+    expect(row(late).lateReply).toBe(true)
+    expect(row({ ...late, class: "acknowledgement" }).lateReply).toBe(true)
+    expect(row({ class: "interview_invite", effect: "none" }).lateReply).toBe(
+      false,
+    )
+  })
+
   it("a packet with no applied date is marked, so the page can ask 'Mark applied?'", () => {
     expect(
       row({

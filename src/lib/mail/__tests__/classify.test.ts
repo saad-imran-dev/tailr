@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest"
 import type { completeJson } from "../../llm"
-import { MAIL_CLASSES, classifyByRules, classifyMail } from "../classify"
+import {
+  MAIL_CLASSES,
+  classifyByRules,
+  classifyMail,
+  hasAcknowledgementPhrase,
+} from "../classify"
 
 type Req = {
   system: string
@@ -616,5 +621,279 @@ describe("classifyMail", () => {
       loose({ class: "other", confidence: 0.6 }),
     )
     expect(out.class).toBe("other")
+  })
+})
+
+// Hawk's second set (review-7.md, N1 to N37): real boilerplate, reschedules and
+// auto-replies. The texts are his.
+describe("Hawk's N-set through the rules", () => {
+  const rules = (subject: string, text: string) =>
+    classifyByRules(subject, text, "")
+
+  it("N2 (Lever: 'we'll reach out to schedule a call') is a suggestion, never automatic", () => {
+    expect(
+      rules(
+        "Your application to Moneta Labs",
+        "Hi Saad, Thank you for your interest in Moneta Labs! We've received your application for the Backend Engineer position and our team will review it shortly. If your background is a match, we'll reach out to schedule a call.",
+      ),
+    ).toEqual({ class: "recruiter_screen", confidence: 0.9, suggestOnly: true })
+  })
+
+  it("N5 and N21 (an invitation to a talent community or a candidate profile) are acknowledgements, not interviews", () => {
+    expect(
+      rules(
+        "Thank you for your application!",
+        "Hi Saad, We have received your application for Backend Engineer and will get back to you as soon as possible. In the meantime, we would like to invite you to join our Talent Community to stay updated.",
+      )?.class,
+    ).toBe("acknowledgement")
+    expect(
+      rules(
+        "Thank you for applying",
+        "Thank you for applying to Moneta Labs. We would like to invite you to create a candidate profile so you can track the status of your application.",
+      )?.class,
+    ).toBe("acknowledgement")
+  })
+
+  it("N34 (a webinar) matches nothing", () => {
+    expect(
+      rules(
+        "Moneta Labs Tech Talks",
+        "We would like to invite you to our webinar on payments at scale this Thursday.",
+      ),
+    ).toBeNull()
+  })
+
+  it("N19 and N32 (a coding challenge that is not yours to complete) only suggest", () => {
+    expect(
+      rules(
+        "Out of office",
+        "I'm away until Monday. For questions about the coding challenge please write to tech-hiring@moneta.example.",
+      ),
+    ).toEqual({ class: "assessment", confidence: 0.9, suggestOnly: true })
+    expect(
+      rules(
+        "Join the Moneta Labs Coding Challenge 2027!",
+        "Our annual coding challenge is open. Win prizes and meet our engineers.",
+      ),
+    ).toEqual({ class: "assessment", confidence: 0.9, suggestOnly: true })
+  })
+
+  it("'your coding challenge' and 'complete the coding challenge' stay automatic", () => {
+    expect(rules("Next step", "Here is your coding challenge.")).toEqual({
+      class: "assessment",
+      confidence: 0.9,
+    })
+    expect(
+      rules("Next step", "Please complete the coding challenge within 5 days."),
+    ).toEqual({ class: "assessment", confidence: 0.9 })
+    expect(rules("Next step", "Please do the coding challenge.")).toEqual({
+      class: "assessment",
+      confidence: 0.9,
+    })
+  })
+
+  it("'would like to invite you to' is an interview only when an interview, call or chat follows", () => {
+    expect(
+      rules(
+        "Next step",
+        "We would like to invite you to a technical interview next Monday.",
+      )?.class,
+    ).toBe("interview_invite")
+    expect(
+      rules("Next step", "We would like to invite you to a call.")?.class,
+    ).toBe("interview_invite")
+    expect(
+      rules("Next step", "We would like to invite you to chat.")?.class,
+    ).toBe("interview_invite")
+    expect(
+      rules("Next", "We would like to invite you to our webinar"),
+    ).toBeNull()
+  })
+
+  it("'schedule a call' is automatic unless it follows reach out to, if, once or to", () => {
+    expect(
+      rules(
+        "Your application",
+        "Hi Saad, I'm Giulia from Moneta Labs. Let's schedule a call this week to discuss the role.",
+      ),
+    ).toEqual({ class: "recruiter_screen", confidence: 0.9 })
+    for (const lead of [
+      "we'll reach out to",
+      "if you want to",
+      "once we",
+      "we would like to",
+    ]) {
+      const r = rules("Update", `${lead} schedule a call`)
+      expect(r, lead).toEqual({
+        class: "recruiter_screen",
+        confidence: 0.9,
+        suggestOnly: true,
+      })
+    }
+  })
+
+  it("N11 and N12 (reschedules) are not rejections", () => {
+    const n11 = rules(
+      "Rescheduling your interview",
+      "Hi Saad, unfortunately our interviewer is sick today. We need to reschedule the interview with you; please book a time on calendly that suits you.",
+    )
+    expect(n11?.class).toBe("interview_invite")
+    expect(n11?.class).not.toBe("rejection")
+    const n12 = rules(
+      "New time for your interview",
+      "We regret the inconvenience, but we have to move your interview with Anna to Thursday. Please confirm the new slot.",
+    )
+    expect(n12?.class).not.toBe("rejection")
+    expect(n12).toMatchObject({ class: "interview_invite", suggestOnly: true })
+  })
+
+  it("'reschedule', 'rescheduled' and 'new time' stop 'unfortunately' from being a rejection", () => {
+    for (const w of [
+      "We need to reschedule",
+      "It was rescheduled",
+      "Please pick a new time",
+    ]) {
+      expect(
+        rules("Update", `Unfortunately something came up. ${w}.`)?.class,
+        w,
+      ).not.toBe("rejection")
+    }
+    // The plain word still counts without them.
+    expect(rules("Update", "Unfortunately we cannot continue.")?.class).toBe(
+      "rejection",
+    )
+  })
+
+  it("N22 (unfortunately, only shortlisted candidates are contacted) is an acknowledgement with a conflict, not a rejection", () => {
+    expect(
+      rules(
+        "Application received",
+        "Thank you for your application. Unfortunately, due to the high volume of applications, only shortlisted candidates will be contacted.",
+      ),
+    ).toEqual({ class: "acknowledgement", confidence: 0.9, conflict: true })
+  })
+
+  it("N25 ('decided to move on to the next stage') is not a rejection; 'decided to move on' alone still is", () => {
+    expect(
+      rules(
+        "Good news",
+        "Hi Saad, after reviewing your profile we decided to move on to the next stage with you: a 45-minute technical conversation. When are you free?",
+      )?.class,
+    ).not.toBe("rejection")
+    expect(
+      rules("Update", "We have decided to move on with other profiles.")?.class,
+    ).toBe("rejection")
+  })
+
+  it("N26 ('once the position has been filled') and N27 ('cannot progress') are acknowledgements", () => {
+    expect(
+      rules(
+        "We received your application",
+        "Thank you for applying! We review applications on a rolling basis and will let everyone know once the position has been filled.",
+      ),
+    ).toEqual({ class: "acknowledgement", confidence: 0.9 })
+    expect(
+      rules(
+        "Thank you for applying",
+        "Thank you for applying. If you cannot progress past step 2 of our careers portal, contact support.",
+      ),
+    ).toEqual({ class: "acknowledgement", confidence: 0.9 })
+    for (const t of [
+      "the position has been filled",
+      "unfortunately the position has been filled",
+      "we will not progress you",
+      "you will not progress",
+    ]) {
+      expect(rules("Update", t)?.class, t).toBe("rejection")
+    }
+    expect(
+      rules("Update", "we will tell you when the position has been filled")
+        ?.class,
+    ).not.toBe("rejection")
+  })
+
+  it("'regret' is a weak rejection word, but not in 'regret the inconvenience' or 'you won't regret it'", () => {
+    expect(rules("Update", "We regret that we cannot continue.")?.class).toBe(
+      "rejection",
+    )
+    expect(rules("Update", "We regret the inconvenience.")).toBeNull()
+    expect(
+      rules(
+        "Interview",
+        "We would like to schedule an interview. You won't regret it!",
+      ),
+    ).toEqual({ class: "interview_invite", confidence: 0.9 })
+  })
+
+  it("N28 (an acknowledgement that offers a call) is a screen, by itself", () => {
+    expect(
+      rules(
+        "Thank you for applying!",
+        "Thank you for applying! Your profile looks great and we'd love to have a quick call with you next week.",
+      ),
+    ).toEqual({ class: "recruiter_screen", confidence: 0.9 })
+  })
+
+  it("N7, N10 and N35 (clear rejections with wording the rules did not know) are rejections", () => {
+    expect(
+      rules(
+        "Update on your application",
+        "We will not be moving ahead with your application at this time, but we will keep your CV on file for future openings. Best of luck.",
+      )?.class,
+    ).toBe("rejection")
+    expect(
+      rules(
+        "Your application",
+        "After careful review we have decided for a different candidate. We wish you all the best for your future career.",
+      )?.class,
+    ).toBe("rejection")
+    expect(
+      rules(
+        "Following your interview",
+        "Thanks for taking the time. We've decided to go with a candidate whose experience is a closer match.",
+      )?.class,
+    ).toBe("rejection")
+  })
+
+  it("N16 (a rejection that quotes the original invitation) is a rejection: the quoted part is not read", () => {
+    expect(
+      rules(
+        "Re: Interview invitation",
+        "Hi Saad, sadly the team went another way. -------- Original message -------- We would like to invite you to interview for the Backend role.",
+      )?.class,
+    ).toBe("rejection")
+    expect(
+      rules(
+        "Re: Interview",
+        "Thanks, sadly not this time.\n\nOn Mon, Anna wrote: We would like to schedule an interview with you.",
+      )?.class,
+    ).toBe("rejection")
+  })
+
+  it("N15 and N17 stay as they were: a strong rejection that quotes, and a forwarded invitation", () => {
+    expect(
+      rules(
+        "Re: Interview",
+        "Hi Saad, thank you for your time. We have decided not to proceed with your application. > On Mon, Anna wrote: > We would like to schedule an interview with you.",
+      )?.class,
+    ).toBe("rejection")
+    expect(
+      rules(
+        "Fwd: Saad - next steps",
+        "---------- Forwarded message --------- From: Marco (Hiring Manager). Hi, I read Saad's CV and we would like to schedule an interview with him this week.",
+      )?.class,
+    ).toBe("interview_invite")
+  })
+
+  it("hasAcknowledgementPhrase finds the acknowledgement wording in a mail", () => {
+    expect(
+      hasAcknowledgementPhrase(
+        "Thank you for applying. We are not moving forward.",
+      ),
+    ).toBe(true)
+    expect(hasAcknowledgementPhrase("We have received your application")).toBe(
+      true,
+    )
+    expect(hasAcknowledgementPhrase("We are not moving forward.")).toBe(false)
   })
 })

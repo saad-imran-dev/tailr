@@ -1200,8 +1200,8 @@ async function partMail() {
       check(nf.kind === "not_forward", nf.kind)
       check(
         (await prisma.emailEvent.findUniqueOrThrow({ where: { id: evb.id } }))
-          .resolution === "pending",
-        "resolved",
+          .resolution === "dismissed",
+        "a suggestion the packet has passed was not auto-dismissed",
       )
       const d = await resolveMod.dismissSuggestion(evb.id, () => clock)
       check(d.kind === "dismissed", d.kind)
@@ -1570,7 +1570,12 @@ async function partMail() {
       const names = readdirSync(dir)
         .filter((n) => /^\d/.test(n))
         .sort()
-      const newest = names[names.length - 1]
+      // The migration with the backfill; the ones before it build the old database,
+      // it and the ones after it are applied on top of the data.
+      const backfillAt = names.findIndex((n) =>
+        n.includes("mail_effects_evidence"),
+      )
+      const newest = names[backfillAt]
       const adminUrl = process.env.DATABASE_URL as string
       const u = new URL(adminUrl)
       u.pathname = "/tailr_e2e_mig"
@@ -1602,7 +1607,8 @@ async function partMail() {
           'DROP DATABASE IF EXISTS "tailr_e2e_mig" WITH (FORCE)',
         )
         await admin.$executeRawUnsafe('CREATE DATABASE "tailr_e2e_mig"')
-        for (const n of names.slice(0, -1)) exec(join(dir, n, "migration.sql"))
+        for (const n of names.slice(0, backfillAt))
+          exec(join(dir, n, "migration.sql"))
         const seed = join(tmp, "seed-old.sql")
         writeFileSync(
           seed,
@@ -1614,7 +1620,8 @@ INSERT INTO "EmailEvent" (id, "messageId", folder, "receivedAt", "fromAddr", sub
 `,
         )
         exec(seed)
-        exec(join(dir, newest, "migration.sql"))
+        for (const n of names.slice(backfillAt))
+          exec(join(dir, n, "migration.sql"))
         const db = new PrismaClient({ datasources: { db: { url } } })
         try {
           const rows = await db.$queryRawUnsafe<
@@ -1661,10 +1668,21 @@ INSERT INTO "EmailEvent" (id, "messageId", folder, "receivedAt", "fromAddr", sub
             Array.isArray(fresh[0].warnings) && fresh[0].warnings.length === 0,
             "no default for new rows",
           )
+          const idx = await db.$queryRawUnsafe<{ indexname: string }[]>(
+            `SELECT indexname FROM pg_indexes WHERE tablename = 'EmailEvent'`,
+          )
+          const have = idx.map((i) => i.indexname)
+          for (const want of [
+            "EmailEvent_applicationId_idx",
+            "EmailEvent_receivedAt_idx",
+            "EmailEvent_resolution_effect_idx",
+          ]) {
+            check(have.includes(want), `missing index ${want}`)
+          }
         } finally {
           await db.$disconnect()
         }
-        return `${newest}: NULL backfilled, events defaulted`
+        return `${newest} and the index migration: NULL backfilled, events defaulted, indexes there`
       } finally {
         rmSync(tmp, { recursive: true, force: true })
         await admin

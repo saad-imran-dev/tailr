@@ -39,6 +39,12 @@ const { db, prismaMock } = vi.hoisted(() => {
         if (o.lt !== undefined)
           return have instanceof Date && have.getTime() < o.lt.getTime()
         if ("in" in o) return (o as { in: unknown[] }).in.includes(have)
+        if ("gte" in o) {
+          return (
+            have instanceof Date &&
+            have.getTime() >= (o as { gte: Date }).gte.getTime()
+          )
+        }
         if ("not" in o) return have !== o.not
         if (o.notIn !== undefined) return !o.notIn.includes(have)
       }
@@ -370,7 +376,10 @@ describe("recordMail: what is only a suggestion", () => {
   it("a mail that names only the company of a packet that was never applied to is stored unmatched", async () => {
     db.apps.set(ID, app(ID, { status: "prepared", appliedAt: null }))
     const out = await run(
-      mail({ to: [], subject: "Acme: next steps" }),
+      mail({
+        to: [],
+        subject: "Acme: we would like to schedule an interview",
+      }),
       classifier("interview_invite"),
     )
     expect(out).toMatchObject({ applicationId: null, how: "none" })
@@ -392,7 +401,10 @@ describe("recordMail: what is only a suggestion", () => {
   it("an ambiguous or unknown mail is stored with no packet and changes nothing", async () => {
     db.apps.set(ID2, app(ID2, { job: { company: "Acme" } }))
     const out = await run(
-      mail({ to: [], subject: "Acme is hiring" }),
+      mail({
+        to: [],
+        subject: "Acme: we would like to schedule an interview",
+      }),
       classifier("interview_invite"),
     )
     expect(out).toMatchObject({
@@ -411,7 +423,10 @@ describe("recordMail: what is only a suggestion", () => {
 
   it("an alias for a packet that does not exist is stored unmatched", async () => {
     const out = await run(
-      mail({ to: ["saad+zzzz9999zzzz9999@x.com"], subject: "Nothing" }),
+      mail({
+        to: ["saad+zzzz9999zzzz9999@x.com"],
+        subject: "We would like to schedule an interview",
+      }),
       classifier("interview_invite"),
     )
     expect(out).toMatchObject({ applicationId: null, how: "none" })
@@ -488,7 +503,10 @@ describe("recordMail: packets that were never applied to, or are final", () => {
 
   it("a packet that is still being prepared is not matched", async () => {
     db.apps.set(ID, app(ID, { warnings: ["Being prepared"] }))
-    const out = await run(mail(), classifier("interview_invite"))
+    const out = await run(
+      mail({ subject: "We would like to schedule an interview" }),
+      classifier("interview_invite"),
+    )
     expect(out).toMatchObject({ applicationId: null, how: "none" })
   })
 })
@@ -642,12 +660,15 @@ describe("recordMail: what is stored", () => {
   it("never puts mail text in a path or a command: it only reaches the database as values", async () => {
     const out = await run(
       mail({
-        subject: "../../etc/passwd; rm -rf /",
+        subject:
+          "We would like to schedule an interview ../../etc/passwd; rm -rf /",
         to: ["saad+../../x@x.com"],
       }),
     )
     expect(out.kind).toBe("stored")
-    expect(db.eventCreates[0].subject).toBe("../../etc/passwd; rm -rf /")
+    expect(db.eventCreates[0].subject).toBe(
+      "We would like to schedule an interview ../../etc/passwd; rm -rf /",
+    )
   })
 
   it("stores the class as other with confidence 0 when the classifier fails, and goes on", async () => {
@@ -1042,7 +1063,11 @@ describe("I3: what the mail did is stored with it, in the same transaction", () 
       effect: "suggested",
     })
     await run(
-      mail({ messageId: "<n@x>", to: [], subject: "Nothing" }),
+      mail({
+        messageId: "<n@x>",
+        to: [],
+        subject: "We would like to schedule an interview",
+      }),
       classifier("interview_invite"),
     )
     expect(stored("<n@x>")).toMatchObject({
@@ -1107,7 +1132,8 @@ describe("I3: accepting and dismissing a suggestion", () => {
     const out = await acceptSuggestion(id, () => NOW)
     expect(out).toEqual({ kind: "not_forward" })
     expect((db.apps.get(ID) as App).status).toBe("offer")
-    expect(stored().resolution).toBe("pending")
+    // The packet has moved past it: the suggestion is over (m-h).
+    expect(stored().resolution).toBe("dismissed")
     // A suggestion below the packet's status is not forward either.
     db.apps.set(ID, app(ID))
     const id2 = await suggestion(
@@ -1119,7 +1145,7 @@ describe("I3: accepting and dismissing a suggestion", () => {
     expect(await acceptSuggestion(id2, () => NOW)).toEqual({
       kind: "not_forward",
     })
-    expect(stored("<i@x>").resolution).toBe("pending")
+    expect(stored("<i@x>").resolution).toBe("dismissed")
   })
 
   it("accept never sets 'applied', whatever the class", async () => {
@@ -1181,7 +1207,7 @@ describe("I3: accepting and dismissing a suggestion", () => {
     expect(await acceptSuggestion(id2, () => NOW)).toEqual({
       kind: "not_forward",
     })
-    expect(stored().resolution).toBe("pending")
+    expect(stored().resolution).toBe("dismissed")
   })
 
   it("accept sets the first reply for a reply the alias found, clamped, and not for a company match", async () => {
@@ -1546,5 +1572,404 @@ describe("m10: the alias is looked up directly", () => {
     for (let i = 0; i < 6000; i++) db.apps.set(`other${i}`, app(`other${i}`))
     const out = await run(mail(), classifier("interview_invite"))
     expect(out).toMatchObject({ applicationId: ID, how: "alias" })
+  })
+})
+
+// ---------------------------------------------------------------- fix round 2
+
+const spy = (cls = "interview_invite", confidence = 0.8) =>
+  vi.fn(async () => ({
+    class: cls,
+    confidence,
+    source: "llm" as const,
+  })) as unknown as typeof classifyMail & ReturnType<typeof vi.fn>
+
+describe("P5: the model is asked only about mail that matched a packet", () => {
+  it("a personal mail that matched nothing: no model call, no row, a coded skip", async () => {
+    for (const [subject, text] of [
+      ["Your monthly statement is ready", "Your account balance is 42"],
+      ["Appointment reminder", "Dr. Rossi on Tuesday at 10:00"],
+      ["Happy birthday!", "Love, Mum"],
+    ]) {
+      const model = spy()
+      const out = await run(
+        mail({ to: [], subject, text, from: "someone@else.example" }),
+        model,
+      )
+      expect(out).toEqual({ kind: "skipped", reason: "skipped_unrelated" })
+      expect(model).not.toHaveBeenCalled()
+    }
+    expect(db.events.size).toBe(0)
+    expect(db.eventCreates).toEqual([])
+  })
+
+  it("a mail that matched nothing but says it is job mail (a rule hit) is stored, and the model is not asked", async () => {
+    const model = spy()
+    const out = await run(
+      mail({
+        to: [],
+        subject: "We would like to schedule an interview",
+        from: "hr@unknown.example",
+      }),
+      model,
+    )
+    expect(out).toMatchObject({
+      kind: "stored",
+      applicationId: null,
+      how: "none",
+      class: "interview_invite",
+      source: "rules",
+      applied: null,
+    })
+    expect(model).not.toHaveBeenCalled()
+    expect(stored()).toMatchObject({
+      applicationId: null,
+      matchedBy: "none",
+      effect: "none",
+    })
+  })
+
+  it("a mail that matched a packet by its alias may be classified by the model", async () => {
+    const model = spy("interview_invite", 0.8)
+    const out = await run(mail({ subject: "Colloquio" }), model)
+    expect(model).toHaveBeenCalledTimes(1)
+    expect(out).toMatchObject({ kind: "stored", source: "llm" })
+  })
+
+  it("a mail that matched a packet only by its company name may be classified by the model too", async () => {
+    const model = spy()
+    await run(mail({ to: [], subject: "Acme: a colloquio" }), model)
+    expect(model).toHaveBeenCalledTimes(1)
+  })
+
+  it("an alias for a packet that does not exist counts as unmatched: no model", async () => {
+    const model = spy()
+    const out = await run(
+      mail({ to: ["saad+zzzz9999zzzz9999@x.com"], subject: "Hello there" }),
+      model,
+    )
+    expect(out).toEqual({ kind: "skipped", reason: "skipped_unrelated" })
+    expect(model).not.toHaveBeenCalled()
+  })
+
+  it("an unmatched duplicate is still a duplicate, found before anything else", async () => {
+    await run(
+      mail({ to: [], subject: "We would like to schedule an interview" }),
+      spy(),
+    )
+    const model = spy()
+    const again = await run(
+      mail({ to: [], subject: "We would like to schedule an interview" }),
+      model,
+    )
+    expect(again.kind).toBe("duplicate")
+    expect(model).not.toHaveBeenCalled()
+  })
+})
+
+describe("P6: an auto-reply or bulk mail never changes a status by itself", () => {
+  const invite = { subject: "We would like to schedule an interview" }
+
+  it("the headers (passed as auto: true) make a clean invitation a suggestion, and not a reply", async () => {
+    const out = await run(
+      mail({ ...invite, auto: true }),
+      classifier("interview_invite"),
+    )
+    expect(out).toMatchObject({
+      applied: null,
+      suggested: "interview",
+      firstReply: false,
+    })
+    expect((db.apps.get(ID) as App).status).toBe("applied")
+    expect((db.apps.get(ID) as App).firstReplyAt).toBeNull()
+  })
+
+  it("an acknowledgement that is bulk is not recorded as acknowledged by itself either", async () => {
+    const out = await run(
+      mail({ subject: "Thank you for applying", auto: true }),
+      classifier("acknowledgement"),
+    )
+    expect(out).toMatchObject({ applied: null, suggested: "acknowledged" })
+    expect((db.apps.get(ID) as App).status).toBe("applied")
+  })
+
+  it.each([
+    "Automatic reply: Your application",
+    "AUTOMATIC REPLY: hello",
+    "Auto: hello",
+    "auto: hello",
+    "Out of office",
+    "Out of Office: back Monday",
+    "Abwesenheit: bis Montag",
+    "Risposta automatica: assente",
+    "  Automatic reply: padded",
+  ])("a subject that starts with %j is an auto-reply", async (subject) => {
+    const out = await run(
+      mail({
+        subject,
+        text: "To schedule an interview please contact talent@x.example",
+      }),
+      classifier("interview_invite"),
+    )
+    expect(out).toMatchObject({ applied: null, firstReply: false })
+    expect((db.apps.get(ID) as App).status).toBe("applied")
+  })
+
+  it("only the start of the subject counts: 'Re: Out of office policy' is a person", async () => {
+    const out = await run(
+      mail({
+        subject:
+          "Re: Out of office policy: we would like to schedule an interview",
+      }),
+      classifier("interview_invite"),
+    )
+    expect(out).toMatchObject({ applied: "interview" })
+  })
+
+  it("N18 and N19 through the real rules: the out-of-office replies change nothing", async () => {
+    db.apps.set(ID, app(ID))
+    for (const [subject, text] of [
+      [
+        "Automatic reply: Your application",
+        "I am out of the office until 7 January with limited access to email. To schedule an interview or for urgent matters, please contact talent@moneta.example.",
+      ],
+      [
+        "Out of office",
+        "I'm away until Monday. For questions about the coding challenge please write to tech-hiring@moneta.example.",
+      ],
+    ]) {
+      db.events.clear()
+      const out = await run(mail({ subject, text }), realClassify)
+      expect((db.apps.get(ID) as App).status).toBe("applied")
+      expect(out).toMatchObject({ applied: null })
+    }
+  })
+})
+
+describe("Hawk's N-set through the real rules and recordMail: no wrong automatic change", () => {
+  const rows: [string, string, string, string, string | null][] = [
+    [
+      "N2",
+      "Your application to Moneta Labs",
+      "Hi Saad, Thank you for your interest in Moneta Labs! We've received your application for the Backend Engineer position and our team will review it shortly. If your background is a match, we'll reach out to schedule a call.",
+      "applied",
+      "screen",
+    ],
+    [
+      "N5",
+      "Thank you for your application!",
+      "Hi Saad, We have received your application for Backend Engineer and will get back to you as soon as possible. In the meantime, we would like to invite you to join our Talent Community to stay updated.",
+      "acknowledged",
+      null,
+    ],
+    [
+      "N21",
+      "Thank you for applying",
+      "Thank you for applying to Moneta Labs. We would like to invite you to create a candidate profile so you can track the status of your application.",
+      "acknowledged",
+      null,
+    ],
+    [
+      "N34",
+      "Moneta Labs Tech Talks",
+      "We would like to invite you to our webinar on payments at scale this Thursday.",
+      "applied",
+      null,
+    ],
+    [
+      "N32",
+      "Join the Moneta Labs Coding Challenge 2027!",
+      "Our annual coding challenge is open. Win prizes and meet our engineers.",
+      "applied",
+      "assessment",
+    ],
+    [
+      "N11",
+      "Rescheduling your interview",
+      "Hi Saad, unfortunately our interviewer is sick today. We need to reschedule the interview with you; please book a time on calendly that suits you.",
+      "applied",
+      "interview",
+    ],
+    [
+      "N12",
+      "New time for your interview",
+      "We regret the inconvenience, but we have to move your interview with Anna to Thursday. Please confirm the new slot.",
+      "applied",
+      "interview",
+    ],
+    [
+      "N22",
+      "Application received",
+      "Thank you for your application. Unfortunately, due to the high volume of applications, only shortlisted candidates will be contacted.",
+      "applied",
+      "acknowledged",
+    ],
+    [
+      "N25",
+      "Good news",
+      "Hi Saad, after reviewing your profile we decided to move on to the next stage with you: a 45-minute technical conversation. When are you free?",
+      "applied",
+      null,
+    ],
+    [
+      "N26",
+      "We received your application",
+      "Thank you for applying! We review applications on a rolling basis and will let everyone know once the position has been filled.",
+      "acknowledged",
+      null,
+    ],
+    [
+      "N27",
+      "Thank you for applying",
+      "Thank you for applying. If you cannot progress past step 2 of our careers portal, contact support.",
+      "acknowledged",
+      null,
+    ],
+  ]
+  it.each(rows)("%s", async (_id, subject, text, after, suggested) => {
+    db.apps.set(ID, app(ID))
+    const out = await run(mail({ subject, text }), realClassify)
+    expect(out.kind).toBe("stored")
+    expect((db.apps.get(ID) as App).status).toBe(after)
+    if (out.kind === "stored") {
+      expect(out.suggested).toBe(suggested)
+      // None of them is a rejection, and none of them is a first reply.
+      expect(out.class).not.toBe("rejection")
+    }
+  })
+
+  it("the acknowledgements (N22, N26, N27) are not replies: the first reply stays empty and markStale can still see them", async () => {
+    for (const r of rows.filter((r) => ["N22", "N26", "N27"].includes(r[0]))) {
+      db.apps.set(ID, app(ID))
+      db.events.clear()
+      await run(mail({ subject: r[1], text: r[2] }), realClassify)
+      expect((db.apps.get(ID) as App).firstReplyAt, r[0]).toBeNull()
+    }
+  })
+})
+
+describe("m-m: a rejection that also thanks the candidate for applying is not a person's reply", () => {
+  it("a rule-read rejection with an acknowledgement phrase does not set the first reply; one without does", async () => {
+    const a = await run(
+      mail({
+        subject: "Thank you for applying",
+        text: "We are not moving forward with your application.",
+      }),
+      realClassify,
+    )
+    expect(a).toMatchObject({ suggested: "rejected", firstReply: false })
+    expect((db.apps.get(ID) as App).firstReplyAt).toBeNull()
+    db.events.clear()
+    const b = await run(
+      mail({
+        subject: "Your application",
+        text: "We are not moving forward with your application.",
+      }),
+      realClassify,
+    )
+    expect(b).toMatchObject({ suggested: "rejected", firstReply: true })
+  })
+})
+
+describe("m-g: a reply the owner's final status cannot act on is stored as 'late'", () => {
+  it("after the owner's own no_response", async () => {
+    db.apps.set(
+      ID,
+      app(ID, {
+        status: "no_response",
+        appliedAt: day(60),
+        manualStatusAt: day(30),
+      }),
+    )
+    const out = await run(mail(), classifier("interview_invite"))
+    expect(out).toMatchObject({
+      applied: null,
+      suggested: null,
+      lateReply: true,
+    })
+    expect(stored()).toMatchObject({
+      effect: "late",
+      resolution: "none",
+      suggestedStatus: null,
+    })
+  })
+
+  it("after withdrawn", async () => {
+    db.apps.set(ID, app(ID, { status: "withdrawn" }))
+    const out = await run(mail(), classifier("interview_invite"))
+    expect(out).toMatchObject({ lateReply: true })
+    expect(stored().effect).toBe("late")
+  })
+
+  it("not for an acknowledgement, not for a mail that did something, and 'late' never counts as happened", async () => {
+    db.apps.set(ID, app(ID, { status: "withdrawn" }))
+    await run(mail(), classifier("acknowledgement"))
+    expect(stored().effect).toBe("none")
+    db.events.clear()
+    db.apps.set(ID, app(ID, { status: "no_response", appliedAt: day(60) }))
+    await run(mail(), classifier("interview_invite"))
+    expect(stored().effect).toBe("applied")
+  })
+})
+
+describe("m-h: a suggestion the packet has passed is dismissed, and an old company-name one stops blocking markStale", () => {
+  it("accepting a suggestion that is no longer forward resolves it as dismissed", async () => {
+    await run(mail(), classifier("rejection"))
+    const id = stored().id as string
+    db.apps.set(ID, { ...(db.apps.get(ID) as App), status: "offer" })
+    expect(await acceptSuggestion(id, () => NOW)).toEqual({
+      kind: "not_forward",
+    })
+    expect(stored()).toMatchObject({ resolution: "dismissed", resolvedAt: NOW })
+  })
+
+  it("a pending company-name suggestion older than 30 days no longer keeps a packet alive; a recent one, and an alias one, still do", async () => {
+    db.apps.delete(ID)
+    const ev = (
+      n: string,
+      applicationId: string,
+      over: Record<string, unknown>,
+    ) =>
+      db.events.set(n, {
+        id: n,
+        messageId: n,
+        applicationId,
+        class: "other",
+        effect: "suggested",
+        resolution: "pending",
+        matchedBy: "company",
+        receivedAt: day(1),
+        ...over,
+      } as unknown as Event)
+    db.apps.set("old", app("old", { appliedAt: day(90) }))
+    db.apps.set("recent", app("recent", { appliedAt: day(90) }))
+    db.apps.set("alias", app("alias", { appliedAt: day(90) }))
+    ev("e1", "old", { receivedAt: day(45) })
+    ev("e2", "recent", { receivedAt: day(10) })
+    ev("e3", "alias", { receivedAt: day(45), matchedBy: "alias" })
+    expect(await markStale(NOW)).toBe(1)
+    expect((db.apps.get("old") as App).status).toBe("no_response")
+    expect((db.apps.get("recent") as App).status).toBe("applied")
+    expect((db.apps.get("alias") as App).status).toBe("applied")
+  })
+})
+
+describe("m-i: accepting needs a packet that was applied to", () => {
+  it("a suggestion on a packet with no applied date is not accepted", async () => {
+    await run(mail(), classifier("rejection"))
+    const id = stored().id as string
+    db.apps.set(ID, { ...(db.apps.get(ID) as App), appliedAt: null })
+    expect(await acceptSuggestion(id, () => NOW)).toEqual({
+      kind: "no_suggestion",
+    })
+    expect((db.apps.get(ID) as App).status).toBe("applied")
+  })
+})
+
+describe("m-k: a write conflict is a transient error, not a bad mail", () => {
+  it("P2034 is thrown so the sync stops and tries the same message again", async () => {
+    const err = Object.assign(new Error("write conflict"), { code: "P2034" })
+    prismaMock.emailEvent.create.mockRejectedValueOnce(err)
+    await expect(run(mail())).rejects.toBe(err)
   })
 })
