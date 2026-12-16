@@ -43,6 +43,19 @@ const { prisma, db, readiness } = vi.hoisted(() => {
         db.jobs.push(row)
         return { ...row }
       }),
+      updateMany: vi.fn(
+        async ({
+          where,
+          data,
+        }: {
+          where: Record<string, unknown>
+          data: Record<string, unknown>
+        }) => {
+          const rows = db.jobs.filter((r) => matches(r, where))
+          for (const row of rows) Object.assign(row, data)
+          return { count: rows.length }
+        },
+      ),
       update: vi.fn(
         async ({
           where,
@@ -286,90 +299,319 @@ describe("applyFilters: each reason", () => {
   })
 
   describe("location", () => {
-    it("onsite and hybrid need a profile location or country in the location text", () => {
-      for (const remote of ["onsite", "hybrid"] as const) {
-        const p = profile({
-          remote,
+    const italy = profile({
+      remote: "onsite",
+      locations: ["Milan", "Rome", "Turin", "Italy"],
+      countries: ["Italy"],
+    })
+    const scoped = (location: string | null, over: Partial<RawJob> = {}) =>
+      job({ source: "jobspy_indeed", location, ...over })
+    const unscoped = (location: string | null, over: Partial<RawJob> = {}) =>
+      job({ source: "greenhouse", location, ...over })
+
+    describe("scoped rows (the JobSpy query already named the place): only a clear contradiction rejects", () => {
+      it.each([
+        "Milan, Italy",
+        "Milano, LOM, Italy",
+        "Stezzano, LOM, Italy",
+        "Roma",
+        "Torino",
+        "Italia",
+        "Lazio",
+        "Lombardia",
+        "Mapello",
+        "Some Place Nobody Listed",
+        "Europe",
+        "Remote - EU",
+        "Rome, IT",
+        "",
+        null,
+      ])("passes %j", (location) => {
+        expect(verdict(scoped(location), italy).pass).toBe(true)
+      })
+
+      it.each([
+        "Berlin, Germany",
+        "Deutschland",
+        "Munchen",
+        "München",
+        "Amsterdam",
+        "London, UK",
+        "New York, NY",
+        "Remote - US",
+        "USA Only",
+      ])("rejects %j: it names another country", (location) => {
+        expect(verdict(scoped(location), italy)).toEqual({
+          pass: false,
+          reason: "location",
+        })
+      })
+
+      it("passes a place that names the profile country along with another", () => {
+        expect(
+          verdict(scoped("Milan, Italy / Berlin, Germany"), italy).pass,
+        ).toBe(true)
+      })
+
+      it("applies no contradiction rule to a profile without countries", () => {
+        const noCountries = profile({
+          remote: "onsite",
+          locations: ["Milan"],
+          countries: [],
+        })
+        expect(verdict(scoped("Berlin, Germany"), noCountries).pass).toBe(true)
+        expect(verdict(scoped("Remote - US"), noCountries).pass).toBe(true)
+      })
+
+      it("applies no contradiction rule when no profile country is in the table", () => {
+        const odd = profile({
+          remote: "onsite",
+          locations: ["Narnia"],
+          countries: ["Narnia"],
+        })
+        expect(verdict(scoped("Berlin, Germany"), odd).pass).toBe(true)
+      })
+
+      it("works for the EU profile in every local spelling", () => {
+        const eu = profile({
+          remote: "onsite",
+          locations: ["Germany", "Netherlands", "Spain", "Ireland"],
+          countries: ["Germany", "Netherlands", "Spain", "Ireland"],
+        })
+        for (const location of [
+          "Munchen",
+          "Deutschland",
+          "Nederland",
+          "Espana",
+          "Eire",
+          "Dublin",
+          "Koln",
+          "Barcelona",
+        ]) {
+          expect(verdict(scoped(location), eu).pass).toBe(true)
+        }
+        for (const location of [
+          "Roma",
+          "Milano, Italia",
+          "Paris, France",
+          "Wien",
+        ]) {
+          expect(verdict(scoped(location), eu)).toEqual({
+            pass: false,
+            reason: "location",
+          })
+        }
+      })
+    })
+
+    describe("unscoped rows (company boards, Remotive, RemoteOK): need a positive match", () => {
+      it.each([
+        "Milan, Italy",
+        "Milano, LOM, Italy",
+        "Roma",
+        "Rome",
+        "Torino",
+        "Italia",
+        "Lazio",
+        "Lombardia",
+        "Italy",
+        "Stezzano, LOM, Italy",
+        "Europe",
+        "EMEA",
+        "Worldwide",
+        "Anywhere",
+        "Remote - EU",
+        "Milan, Italy / Berlin, Germany",
+        "",
+        null,
+        "   ",
+      ])("passes %j", (location) => {
+        expect(verdict(unscoped(location), italy).pass).toBe(true)
+      })
+
+      it.each([
+        "Berlin, Germany",
+        "Deutschland",
+        "Munchen",
+        "San Francisco, CA",
+        "Some Place Nobody Listed",
+        "Remote - US",
+        "London",
+      ])("rejects %j: no match with the profile's places", (location) => {
+        expect(verdict(unscoped(location), italy)).toEqual({
+          pass: false,
+          reason: "location",
+        })
+      })
+
+      it("matches a profile place the table does not know, as whole words", () => {
+        const local = profile({
+          remote: "onsite",
+          locations: ["Stezzano"],
+          countries: [],
+        })
+        expect(verdict(unscoped("Stezzano, LOM"), local).pass).toBe(true)
+        expect(verdict(unscoped("Stezzanoville"), local).pass).toBe(false)
+      })
+
+      it("uses the profile's locations as well as its countries", () => {
+        const byCity = profile({
+          remote: "onsite",
+          locations: ["Milan"],
+          countries: [],
+        })
+        expect(verdict(unscoped("Roma"), byCity).pass).toBe(true) // Italy through Milan
+        expect(verdict(unscoped("Berlin"), byCity).pass).toBe(false)
+      })
+
+      it("applies no constraint to a profile that lists no place at all", () => {
+        const nowhere = profile({
+          remote: "onsite",
+          locations: [],
+          countries: [],
+        })
+        expect(verdict(unscoped("Berlin"), nowhere).pass).toBe(true)
+      })
+
+      it("treats hybrid like onsite", () => {
+        const hybrid = { ...italy, remote: "hybrid" }
+        expect(verdict(unscoped("Berlin"), hybrid).pass).toBe(false)
+        expect(verdict(unscoped("Roma"), hybrid).pass).toBe(true)
+      })
+    })
+
+    describe("remote profiles and remote jobs", () => {
+      const remote = profile({
+        remote: "remote",
+        locations: [],
+        countries: ["Italy"],
+      })
+
+      it("needs the remote flag or the word 'remote' in the location", () => {
+        expect(
+          verdict(job({ remote: true, location: "Anywhere" }), remote).pass,
+        ).toBe(true)
+        expect(
+          verdict(job({ remote: null, location: "Remote - EMEA" }), remote)
+            .pass,
+        ).toBe(true)
+        expect(
+          verdict(
+            job({ remote: false, location: "Milan, Italy (Remote)" }),
+            remote,
+          ).pass,
+        ).toBe(true)
+        expect(
+          verdict(job({ remote: false, location: "Milan" }), remote),
+        ).toEqual({ pass: false, reason: "location" })
+        expect(
+          verdict(job({ remote: null, location: null }), remote).pass,
+        ).toBe(false)
+      })
+
+      it.each([
+        "Remote - US",
+        "USA Only",
+        "Remote - Germany",
+        "Remote, Canada",
+        "Berlin",
+      ])(
+        "fails %j when the profile lists countries and none is that one",
+        (location) => {
+          for (const source of [
+            "remotive",
+            "remoteok",
+            "greenhouse",
+            "jobspy_indeed",
+          ]) {
+            expect(
+              verdict(job({ source, remote: true, location }), remote),
+            ).toEqual({ pass: false, reason: "location" })
+          }
+        },
+      )
+
+      it.each([
+        "Remote - Italy",
+        "Remote",
+        "Worldwide",
+        "Anywhere",
+        "Remote - EU",
+        "Europe",
+        "EMEA",
+        "Rome",
+        "",
+      ])("passes the remote job %j", (location) => {
+        expect(
+          verdict(job({ source: "remotive", remote: true, location }), remote)
+            .pass,
+        ).toBe(true)
+      })
+
+      it("applies no contradiction rule when the profile lists no countries", () => {
+        const open = profile({ remote: "remote", locations: [], countries: [] })
+        expect(
+          verdict(job({ remote: true, location: "Remote - US" }), open).pass,
+        ).toBe(true)
+        expect(
+          verdict(job({ remote: true, location: "USA Only" }), open).pass,
+        ).toBe(true)
+      })
+
+      it("applies the rule to a remote job under an 'any' profile too", () => {
+        const any = profile({
+          remote: "any",
           locations: ["Milan"],
           countries: ["Italy"],
         })
-        expect(verdict(job({ location: "Milan, Lombardy" }), p).pass).toBe(true)
-        expect(verdict(job({ location: "Rome, ITALY" }), p).pass).toBe(true)
-        expect(verdict(job({ location: "Berlin, Germany" }), p)).toEqual({
-          pass: false,
-          reason: "location",
+        expect(
+          verdict(job({ remote: true, location: "Remote - US" }), any),
+        ).toEqual({ pass: false, reason: "location" })
+        expect(verdict(job({ remote: true, location: "Berlin" }), any)).toEqual(
+          { pass: false, reason: "location" },
+        )
+        expect(
+          verdict(job({ remote: true, location: "Anywhere" }), any).pass,
+        ).toBe(true)
+        expect(
+          verdict(job({ remote: null, location: "Remote - Italy" }), any).pass,
+        ).toBe(true)
+      })
+
+      it("an 'any' profile still needs a place for a job that is not remote", () => {
+        const any = profile({
+          remote: "any",
+          locations: ["Milan"],
+          countries: ["Italy"],
         })
-        expect(verdict(job({ location: null }), p)).toEqual({
-          pass: false,
-          reason: "location",
+        expect(verdict(unscoped("Milan"), any).pass).toBe(true)
+        expect(verdict(unscoped("Berlin"), any).pass).toBe(false)
+        expect(verdict(scoped("Berlin"), any).pass).toBe(false)
+        expect(verdict(scoped("Roma"), any).pass).toBe(true)
+        expect(
+          verdict(
+            job({
+              remote: false,
+              source: "jobspy_indeed",
+              location: "Some Unknown Town",
+            }),
+            any,
+          ).pass,
+        ).toBe(true)
+      })
+
+      it("remote = null is unknown: it never rejects by itself", () => {
+        const any = profile({
+          remote: "any",
+          locations: ["Milan"],
+          countries: ["Italy"],
         })
-      }
-    })
-
-    it("onsite ignores accents and case, and passes when the profile lists no place", () => {
-      const p = profile({
-        remote: "onsite",
-        locations: ["Zürich"],
-        countries: [],
-      })
-      expect(verdict(job({ location: "ZURICH, CH" }), p).pass).toBe(true)
-      expect(
-        verdict(
-          job({ location: "Berlin" }),
-          profile({ remote: "onsite", locations: [], countries: [] }),
-        ).pass,
-      ).toBe(true)
-    })
-
-    it("remote needs the remote flag or the word 'remote' in the location", () => {
-      const p = profile({ remote: "remote" })
-      expect(verdict(job({ remote: true, location: "Anywhere" }), p).pass).toBe(
-        true,
-      )
-      expect(
-        verdict(job({ remote: null, location: "Remote - EMEA" }), p).pass,
-      ).toBe(true)
-      expect(
-        verdict(job({ remote: false, location: "Milan, Italy (Remote)" }), p)
-          .pass,
-      ).toBe(true)
-      expect(verdict(job({ remote: false, location: "Milan" }), p)).toEqual({
-        pass: false,
-        reason: "location",
-      })
-    })
-
-    it("remote = null is unknown, never a reason by itself", () => {
-      const p = profile({ remote: "remote" })
-      expect(
-        verdict(job({ remote: null, location: "REMOTE (US)" }), p).pass,
-      ).toBe(true)
-      expect(verdict(job({ remote: null, location: null }), p).pass).toBe(false) // nothing says remote
-      const any = profile({
-        remote: "any",
-        locations: ["Milan"],
-        countries: ["Italy"],
-      })
-      expect(verdict(job({ remote: null, location: "Milan" }), any).pass).toBe(
-        true,
-      )
-    })
-
-    it("any accepts either a remote job or a job at a profile location", () => {
-      const p = profile({
-        remote: "any",
-        locations: ["Milan"],
-        countries: ["Italy"],
-      })
-      expect(verdict(job({ remote: true, location: "Berlin" }), p).pass).toBe(
-        true,
-      )
-      expect(verdict(job({ remote: false, location: "Milan" }), p).pass).toBe(
-        true,
-      )
-      expect(verdict(job({ remote: false, location: "Berlin" }), p)).toEqual({
-        pass: false,
-        reason: "location",
+        expect(
+          verdict(
+            job({ remote: null, source: "greenhouse", location: "Milan" }),
+            any,
+          ).pass,
+        ).toBe(true)
       })
     })
   })
@@ -447,8 +689,8 @@ describe("applyFilters: each reason", () => {
       queries: ["designer"],
       languages: ["it"],
       remote: "onsite",
-      locations: ["Rome"],
-      countries: [],
+      locations: ["Berlin"],
+      countries: ["Germany"],
       requireSponsorshipSignal: true,
       maxHoursPerWeek: 5,
     })
@@ -1426,5 +1668,641 @@ describe("formatSummary", () => {
     expect(text).toContain("e0")
     expect(text).not.toContain("e39")
     expect(text).toMatch(/more errors/)
+  })
+})
+
+describe("title matching: whole words with a simple suffix allowance", () => {
+  const titled = (title: string, queries: string[]) =>
+    verdict(
+      job({ title }),
+      profile({ queries, remote: "any", locations: [], countries: [] }),
+    )
+
+  it.each([
+    "Intern",
+    "Interns",
+    "Software Intern",
+    "Backend Internship",
+    "Summer Internships 2027",
+    "Engineering Intern (m/f/d)",
+    "intern - backend",
+  ])("a query word 'intern' matches %j", (title) => {
+    expect(titled(title, ["software engineer intern"]).pass).toBe(true)
+  })
+
+  it.each([
+    "International Sales Manager",
+    "Internal Tools Lead",
+    "Internet Marketing",
+  ])("a query word 'intern' does not match %j", (title) => {
+    expect(titled(title, ["intern"])).toEqual({
+      pass: false,
+      reason: "no_title_match",
+    })
+  })
+
+  it.each([
+    ["Engineers wanted", "engineer"],
+    ["Software Engineering Manager", "engineer"],
+    ["Senior Developers", "developer"],
+    ["Data Analysts", "analyst"],
+  ])("%j matches the query word %j (plural and -ing)", (title, word) => {
+    expect(titled(title, [word]).pass).toBe(true)
+  })
+
+  it.each([
+    ["Engineered Systems Sales", "engineer", true], // "-ed" is allowed
+    ["Reengineer Lead", "engineer", false], // a prefix is not a word
+    ["Backend", "back", false],
+    ["Pre-Engineer", "engineer", true], // a hyphen splits words
+  ])("%j with the query word %j gives %s", (title, word, expected) => {
+    expect(titled(title, [word]).pass).toBe(expected)
+  })
+
+  it("matches a query word written as one word against a hyphenated title", () => {
+    expect(titled("Back-End Engineer", ["backend developer"]).pass).toBe(true)
+    expect(titled("Full-Stack Developer", ["fullstack"]).pass).toBe(true)
+    expect(titled("Full Stack Developer", ["fullstack"]).pass).toBe(true)
+  })
+
+  it("is accent- and case-insensitive and splits query and title on punctuation", () => {
+    expect(titled("INGÉNIEUR Backend", ["ingenieur"]).pass).toBe(true)
+    expect(titled("Node.js Developer", ["node.js"]).pass).toBe(true)
+    expect(titled("C++ / Rust Engineer", ["rust"]).pass).toBe(true)
+  })
+
+  it("still ignores query words under 3 letters and an empty list", () => {
+    expect(titled("Chef", ["go", "C"]).pass).toBe(true)
+    expect(titled("Chef", []).pass).toBe(true)
+  })
+})
+
+describe("runDiscovery: a country for every location (R: per-location Indeed country)", () => {
+  const calls = async (over: Record<string, unknown>) => {
+    db.profiles = [searchProfile(over)]
+    const d = deps()
+    await runDiscovery(d)
+    return d.jobspy.mock.calls.map(
+      (c) => c[0] as { location: string; country: string },
+    )
+  }
+
+  it("searches each EU starter location with its own country", async () => {
+    const out = await calls({
+      remote: "onsite",
+      queries: ["backend engineer"],
+      locations: ["Germany", "Netherlands", "Spain", "Ireland"],
+      countries: ["Germany", "Netherlands", "Spain", "Ireland"],
+    })
+    expect(out.map((c) => [c.location, c.country])).toEqual([
+      ["Germany", "germany"],
+      ["Netherlands", "netherlands"],
+      ["Spain", "spain"],
+      ["Ireland", "ireland"],
+    ])
+  })
+
+  it("reads a city or a local name through the table", async () => {
+    const out = await calls({
+      queries: ["intern"],
+      locations: [
+        "Milan",
+        "Roma",
+        "Munchen",
+        "Wien",
+        "Barcelona",
+        "Dublin, Ireland",
+      ],
+      countries: ["Italy", "Germany"],
+    })
+    expect(out.map((c) => c.country)).toEqual([
+      "italy",
+      "italy",
+      "germany",
+      "austria",
+      "spain",
+      "ireland",
+    ])
+  })
+
+  it("falls back to the first profile country for a location the table does not know", async () => {
+    const out = await calls({
+      queries: ["intern"],
+      locations: ["Stezzano", "Springfield"],
+      countries: ["Italy", "Germany"],
+    })
+    expect(out.map((c) => c.country)).toEqual(["italy", "italy"])
+  })
+
+  it("falls back to 'worldwide' when neither the location nor the profile names a country", async () => {
+    const out = await calls({
+      queries: ["intern"],
+      locations: ["Anywhere"],
+      countries: [],
+    })
+    expect(out.map((c) => c.country)).toEqual(["worldwide"])
+  })
+
+  it("keeps the italy starter on Italy for all four of its locations", async () => {
+    const out = await calls({
+      queries: ["software engineer intern"],
+      locations: ["Milan", "Rome", "Turin", "Italy"],
+      countries: ["Italy"],
+    })
+    expect(out.map((c) => c.country)).toEqual([
+      "italy",
+      "italy",
+      "italy",
+      "italy",
+    ])
+  })
+
+  it("only sends countries the sidecar accepts", async () => {
+    const out = await calls({
+      queries: ["x1"],
+      locations: [
+        "London",
+        "New York",
+        "Zurich",
+        "Amsterdam",
+        "Berlin",
+        "Paris",
+        "Lisbon",
+        "Warsaw",
+        "Brussels",
+        "Vienna",
+      ],
+      countries: [],
+    })
+    for (const c of out) expect(c.country).toMatch(/^[a-z][a-z /]{1,29}$/)
+    expect(out.map((c) => c.country)).toEqual([
+      "united kingdom",
+      "usa",
+      "switzerland",
+      "netherlands",
+      "germany",
+      "france",
+      "portugal",
+      "poland",
+      "belgium",
+      "austria",
+    ])
+  })
+})
+
+describe("runDiscovery: scoped and unscoped sources end to end", () => {
+  it("stores Indeed rows in local names and filters board rows with no match", async () => {
+    db.profiles = [
+      searchProfile({
+        remote: "onsite",
+        locations: ["Milan", "Rome", "Turin"],
+        countries: ["Italy"],
+        queries: ["engineer"],
+      }),
+    ]
+    db.portals = [
+      { ats: "greenhouse", slug: "acme", company: "Acme", enabled: true },
+    ]
+    const indeed = (id: string, location: string) =>
+      raw({
+        source: "jobspy_indeed",
+        externalId: `indeed:${id}`,
+        company: `Co ${id}`,
+        title: "Software Engineer",
+        location,
+      })
+    const board = (id: string, location: string) =>
+      raw({
+        source: "greenhouse",
+        externalId: `greenhouse:${id}`,
+        company: `Bd ${id}`,
+        title: "Software Engineer",
+        location,
+      })
+    const d = deps({
+      jobspy: vi.fn(async () =>
+        ok([
+          indeed("roma", "Roma, LAZ, Italia"),
+          indeed("torino", "Torino"),
+          indeed("lombardia", "Lombardia"),
+          indeed("lazio", "Lazio"),
+          indeed("stezzano", "Stezzano, LOM, Italy"),
+          indeed("berlin", "Berlin, BE, Germany"),
+        ]),
+      ),
+      board: vi.fn(async () =>
+        ok([
+          board("milan", "Milan"),
+          board("roma", "Roma"),
+          board("unknown", "Somewhere"),
+          board("berlin", "Berlin, Germany"),
+          board("empty", ""),
+        ]),
+      ),
+    })
+    const [p] = (await runDiscovery(d)).profiles
+    const status = Object.fromEntries(
+      db.jobs.map((r) => [r.externalId, r.status]),
+    )
+    expect(status).toEqual({
+      "indeed:roma": "new",
+      "indeed:torino": "new",
+      "indeed:lombardia": "new",
+      "indeed:lazio": "new",
+      "indeed:stezzano": "new",
+      "indeed:berlin": "filtered_out",
+      "greenhouse:milan": "new",
+      "greenhouse:roma": "new",
+      "greenhouse:unknown": "filtered_out",
+      "greenhouse:berlin": "filtered_out",
+      "greenhouse:empty": "new",
+    })
+    expect(p.filteredOut).toEqual({ location: 3 })
+  })
+})
+
+describe("runDiscovery: duplicates must agree on where the job is", () => {
+  const posting = (over: Partial<RawJob>) =>
+    raw({ company: "Acme", title: "Backend Engineer", ...over })
+
+  const anyProfile = (over: Record<string, unknown> = {}) =>
+    searchProfile({
+      remote: "any",
+      locations: ["Milan"], // one search, so the mocked sidecar answers once
+      countries: ["Italy", "Germany"],
+      ...over,
+    })
+
+  it("keeps the same title at the same company in Berlin and then in Milan as two rows", async () => {
+    db.profiles = [anyProfile()]
+    db.portals = [
+      { ats: "greenhouse", slug: "acme", company: "Acme", enabled: true },
+    ]
+    const d = deps({
+      jobspy: vi.fn(async () =>
+        ok([
+          posting({ externalId: "indeed:berlin", location: "Berlin, Germany" }),
+        ]),
+      ),
+      board: vi.fn(async () =>
+        ok([
+          posting({
+            source: "greenhouse",
+            externalId: "greenhouse:milan",
+            location: "Milan, Italy",
+          }),
+        ]),
+      ),
+    })
+    const [p] = (await runDiscovery(d)).profiles
+    expect(db.jobs.map((r) => [r.externalId, r.location])).toEqual([
+      ["indeed:berlin", "Berlin, Germany"],
+      ["greenhouse:milan", "Milan, Italy"],
+    ])
+    expect(p).toMatchObject({ created: 2, duplicates: 0 })
+    expect(db.jobs.map((r) => r.seenCount)).toEqual([1, 1])
+  })
+
+  it("keeps them apart in the other order too (Milan first, then Berlin)", async () => {
+    db.profiles = [anyProfile()]
+    db.portals = [
+      { ats: "greenhouse", slug: "acme", company: "Acme", enabled: true },
+    ]
+    const d = deps({
+      jobspy: vi.fn(async () =>
+        ok([posting({ externalId: "indeed:milan", location: "Milan, Italy" })]),
+      ),
+      board: vi.fn(async () =>
+        ok([
+          posting({
+            source: "greenhouse",
+            externalId: "greenhouse:berlin",
+            location: "Berlin, Germany",
+          }),
+        ]),
+      ),
+    })
+    await runDiscovery(d)
+    expect(db.jobs).toHaveLength(2)
+  })
+
+  it("merges the same job in the same place, whatever the spelling", async () => {
+    db.profiles = [anyProfile()]
+    db.portals = [
+      { ats: "greenhouse", slug: "acme", company: "Acme", enabled: true },
+    ]
+    const d = deps({
+      jobspy: vi.fn(async () =>
+        ok([
+          posting({
+            externalId: "indeed:1",
+            location: "Milano, LOM, Italy",
+            applyUrl: null,
+          }),
+        ]),
+      ),
+      board: vi.fn(async () =>
+        ok([
+          posting({
+            source: "greenhouse",
+            externalId: "greenhouse:1",
+            location: "Milan",
+            applyUrl: "https://boards.greenhouse.io/acme/jobs/1",
+          }),
+        ]),
+      ),
+    })
+    const [p] = (await runDiscovery(d)).profiles
+    expect(db.jobs).toHaveLength(1)
+    expect(db.jobs[0]).toMatchObject({
+      seenCount: 2,
+      applyUrl: "https://boards.greenhouse.io/acme/jobs/1",
+    })
+    expect(p).toMatchObject({ created: 1, duplicates: 1 })
+  })
+
+  it.each([
+    ["an empty location", ""],
+    ["no location", null],
+    ["a remote location", "Remote"],
+  ])("merges with a posting that has %s", async (_label, location) => {
+    db.profiles = [anyProfile()]
+    db.portals = [
+      { ats: "greenhouse", slug: "acme", company: "Acme", enabled: true },
+    ]
+    const d = deps({
+      jobspy: vi.fn(async () =>
+        ok([posting({ externalId: "indeed:1", location: "Berlin, Germany" })]),
+      ),
+      board: vi.fn(async () =>
+        ok([
+          posting({
+            source: "greenhouse",
+            externalId: "greenhouse:1",
+            location,
+          }),
+        ]),
+      ),
+    })
+    await runDiscovery(d)
+    expect(db.jobs).toHaveLength(1)
+    expect(db.jobs[0].seenCount).toBe(2)
+  })
+
+  it("merges with a posting whose remote flag is true", async () => {
+    db.profiles = [anyProfile()]
+    db.portals = [
+      { ats: "greenhouse", slug: "acme", company: "Acme", enabled: true },
+    ]
+    const d = deps({
+      jobspy: vi.fn(async () =>
+        ok([posting({ externalId: "indeed:1", location: "Berlin, Germany" })]),
+      ),
+      board: vi.fn(async () =>
+        ok([
+          posting({
+            source: "greenhouse",
+            externalId: "greenhouse:1",
+            location: "Anywhere",
+            remote: true,
+          }),
+        ]),
+      ),
+    })
+    await runDiscovery(d)
+    expect(db.jobs).toHaveLength(1)
+  })
+
+  it("matches the right one of several same-key rows in different places", async () => {
+    db.profiles = [anyProfile()]
+    db.portals = [
+      { ats: "greenhouse", slug: "acme", company: "Acme", enabled: true },
+    ]
+    const d = deps({
+      jobspy: vi.fn(async () =>
+        ok([
+          posting({ externalId: "indeed:berlin", location: "Berlin, Germany" }),
+          posting({ externalId: "indeed:milan", location: "Milan, Italy" }),
+        ]),
+      ),
+      board: vi.fn(async () =>
+        ok([
+          posting({
+            source: "greenhouse",
+            externalId: "greenhouse:milan",
+            location: "Milano",
+          }),
+        ]),
+      ),
+    })
+    await runDiscovery(d)
+    const byId = Object.fromEntries(
+      db.jobs.map((r) => [r.externalId, r.seenCount]),
+    )
+    expect(byId).toEqual({ "indeed:berlin": 1, "indeed:milan": 2 })
+  })
+
+  it("does not change a second run's result", async () => {
+    db.profiles = [anyProfile()]
+    const make = () =>
+      deps({
+        jobspy: vi.fn(async () =>
+          ok([
+            posting({
+              externalId: "indeed:berlin",
+              location: "Berlin, Germany",
+            }),
+            posting({ externalId: "indeed:milan", location: "Milan, Italy" }),
+          ]),
+        ),
+      })
+    await runDiscovery(make())
+    const before = JSON.stringify(db.jobs)
+    await runDiscovery(make())
+    expect(JSON.stringify(db.jobs)).toBe(before)
+  })
+})
+
+describe("runDiscovery: re-qualification judges the stored row and never touches other statuses", () => {
+  const stored = (over: Record<string, unknown> = {}) =>
+    ({
+      id: "r1",
+      source: "jobspy_indeed",
+      externalId: "indeed:1",
+      url: "https://it.indeed.com/viewjob?jk=1",
+      applyUrl: null,
+      company: "Acme",
+      title: "Backend Engineer",
+      location: "Milan, Italy",
+      remote: false,
+      description: LONG,
+      postedAt: null,
+      dedupeKey: "acme|backend engineer",
+      status: "filtered_out",
+      filterReason: "location",
+      searchProfileId: "old",
+      seenCount: 1,
+      ...over,
+    }) as unknown as Row
+
+  it("uses the stored row's own data, not the new copy's", async () => {
+    db.jobs = [
+      stored({ description: "too short", filterReason: "no_description" }),
+    ]
+    // The new copy of the same job (another id) is long enough to pass, but the stored row is not.
+    const d = deps({
+      jobspy: vi.fn(async () => ok([raw({ externalId: "indeed:2" })])),
+    })
+    const [p] = (await runDiscovery(d)).profiles
+    expect(p).toMatchObject({ created: 0, duplicates: 1, requalified: 0 })
+    expect(db.jobs).toHaveLength(1)
+    expect(db.jobs[0]).toMatchObject({
+      status: "filtered_out",
+      filterReason: "no_description",
+      searchProfileId: "old",
+    })
+  })
+
+  it("re-qualifies a stored row that passes on its own data, whatever the new copy looks like", async () => {
+    db.jobs = [stored()]
+    // The new copy is in another country, so judging it would reject; the stored Milan row passes.
+    const d = deps({
+      jobspy: vi.fn(async () =>
+        ok([
+          raw({
+            externalId: "indeed:2",
+            location: "Milan, Italy",
+            description: LONG,
+          }),
+        ]),
+      ),
+    })
+    const [p] = (await runDiscovery(d)).profiles
+    expect(p.requalified).toBe(1)
+    expect(db.jobs[0]).toMatchObject({
+      status: "new",
+      filterReason: null,
+      searchProfileId: "sp1",
+    })
+  })
+
+  it("updates with updateMany guarded by status = filtered_out", async () => {
+    db.jobs = [stored()]
+    await runDiscovery(
+      deps({
+        jobspy: vi.fn(async () => ok([raw({ externalId: "indeed:1" })])),
+      }),
+    )
+    expect(prisma.jobPosting.updateMany).toHaveBeenCalledWith({
+      where: { id: "r1", status: "filtered_out" },
+      data: { status: "new", filterReason: null, searchProfileId: "sp1" },
+    })
+  })
+
+  it.each(["dismissed", "applied", "scored", "shortlisted", "new"])(
+    "never changes a row that is %s",
+    async (status) => {
+      db.jobs = [stored({ status, filterReason: null })]
+      const d = deps({
+        jobspy: vi.fn(async () =>
+          ok([
+            raw({ externalId: "indeed:1" }),
+            raw({ externalId: "indeed:2" }),
+          ]),
+        ),
+      })
+      const [p] = (await runDiscovery(d)).profiles
+      expect(p.requalified).toBe(0)
+      expect(db.jobs[0]).toMatchObject({ status, searchProfileId: "old" })
+      expect(prisma.jobPosting.updateMany).not.toHaveBeenCalled()
+    },
+  )
+
+  describe.each(["dismissed", "applied", "scored", "shortlisted"])(
+    "a row the user moved to %s while discovery was running",
+    (status) => {
+      const seen = () =>
+        deps({
+          jobspy: vi.fn(async () => ok([raw({ externalId: "indeed:1" })])),
+        })
+
+      it("is left alone when it changes right after the batch read", async () => {
+        db.jobs = [stored()]
+        const original = prisma.jobPosting.findMany.getMockImplementation()
+        prisma.jobPosting.findMany.mockImplementationOnce(async (args) => {
+          const rows = original ? await original(args) : []
+          db.jobs[0].status = status // the batch saw filtered_out; now it changes
+          return rows
+        })
+        const [p] = (await runDiscovery(seen())).profiles
+        expect(p.requalified).toBe(0)
+        expect(db.jobs[0]).toMatchObject({ status, searchProfileId: "old" })
+      })
+
+      it("is left alone when it changes after the row is loaded, before the update", async () => {
+        db.jobs = [stored()]
+        prisma.jobPosting.findFirst.mockImplementationOnce(async () => {
+          const copy = { ...db.jobs[0] }
+          db.jobs[0].status = status // the loaded copy says filtered_out; the table now differs
+          return copy
+        })
+        const [p] = (await runDiscovery(seen())).profiles
+        expect(p.requalified).toBe(0)
+        expect(prisma.jobPosting.updateMany).toHaveBeenCalledTimes(1) // tried, matched nothing
+        expect(db.jobs[0]).toMatchObject({ status, searchProfileId: "old" })
+      })
+
+      it("is left alone through the dedupe-key path too", async () => {
+        db.jobs = [stored()]
+        const original = prisma.jobPosting.findMany.getMockImplementation()
+        prisma.jobPosting.findMany.mockImplementation(async (args) => {
+          const rows = original ? await original(args) : []
+          if ((args as { where: { dedupeKey?: string } }).where.dedupeKey)
+            db.jobs[0].status = status
+          return rows
+        })
+        try {
+          const [p] = (
+            await runDiscovery(
+              deps({
+                jobspy: vi.fn(async () =>
+                  ok([raw({ externalId: "indeed:2" })]),
+                ),
+              }),
+            )
+          ).profiles
+          expect(p.requalified).toBe(0)
+          expect(db.jobs[0]).toMatchObject({ status, searchProfileId: "old" })
+        } finally {
+          prisma.jobPosting.findMany.mockImplementation(original as never)
+        }
+      })
+    },
+  )
+
+  it("does not count a re-qualification that did not happen", async () => {
+    db.jobs = [stored()]
+    prisma.jobPosting.updateMany.mockResolvedValueOnce({ count: 0 })
+    const [p] = (
+      await runDiscovery(
+        deps({
+          jobspy: vi.fn(async () => ok([raw({ externalId: "indeed:1" })])),
+        }),
+      )
+    ).profiles
+    expect(p.requalified).toBe(0)
+  })
+
+  it("a row that fails the profile's filters stays filtered out", async () => {
+    db.jobs = [stored({ location: "Berlin, Germany", source: "greenhouse" })]
+    const [p] = (
+      await runDiscovery(
+        deps({
+          jobspy: vi.fn(async () => ok([raw({ externalId: "indeed:1" })])),
+        }),
+      )
+    ).profiles
+    expect(p.requalified).toBe(0)
+    expect(db.jobs[0].status).toBe("filtered_out")
   })
 })

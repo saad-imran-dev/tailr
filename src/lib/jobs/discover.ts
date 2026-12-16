@@ -10,6 +10,16 @@ import {
   detectLanguage,
   detectSponsorship,
 } from "./detect"
+import {
+  countriesIn,
+  fold,
+  hasBroadScope,
+  indeedCountry,
+  locationsAgree,
+  placeCodes,
+  placeMatches,
+  words,
+} from "./geo"
 import { fetchBoard } from "./sources/ats"
 import { searchJobspy } from "./sources/jobspy"
 import { fetchRemoteOk, fetchRemotive } from "./sources/remote"
@@ -65,13 +75,6 @@ export type FilterProfile = Pick<
 
 export type FilterVerdict = { pass: true } | { pass: false; reason: string }
 
-// Lower-case, accent-free text, so "Zürich" meets "ZURICH".
-const fold = (s: string) =>
-  s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase()
-const words = (s: string) =>
-  fold(s)
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim()
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 function keywordPattern(keyword: string): RegExp | null {
@@ -79,6 +82,56 @@ function keywordPattern(keyword: string): RegExp | null {
   if (!kw) return null
   const body = kw.split(/\s+/).map(escapeRegex).join("\\s+")
   return new RegExp(`(?<![\\p{L}\\p{N}])${body}(?![\\p{L}\\p{N}])`, "u")
+}
+
+// A query word matches a title word that is the same word with a plural,
+// "-ing", "-ed" or "-ship(s)" ending. Two neighbouring title words also count
+// joined, so the query "backend" finds "Back-End".
+const TITLE_SUFFIXES = new Set(["", "s", "es", "ed", "ing", "ship", "ships"])
+
+function titleHasQueryWord(title: string, queryWords: string[]): boolean {
+  const parts = words(title).split(" ").filter(Boolean)
+  const candidates = [...parts, ...parts.slice(1).map((w, i) => parts[i] + w)]
+  return candidates.some((t) =>
+    queryWords.some(
+      (q) => t.startsWith(q) && TITLE_SUFFIXES.has(t.slice(q.length)),
+    ),
+  )
+}
+
+// Rows from the JobSpy sidecar come from a search that already named the
+// location and country; boards, Remotive and RemoteOK list everything.
+const isScoped = (job: NormalizedJob) => job.source.startsWith("jobspy")
+
+// Whether the job's place fits the profile. Remote = null is unknown, never a
+// reason by itself.
+//  - A scoped row is rejected only when its location clearly names a different
+//    country than every profile country; text the table cannot read passes.
+//  - An unscoped row needs a positive match with the profile's countries or
+//    locations (Europe, EU, EMEA and Worldwide text, and an empty location, pass).
+//  - The contradiction rule applies to remote jobs too ("Remote - US" fails a
+//    profile that lists countries and none is the US); a profile without
+//    countries applies none.
+function locationOk(job: NormalizedJob, p: FilterProfile): boolean {
+  const location = job.location ?? ""
+  const named = countriesIn(location)
+  const broad = hasBroadScope(location)
+  const countryCodes = placeCodes(p.countries)
+  const contradicts =
+    countryCodes.size > 0 &&
+    named.size > 0 &&
+    !broad &&
+    ![...named].some((c) => countryCodes.has(c))
+  const isRemote = job.remote === true || fold(location).includes("remote")
+
+  if (p.remote === "remote") return isRemote && !contradicts
+  if (p.remote === "any" && isRemote) return !contradicts
+  if (isScoped(job)) return !contradicts
+
+  const terms = [...p.locations, ...p.countries].filter((t) => t.trim())
+  if (terms.length === 0 || location.trim() === "" || broad) return true
+  const wanted = new Set([...countryCodes, ...placeCodes(p.locations)])
+  return [...named].some((c) => wanted.has(c)) || placeMatches(location, terms)
 }
 
 export function applyFilters(
@@ -102,39 +155,23 @@ export function applyFilters(
     if (keywordPattern(keyword)?.test(haystack)) return fail("excluded_keyword")
   }
 
-  // The title must hold a word (3+ letters) of some query. A profile with no
-  // usable query words does not filter by title.
+  // The title must hold a word (3+ letters) of some query, as a whole word:
+  // "intern" matches Intern, Interns and Internship but not International. A
+  // profile with no usable query words does not filter by title.
   const queryWords = p.queries.flatMap((q) =>
     words(q)
       .split(" ")
       .filter((w) => w.length >= 3),
   )
-  if (queryWords.length > 0) {
-    const title = fold(job.title)
-    if (!queryWords.some((w) => title.includes(w)))
-      return fail("no_title_match")
+  if (queryWords.length > 0 && !titleHasQueryWord(job.title, queryWords)) {
+    return fail("no_title_match")
   }
 
   if (job.language !== "unknown" && !p.languages.includes(job.language)) {
     return fail("language")
   }
 
-  // "remote = null" is unknown, not "not remote": only the flag being true or
-  // the word in the location text counts as remote, and null alone never rejects.
-  const location = fold(job.location ?? "")
-  const places = [...p.locations, ...p.countries]
-    .map(fold)
-    .filter((t) => t.trim())
-  const atPlace =
-    places.length === 0 || places.some((t) => location.includes(t.trim()))
-  const isRemote = job.remote === true || location.includes("remote")
-  const locationOk =
-    p.remote === "remote"
-      ? isRemote
-      : p.remote === "any"
-        ? isRemote || atPlace
-        : atPlace // onsite and hybrid
-  if (!locationOk) return fail("location")
+  if (!locationOk(job, p)) return fail("location")
 
   const needsSponsorship = /^\s*yes/i.test(p.workRightsNeedsSponsorship ?? "")
   if (
@@ -173,9 +210,19 @@ export function parseJobspySites(value: string | undefined): JobspySite[] {
   return sites.length > 0 ? sites : ["indeed"]
 }
 
-// Indeed takes a lower-case country name; "worldwide" when the profile gives none.
-function jobspyCountry(countries: string[]): string {
+// The Indeed country for one search location: the country the location names
+// (through the table, so "Munchen" is Germany and "Roma" is Italy), else the
+// profile's first country, else "worldwide".
+function jobspyCountry(location: string, countries: string[]): string {
+  for (const code of countriesIn(location)) {
+    const name = indeedCountry(code)
+    if (name) return name
+  }
   for (const c of countries) {
+    for (const code of countriesIn(c)) {
+      const name = indeedCountry(code)
+      if (name) return name
+    }
     const name = fold(c).trim()
     if (/^[a-z][a-z /]{1,29}$/.test(name)) return name
   }
@@ -346,7 +393,7 @@ async function run(deps: DiscoveryDeps): Promise<DiscoverySummary> {
           const q = {
             searchTerm: query,
             location,
-            country: jobspyCountry(p.countries),
+            country: jobspyCountry(location, p.countries),
             remote: p.remote === "remote",
             sites,
             resultsWanted: 30,
@@ -382,6 +429,9 @@ async function run(deps: DiscoveryDeps): Promise<DiscoverySummary> {
 
 type KnownJobs = Map<string, { id: string; status: string } | null>
 type ProfileStats = DiscoverySummary["profiles"][number]
+type StoredJob = NonNullable<
+  Awaited<ReturnType<typeof prisma.jobPosting.findFirst>>
+>
 
 async function ingestJobs(
   jobs: RawJob[],
@@ -408,6 +458,31 @@ async function ingestJobs(
       ? applyFilters(normalizeJob(raw), p)
       : { pass: false, reason: "invalid_job" }
 
+  // A stored row is judged on its own data, never on a newer copy of the job.
+  const rowToRaw = (row: StoredJob): RawJob => ({
+    source: row.source,
+    externalId: row.externalId,
+    url: row.url,
+    applyUrl: row.applyUrl,
+    company: row.company,
+    title: row.title,
+    location: row.location,
+    remote: row.remote,
+    description: row.description,
+    postedAt: row.postedAt,
+    salary: null,
+  })
+
+  // Only a row that is still filtered_out can change: a job the user has since
+  // dismissed, scored, shortlisted or applied to is never touched.
+  const requalify = async (id: string): Promise<boolean> => {
+    const { count } = await prisma.jobPosting.updateMany({
+      where: { id, status: "filtered_out" },
+      data: { status: "new", filterReason: null, searchProfileId: p.id },
+    })
+    return count === 1
+  }
+
   for (const raw of jobs) {
     if (!raw.externalId) continue
     stats.fetched++
@@ -417,13 +492,18 @@ async function ingestJobs(
     if (known.has(raw.externalId)) {
       stats.duplicates++
       const row = known.get(raw.externalId)
-      if (row?.status === "filtered_out" && judge(raw).pass) {
-        await prisma.jobPosting.update({
+      if (row?.status === "filtered_out") {
+        const stored = await prisma.jobPosting.findFirst({
           where: { id: row.id },
-          data: { status: "new", filterReason: null, searchProfileId: p.id },
         })
-        row.status = "new"
-        stats.requalified++
+        if (
+          stored?.status === "filtered_out" &&
+          judge(rowToRaw(stored)).pass &&
+          (await requalify(row.id))
+        ) {
+          row.status = "new"
+          stats.requalified++
+        }
       }
       continue
     }
@@ -433,11 +513,15 @@ async function ingestJobs(
     const verdict = judge(raw)
     const applyUrl = isHttpUrl(raw.applyUrl) ? raw.applyUrl : null
 
-    // The same job from another source.
-    const same = await prisma.jobPosting.findFirst({
+    // The same job from another source: same company and title, and the place
+    // agrees (the same title in Berlin and in Milan is two jobs).
+    const sameKey = await prisma.jobPosting.findMany({
       where: { dedupeKey: job.dedupeKey, status: { not: "dismissed" } },
       orderBy: { fetchedAt: "asc" },
     })
+    const same = sameKey.find((row) =>
+      locationsAgree(row.location, job.location, row.remote, job.remote),
+    )
     if (same) {
       stats.duplicates++
       const update: Record<string, unknown> = {}
@@ -445,16 +529,17 @@ async function ingestJobs(
       // discovery again never inflates seenCount into a false ghost signal.
       if (createdThisRun.has(same.id)) update.seenCount = { increment: 1 }
       if (!same.applyUrl && applyUrl) update.applyUrl = applyUrl
-      if (same.status === "filtered_out" && verdict.pass) {
-        update.status = "new"
-        update.filterReason = null
-        update.searchProfileId = p.id
+      if (Object.keys(update).length > 0) {
+        await prisma.jobPosting.update({ where: { id: same.id }, data: update })
+      }
+      if (
+        same.status === "filtered_out" &&
+        judge(rowToRaw(same)).pass &&
+        (await requalify(same.id))
+      ) {
         stats.requalified++
         for (const row of known.values())
           if (row?.id === same.id) row.status = "new"
-      }
-      if (Object.keys(update).length > 0) {
-        await prisma.jobPosting.update({ where: { id: same.id }, data: update })
       }
       continue
     }
