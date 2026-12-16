@@ -1,5 +1,13 @@
 "use client"
 
+import {
+  type CardState,
+  type Intent,
+  decisionBody,
+  finishDecision,
+  initialCard,
+  startDecision,
+} from "@/lib/candidates/decision"
 import type { Candidate } from "@/lib/candidates/draft"
 import {
   type ReviewTargets,
@@ -7,7 +15,7 @@ import {
   suggestTarget,
 } from "@/lib/candidates/review"
 import type { CandidatesFile } from "@/lib/candidates/store"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 
 type Loaded = { file: CandidatesFile | null; targets: ReviewTargets }
 
@@ -15,6 +23,8 @@ export default function CandidatesPage() {
   const [data, setData] = useState<Loaded | null>(null)
   const [error, setError] = useState("")
   const [loading, setLoading] = useState(true)
+  // Cards put away for this session only: nothing is changed in the data.
+  const [hidden, setHidden] = useState<Set<string>>(new Set())
 
   async function load() {
     setLoading(true)
@@ -54,6 +64,10 @@ export default function CandidatesPage() {
     )
   }
 
+  function hideCandidate(id: string) {
+    setHidden((prev) => new Set(prev).add(id))
+  }
+
   if (loading) return <p>Loading…</p>
   if (error) return <p className="text-sm text-red-600">{error}</p>
   if (!data) return null
@@ -74,6 +88,8 @@ export default function CandidatesPage() {
   }
 
   const { file, targets } = data
+  const visible = file.candidates.filter((c) => !hidden.has(c.id))
+  const hiddenCount = file.candidates.length - visible.length
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-bold">Candidates</h1>
@@ -120,22 +136,27 @@ export default function CandidatesPage() {
       )}
 
       <section className="space-y-4">
-        <h2 className="font-semibold text-lg">
-          {file.candidates.length} to review
-        </h2>
-        {file.candidates.length === 0 && (
+        <h2 className="font-semibold text-lg">{visible.length} to review</h2>
+        {hiddenCount > 0 && (
+          <p className="text-sm text-gray-500">
+            {hiddenCount} hidden for this session. Reload the page to see them
+            again.
+          </p>
+        )}
+        {visible.length === 0 && hiddenCount === 0 && (
           <p className="text-sm text-gray-500">
             Nothing left to review. Run{" "}
             <code className="bg-gray-100 px-1">npm run gen:candidates</code> for
             a fresh set.
           </p>
         )}
-        {file.candidates.map((c) => (
+        {visible.map((c) => (
           <CandidateCard
             key={c.id}
             candidate={c}
             targets={targets}
             onDecided={() => removeCandidate(c.id)}
+            onHide={() => hideCandidate(c.id)}
           />
         ))}
       </section>
@@ -147,10 +168,12 @@ function CandidateCard({
   candidate,
   targets,
   onDecided,
+  onHide,
 }: {
   candidate: Candidate
   targets: ReviewTargets
   onDecided: () => void
+  onHide: () => void
 }) {
   const [text, setText] = useState(candidate.text)
   // The skills field keeps exactly what is typed (commas and spaces included)
@@ -161,43 +184,47 @@ function CandidateCard({
     const t = suggestTarget(candidate.suggestedTarget, targets)
     return t ? `${t.kind}:${t.id}` : ""
   })
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState("")
+  // The decision state lives in a ref as well as in state: a second click in
+  // the same moment reads the ref, which already says "saving", so it cannot send
+  // a second request (and so cannot create a second bullet).
+  const stateRef = useRef<CardState>(initialCard)
+  const [card, setCard] = useState<CardState>(initialCard)
+  function setState(next: CardState) {
+    stateRef.current = next
+    setCard(next)
+  }
+  const busy = card.phase === "saving"
 
-  async function decide(action: "accept" | "reject") {
-    setBusy(true)
-    setError("")
+  async function decide(intent: Intent) {
+    const started = startDecision(stateRef.current, intent)
+    if (!started) return
+    setState(started.state)
     const [kind, id] = target.split(":")
-    const body =
-      action === "accept"
-        ? {
-            id: candidate.id,
-            action,
-            text,
-            skills: parseSkillsField(skillsText),
-            metric: metric.trim() ? metric : null,
-            target: { kind, id },
-          }
-        : { id: candidate.id, action }
+    const body = decisionBody(intent, candidate.id, {
+      text,
+      skills: parseSkillsField(skillsText),
+      metric: metric.trim() ? metric : null,
+      target: { kind, id },
+    })
+    let status: number | null = null
+    let error: string | undefined
     try {
       const res = await fetch("/api/candidates/decide", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
       })
-      if (res.ok) {
-        onDecided()
-        return
+      status = res.status
+      if (!res.ok) {
+        const result = await res.json().catch(() => ({}))
+        error = typeof result.error === "string" ? result.error : undefined
       }
-      const result = await res.json().catch(() => ({}))
-      setError(result.error ?? "Could not save the decision")
-      // Already decided elsewhere (another tab): it is gone from the list.
-      if (res.status === 409) onDecided()
     } catch {
-      setError("Could not save the decision")
-    } finally {
-      setBusy(false)
+      // no answer: status stays null
     }
+    const next = finishDecision(stateRef.current, intent, { status, error })
+    setState(next)
+    if (next.phase === "done") onDecided()
   }
 
   return (
@@ -290,21 +317,45 @@ function CandidateCard({
         </div>
       )}
 
-      {error && <p className="text-sm text-red-600">{error}</p>}
+      {card.error && <p className="text-sm text-red-600">{card.error}</p>}
       <div className="flex gap-2">
+        {/* A bullet exists whose decision is not saved: only a retry, also while it runs */}
+        {card.bulletCreated ? (
+          <button
+            type="button"
+            className={btn}
+            disabled={busy}
+            onClick={() => decide("retry")}
+          >
+            Retry saving decision
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={btn}
+              disabled={busy || !target || !text.trim()}
+              onClick={() => decide("accept")}
+            >
+              Accept
+            </button>
+            <button
+              type="button"
+              className={btnDanger}
+              disabled={busy}
+              onClick={() => decide("reject")}
+            >
+              Reject
+            </button>
+          </>
+        )}
         <button
-          className={btn}
-          disabled={busy || !target || !text.trim()}
-          onClick={() => decide("accept")}
-        >
-          Accept
-        </button>
-        <button
-          className={btnDanger}
+          type="button"
+          className={btnGhost}
           disabled={busy}
-          onClick={() => decide("reject")}
+          onClick={onHide}
         >
-          Reject
+          Hide
         </button>
       </div>
     </div>
@@ -326,5 +377,7 @@ function Field({
 const inp = "border rounded px-2 py-1 text-sm w-full bg-white"
 const btn =
   "bg-black text-white px-3 py-1.5 rounded text-sm hover:opacity-90 disabled:opacity-50"
+const btnGhost =
+  "border px-3 py-1.5 rounded text-sm hover:bg-gray-50 disabled:opacity-50"
 const btnDanger =
   "bg-red-600 text-white px-3 py-1.5 rounded text-sm hover:opacity-90 disabled:opacity-50"
