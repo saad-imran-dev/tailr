@@ -70,7 +70,7 @@ beforeEach(() => {
 describe("profile route", () => {
   it("GET returns the first profile", async () => {
     prisma.profile.findFirst.mockResolvedValue({ id: "p", name: "Ada" })
-    const res = await profileGET()
+    const res = await profileGET(new Request("http://localhost/"))
     expect(await res.json()).toEqual({ id: "p", name: "Ada" })
   })
 
@@ -122,7 +122,7 @@ describe("profile route", () => {
 describe("skills routes", () => {
   it("GET lists skills ordered by category then name", async () => {
     prisma.skill.findMany.mockResolvedValue([{ id: "s1" }])
-    await skillsGET()
+    await skillsGET(new Request("http://localhost/"))
     expect(prisma.skill.findMany).toHaveBeenCalledWith({
       orderBy: [{ category: "asc" }, { name: "asc" }],
     })
@@ -172,7 +172,7 @@ describe("skills routes", () => {
 describe("education routes", () => {
   it("GET lists education ordered by order", async () => {
     prisma.education.findMany.mockResolvedValue([])
-    await eduGET()
+    await eduGET(new Request("http://localhost/"))
     expect(prisma.education.findMany).toHaveBeenCalledWith({
       orderBy: { order: "asc" },
     })
@@ -242,7 +242,7 @@ describe("education routes", () => {
 describe("experiences routes", () => {
   it("GET includes ordered bullets with skills", async () => {
     prisma.experience.findMany.mockResolvedValue([])
-    await expGET()
+    await expGET(new Request("http://localhost/"))
     expect(prisma.experience.findMany).toHaveBeenCalledWith({
       orderBy: { order: "asc" },
       include: {
@@ -292,7 +292,7 @@ describe("experiences routes", () => {
 describe("projects routes", () => {
   it("GET includes ordered bullets with skills", async () => {
     prisma.project.findMany.mockResolvedValue([])
-    await projGET()
+    await projGET(new Request("http://localhost/"))
     expect(prisma.project.findMany).toHaveBeenCalledWith({
       orderBy: { order: "asc" },
       include: {
@@ -394,5 +394,55 @@ describe("project bullets routes", () => {
       where: { id: "pb1" },
     })
     expect(await res.json()).toEqual({ ok: true })
+  })
+})
+
+describe("bullet metric", () => {
+  it("experience bullet POST passes metric into create", async () => {
+    prisma.experienceBullet.create.mockImplementation(({ data }) => data)
+    await expBulletPOST(
+      jsonRequest({ text: "x", metric: "40% fewer errors" }),
+      ctx("e1"),
+    )
+    const data = prisma.experienceBullet.create.mock.calls[0][0].data
+    expect(data.metric).toBe("40% fewer errors")
+  })
+
+  it("project bullet POST passes metric into create", async () => {
+    prisma.projectBullet.create.mockImplementation(({ data }) => data)
+    await projBulletPOST(
+      jsonRequest({ text: "x", metric: "40% fewer errors" }),
+      ctx("p1"),
+    )
+    const data = prisma.projectBullet.create.mock.calls[0][0].data
+    expect(data.metric).toBe("40% fewer errors")
+  })
+
+  it("experience bullet PUT passes metric null and undefined through", async () => {
+    prisma.experienceBullet.update.mockImplementation(({ data }) => data)
+    await expBulletPUT(jsonRequest({ text: "y", metric: null }), ctx("b1"))
+    await expBulletPUT(jsonRequest({ text: "y" }), ctx("b1"))
+    const calls = prisma.experienceBullet.update.mock.calls
+    expect(calls[0][0].data.metric).toBeNull()
+    expect(calls[1][0].data.metric).toBeUndefined()
+    expect("metric" in calls[1][0].data).toBe(true)
+  })
+
+  it("project bullet PUT passes metric null and undefined through", async () => {
+    prisma.projectBullet.update.mockImplementation(({ data }) => data)
+    await projBulletPUT(jsonRequest({ text: "z", metric: null }), ctx("pb1"))
+    await projBulletPUT(jsonRequest({ text: "z" }), ctx("pb1"))
+    const calls = prisma.projectBullet.update.mock.calls
+    expect(calls[0][0].data.metric).toBeNull()
+    expect(calls[1][0].data.metric).toBeUndefined()
+    expect("metric" in calls[1][0].data).toBe(true)
+  })
+
+  it("POST without metric passes metric undefined", async () => {
+    prisma.experienceBullet.create.mockImplementation(({ data }) => data)
+    await expBulletPOST(jsonRequest({ text: "x" }), ctx("e1"))
+    const data = prisma.experienceBullet.create.mock.calls[0][0].data
+    expect(data.metric).toBeUndefined()
+    expect("metric" in data).toBe(true)
   })
 })

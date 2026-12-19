@@ -48,6 +48,7 @@ model ExperienceBullet {
   experienceId String
   experience   Experience @relation(fields: [experienceId], references: [id], onDelete: Cascade)
   text         String     @db.Text
+  metric       String?
   order        Int        @default(0)
   skills       Skill[]    @relation("ExperienceBulletSkills")
 }
@@ -67,6 +68,7 @@ model ProjectBullet {
   projectId String
   project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
   text      String  @db.Text
+  metric    String?
   order     Int     @default(0)
   skills    Skill[] @relation("ProjectBulletSkills")
 }
@@ -80,4 +82,196 @@ model Education {
   startDate   DateTime
   endDate     DateTime?
   order       Int      @default(0)
+}
+
+model Certification {
+  id     String    @id @default(cuid())
+  name   String
+  issuer String?
+  date   DateTime?
+  url    String?
+}
+
+model Language {
+  id          String  @id @default(cuid())
+  name        String  @unique
+  proficiency String?
+}
+
+model CvVariant {
+  id                  String   @id @default(cuid())
+  name                String   @unique
+  summary             String   @default("") @db.Text
+  skillOrder          String[]
+  experienceBulletIds String[]
+  projectIds          String[]
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+}
+
+model SearchProfile {
+  id                         String       @id @default(cuid())
+  name                       String       @unique
+  enabled                    Boolean      @default(true)
+  jobTypes                   String[]
+  countries                  String[]
+  locations                  String[]
+  remote                     String       @default("any") // onsite|hybrid|remote|any
+  queries                    String[]
+  excludeKeywords            String[]
+  excludeCompanies           String[]
+  languages                  String[]     @default(["en"])
+  maxHoursPerWeek            Int?
+  requireSponsorshipSignal   Boolean      @default(false)
+  workRightsAuthorized       String?
+  workRightsNeedsSponsorship String?
+  availabilityAnswer         String?
+  salaryFloor                Int?
+  salaryAnswer               String?
+  minScore                   Float        @default(3.0)
+  cvVariantIds               String[]
+  createdAt                  DateTime     @default(now())
+  updatedAt                  DateTime     @updatedAt
+  jobs                       JobPosting[]
+}
+
+model JobPosting {
+  id              String         @id @default(cuid())
+  searchProfileId String?
+  searchProfile   SearchProfile? @relation(fields: [searchProfileId], references: [id], onDelete: SetNull)
+  source          String
+  externalId      String         @unique
+  url             String
+  applyUrl        String?
+  ats             String         @default("unknown")
+  company         String
+  title           String
+  location        String?
+  remote          Boolean?
+  language        String         @default("unknown")
+  sponsorship     String         @default("unknown")
+  hoursPerWeek    Int?
+  description     String         @db.Text
+  postedAt        DateTime?
+  fetchedAt       DateTime       @default(now())
+  seenCount       Int            @default(1)
+  dedupeKey       String
+  status          String         @default("new") // new|filtered_out|scored|shortlisted|dismissed|applied
+  filterReason    String?
+  liveStatus      String         @default("unknown")
+  liveCheckedAt   DateTime?
+  score           JobScore?
+  application     Application?
+
+  @@index([dedupeKey])
+}
+
+model JobScore {
+  id           String     @id @default(cuid())
+  jobId        String     @unique
+  job          JobPosting @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  score        Float
+  requirements Json
+  blockers     String[]
+  signals      String[]
+  summary      String     @db.Text
+  model        String
+  createdAt    DateTime   @default(now())
+}
+
+model CompanyPortal {
+  id      String  @id @default(cuid())
+  company String
+  ats     String // greenhouse|lever|ashby
+  slug    String
+  enabled Boolean @default(true)
+
+  @@unique([ats, slug])
+}
+
+model Application {
+  id              String       @id @default(cuid())
+  jobId           String       @unique
+  job             JobPosting   @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  searchProfileId String?
+  cvVariantId     String?
+  score           Float?
+  status          String       @default("prepared") // prepared|applied|acknowledged|screen|assessment|interview|offer|rejected|no_response|withdrawn
+  alias           String       @unique
+  summaryText     String       @default("") @db.Text
+  coverLetterText String       @default("") @db.Text
+  answers         Json         @default("[]")
+  pdfPath         String?
+  warnings        String[]     @default([])
+  appliedAt       DateTime?
+  firstReplyAt    DateTime?
+  // When the owner last set the status by hand (the packet page, bulk status).
+  // After that, mail only suggests until a mail-based change is accepted.
+  manualStatusAt  DateTime?
+  createdAt       DateTime     @default(now())
+  events          EmailEvent[]
+  statusChanges   StatusChange[]
+}
+
+model EmailEvent {
+  id            String       @id @default(cuid())
+  messageId     String       @unique
+  applicationId String?
+  application   Application? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+  folder        String
+  receivedAt    DateTime
+  fromAddr      String
+  subject       String
+  snippet       String       @db.Text
+  class         String
+  confidence    Float
+  // How the mail found its packet: alias | company | none.
+  matchedBy     String       @default("none")
+  // A rejection phrase was in the same mail as the class.
+  conflict      Boolean      @default(false)
+  // What the mail asked for, in the status vocabulary, when it was not applied.
+  suggestedStatus String?
+  // What the mail did to the packet: applied | suggested | late (a reply the
+  // owner's final status could not act on) | reverted (the owner moved the packet
+  // back below what this mail applied) | none.
+  effect        String       @default("none")
+  // For a suggestion: pending | accepted | dismissed; none otherwise.
+  resolution    String       @default("none")
+  resolvedAt    DateTime?
+  createdAt     DateTime     @default(now())
+
+  statusChanges StatusChange[]
+
+  @@index([applicationId])
+  @@index([receivedAt(sort: Desc)])
+  @@index([resolution, effect])
+}
+
+model MailSync {
+  id          String @id @default(cuid())
+  folder      String @unique
+  uidValidity String
+  lastUid     Int    @default(0)
+  // The UID the folder was last stopped on by refused messages (0: none). Stopped
+  // twice in a row on the same one, the next read goes past it.
+  stuckUid    Int    @default(0)
+}
+
+// Every status a packet reached, and who put it there: the owner (a status set by
+// hand, Mark applied) or a mail (a rule applied it, or the owner accepted it). The
+// insights count outcomes from these rows, not from mail events alone. A mail row
+// is "reverted" when the owner moved the packet back below it.
+model StatusChange {
+  id            String       @id @default(cuid())
+  applicationId String
+  application   Application  @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  status        String
+  source        String // owner | mail
+  eventId       String?
+  event         EmailEvent?  @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  reverted      Boolean      @default(false)
+  createdAt     DateTime     @default(now())
+
+  @@index([applicationId])
+  @@index([eventId])
 }

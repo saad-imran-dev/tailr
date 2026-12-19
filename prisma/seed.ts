@@ -1,8 +1,20 @@
 import { PrismaClient } from "@prisma/client"
+import { assertSeedable } from "../src/lib/seed-guard"
 
 const prisma = new PrismaClient()
 
 async function main() {
+  const existingRows = (
+    await Promise.all([
+      prisma.profile.count(),
+      prisma.experience.count(),
+      prisma.project.count(),
+      prisma.skill.count(),
+      prisma.education.count(),
+    ])
+  ).reduce((a, b) => a + b, 0)
+  assertSeedable(existingRows, process.argv)
+
   // Wipe (idempotent)
   await prisma.experienceBullet.deleteMany()
   await prisma.projectBullet.deleteMany()

@@ -1,28 +1,51 @@
 import { prisma } from "./prisma"
 import type { ProfileSnapshot } from "./types"
 
-export async function loadProfileSnapshot(): Promise<ProfileSnapshot> {
-  const [profile, skills, experiences, projects, education] = await Promise.all(
-    [
+// Every ordering ends with the id: rows with equal order values (a delete leaves
+// them) would otherwise come back in any order, and a CV could change between
+// two renders.
+//
+// The metric of a bullet is only for checking and writing application text, and
+// is likewise left out (the key is absent, not null) unless asked for.
+//
+// Languages are only for scoring a job: the snapshot that goes to Gemini for
+// tailoring is exactly what it was before, so they are left out unless asked for.
+export async function loadProfileSnapshot(
+  opts: { includeLanguages?: boolean; includeMetrics?: boolean } = {},
+): Promise<ProfileSnapshot> {
+  const [profile, skills, experiences, projects, education, languages] =
+    await Promise.all([
       prisma.profile.findFirst(),
       prisma.skill.findMany({
-        orderBy: [{ category: "asc" }, { name: "asc" }],
+        orderBy: [{ category: "asc" }, { name: "asc" }, { id: "asc" }],
       }),
       prisma.experience.findMany({
-        orderBy: { order: "asc" },
+        orderBy: [{ order: "asc" }, { id: "asc" }],
         include: {
-          bullets: { orderBy: { order: "asc" }, include: { skills: true } },
+          bullets: {
+            orderBy: [{ order: "asc" }, { id: "asc" }],
+            include: { skills: true },
+          },
         },
       }),
       prisma.project.findMany({
-        orderBy: { order: "asc" },
+        orderBy: [{ order: "asc" }, { id: "asc" }],
         include: {
-          bullets: { orderBy: { order: "asc" }, include: { skills: true } },
+          bullets: {
+            orderBy: [{ order: "asc" }, { id: "asc" }],
+            include: { skills: true },
+          },
         },
       }),
-      prisma.education.findMany({ orderBy: { order: "asc" } }),
-    ],
-  )
+      prisma.education.findMany({
+        orderBy: [{ order: "asc" }, { id: "asc" }],
+      }),
+      opts.includeLanguages
+        ? prisma.language.findMany({
+            orderBy: [{ name: "asc" }, { id: "asc" }],
+          })
+        : Promise.resolve(null),
+    ])
 
   return {
     profile: profile
@@ -56,6 +79,7 @@ export async function loadProfileSnapshot(): Promise<ProfileSnapshot> {
         id: b.id,
         text: b.text,
         skills: b.skills.map((s) => s.name),
+        ...(opts.includeMetrics ? { metric: b.metric ?? null } : {}),
       })),
     })),
     projects: projects.map((p) => ({
@@ -68,6 +92,7 @@ export async function loadProfileSnapshot(): Promise<ProfileSnapshot> {
         id: b.id,
         text: b.text,
         skills: b.skills.map((s) => s.name),
+        ...(opts.includeMetrics ? { metric: b.metric ?? null } : {}),
       })),
     })),
     education: education.map((e) => ({
@@ -79,5 +104,13 @@ export async function loadProfileSnapshot(): Promise<ProfileSnapshot> {
       startDate: e.startDate.toISOString().slice(0, 10),
       endDate: e.endDate ? e.endDate.toISOString().slice(0, 10) : null,
     })),
+    ...(languages
+      ? {
+          languages: languages.map((l) => ({
+            name: l.name,
+            proficiency: l.proficiency,
+          })),
+        }
+      : {}),
   }
 }

@@ -3,6 +3,7 @@ import {
   COVER_LETTER_SYSTEM_PROMPT,
   buildCoverLetterUserPrompt,
 } from "./prompts"
+import { errorLabel } from "./safe-error"
 import type { ProfileSnapshot } from "./types"
 
 export async function generateCoverLetter(
@@ -28,7 +29,7 @@ export async function generateCoverLetter(
     })
     text = (response.text ?? "").trim()
   } catch (err) {
-    console.error("[cover-letter] gemini call failed", err)
+    console.error("[cover-letter] gemini call failed:", errorLabel(err))
     throw new Error(
       err instanceof Error
         ? `Gemini API error: ${err.message}`

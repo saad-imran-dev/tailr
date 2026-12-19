@@ -19,7 +19,7 @@ Output format:
 
 export const COVER_LETTER_SYSTEM_PROMPT = `You are an expert cover letter writer. You are given a candidate's structured profile (as JSON) and a job description.
 
-Write a concise, professional cover letter (3–4 short paragraphs) that connects the candidate's real experience, skills, and projects to the specific role.
+Write a concise, professional cover letter (2-3 short paragraphs) that connects the candidate's real experience, skills, and projects to the specific role.
 
 Hard rules — never break these:
 - NEVER invent skills, experience, employers, titles, dates, projects, or achievements that are not present in the candidate's profile.
