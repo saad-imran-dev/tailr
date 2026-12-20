@@ -2,7 +2,10 @@ import Anthropic from "@anthropic-ai/sdk"
 import type { z } from "zod"
 
 const DEFAULT_MODEL = "claude-sonnet-5-5"
-const DEFAULT_MAX_TOKENS = 2000
+// The cap counts every token the model produces, not only the JSON we keep: on a
+// real run, 9 of 40 job postings were cut off at 2000 while the same postings
+// parsed to under 2 KB of JSON at 8000. You only pay for what is produced.
+const DEFAULT_MAX_TOKENS = 6000
 const DEFAULT_TIMEOUT_MS = 60_000
 const MAX_RETRIES = 2
 const MAX_CANDIDATES = 20
