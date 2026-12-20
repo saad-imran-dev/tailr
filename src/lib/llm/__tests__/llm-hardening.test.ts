@@ -136,10 +136,10 @@ describe("completeJson stop reasons and errors", () => {
 })
 
 describe("completeJson request options", () => {
-  it("defaults to 2000 tokens, a 60 s timeout and 2 retries", async () => {
+  it("defaults to 6000 tokens, a 60 s timeout and 2 retries", async () => {
     reply('{"answer": 1}')
     await completeJson(req)
-    expect(create.mock.calls[0][0].max_tokens).toBe(2000)
+    expect(create.mock.calls[0][0].max_tokens).toBe(6000)
     expect(ctor).toHaveBeenCalledWith({
       apiKey: "sk-test-key-123",
       maxRetries: 2,
