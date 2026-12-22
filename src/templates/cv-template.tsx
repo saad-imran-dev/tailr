@@ -253,7 +253,7 @@ function Section({
   children: React.ReactNode
 }) {
   return (
-    <section style={{ marginTop: 14 }}>
+    <section data-section={title.toLowerCase()} style={{ marginTop: 14 }}>
       <h2
         style={{
           fontSize: "12pt",
