@@ -937,3 +937,49 @@ describe("a posting made of digits does not stall any writer", () => {
     expect(out).toBeNull()
   })
 })
+
+describe("a redaction placeholder in the evidence", () => {
+  const redacted: WritingInput = {
+    ...input,
+    pairs: [
+      {
+        requirement: "Insurance platforms",
+        evidence:
+          "Built the quote flow for an insurance carrier client, covering address checks",
+      },
+    ],
+    variantSummary: "Backend work for an insurance carrier client.",
+  }
+  const system = (llm: ReturnType<typeof fakeLlm>) =>
+    (llm.mock.calls[0][0] as { system: string }).system
+  const user = (llm: ReturnType<typeof fakeLlm>) =>
+    (llm.mock.calls[0][0] as { user: string }).user
+
+  it("is not shown to the model for the summary: the work is described as a client's", async () => {
+    const llm = fakeLlm({ text: GOOD_SUMMARY })
+    await writeSummary(redacted, snapshot, llm)
+    expect(user(llm)).not.toMatch(/insurance carrier client/i)
+    expect(user(llm)).toContain("for a client, covering address checks")
+    expect(user(llm)).toContain("Backend work for a client.")
+  })
+
+  it("is not shown to the model for the letter either", async () => {
+    const llm = fakeLlm({ text: goodLetter() })
+    await writeCoverLetter(redacted, snapshot, llm)
+    expect(user(llm)).not.toMatch(/insurance carrier client/i)
+  })
+
+  it("is named in the rules, so the model knows never to write it", async () => {
+    const llm = fakeLlm({ text: GOOD_SUMMARY })
+    await writeSummary(redacted, snapshot, llm)
+    expect(system(llm)).toMatch(/never write.*\[redacted\]/i)
+  })
+
+  it("still fails a text that carries it, whatever the model was shown", async () => {
+    const bad = `${GOOD_SUMMARY} Quote flow for an insurance carrier client.`
+    const llm = fakeLlm({ text: bad }, { text: bad })
+    const out = await writeSummary(redacted, snapshot, llm)
+    expect(out.usedFallback).toBe(true)
+    expect(out.reason).toBe("checks_failed")
+  })
+})
