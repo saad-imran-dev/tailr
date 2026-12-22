@@ -7,8 +7,18 @@ export function cvHtml(inner: string) {
 <meta charset="utf-8">
 <title>CV</title>
 <style>
-  @page { size: A4; margin: 0; }
+  @page { size: A4; margin: 14mm 16mm; }
   html, body { margin: 0; padding: 0; background: #fff; }
+  /* The page margin comes from @page, so every page has one; the
+     template's own padding would only give the first page a top margin. */
+  .cv-doc { padding: 0 !important; max-width: none !important; }
+  /* A heading never ends a page, a short section moves whole to the next page,
+     and a job, a project or a bullet is never cut in two. */
+  .cv-doc h2 { break-after: avoid; }
+  .cv-doc section[data-section="summary"],
+  .cv-doc section[data-section="education"],
+  .cv-doc section[data-section="skills"] { break-inside: avoid; }
+  .cv-doc section > div, .cv-doc li { break-inside: avoid; }
 </style>
 </head>
 <body>${inner}</body>
