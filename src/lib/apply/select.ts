@@ -9,16 +9,20 @@ export type Requirement = {
 }
 
 export type Budget = {
-  // Newest role first; a role past the end of the list gets the last number.
-  bulletsPerRole: number[]
+  // "all" prints every bullet of the variant; "relevant" prints the ones the
+  // posting touches, and never fewer than MIN_BULLETS_PER_ROLE per role.
+  bullets: "all" | "relevant"
   projects: number
   bulletsPerProject: number
   skills: number
 }
 
-// Sized to one A4 page with the template's margins and 11pt text.
+// A role with little the posting touches still shows what was done in it.
+const MIN_BULLETS_PER_ROLE = 2
+
+// Sized for one A4 page with the template's margins and 11pt text.
 export const ONE_PAGE: Budget = {
-  bulletsPerRole: [4, 2, 2],
+  bullets: "all",
   projects: 2,
   bulletsPerProject: 2,
   skills: 14,
@@ -31,12 +35,14 @@ export function budgetFor(jobTypes: string[] | undefined): Budget | null {
 }
 
 // From the fullest budget to the tightest: the CV is rendered at each in turn
-// until it fits on one page.
+// until it fits on one page. A relevant bullet is never given up for space; when
+// even the tightest level runs over, the CV is two clean pages.
 export const LEVELS: Budget[] = [
   ONE_PAGE,
-  { bulletsPerRole: [3, 2, 1], projects: 2, bulletsPerProject: 2, skills: 12 },
-  { bulletsPerRole: [3, 1, 1], projects: 1, bulletsPerProject: 2, skills: 10 },
-  { bulletsPerRole: [2, 1, 1], projects: 1, bulletsPerProject: 1, skills: 8 },
+  { bullets: "relevant", projects: 2, bulletsPerProject: 2, skills: 12 },
+  { bullets: "relevant", projects: 1, bulletsPerProject: 2, skills: 10 },
+  { bullets: "relevant", projects: 1, bulletsPerProject: 1, skills: 8 },
+  { bullets: "relevant", projects: 1, bulletsPerProject: 1, skills: 5 },
 ]
 
 export const levelsFor = (jobTypes: string[] | undefined): (Budget | null)[] =>
@@ -84,7 +90,7 @@ function top<T>(items: T[], score: (item: T) => number, n: number): T[] {
 
 // The variant is the pool; the posting picks from it. Nothing is rewritten: the
 // result holds only lines already in the variant, and with no budget it is the
-// whole variant.
+// whole variant. Every bullet the posting touches stays.
 export function cvForJob(
   variant: VariantLike,
   snapshot: ProfileSnapshot,
@@ -97,16 +103,20 @@ export function cvForJob(
 
   const pool = new Set(variant.experienceBulletIds)
   const chosen = new Set<string>()
-  let role = 0
   for (const e of snapshot.experiences) {
     const inPool = e.bullets.filter((b) => pool.has(b.id))
-    if (inPool.length === 0) continue
-    const n =
-      budget.bulletsPerRole[Math.min(role, budget.bulletsPerRole.length - 1)]
-    for (const b of top(inPool, (b) => bulletScore(b, requirements), n)) {
-      chosen.add(b.id)
-    }
-    role++
+    const relevant = inPool.filter((b) => bulletScore(b, requirements) > 0)
+    const keep =
+      budget.bullets === "all"
+        ? inPool
+        : relevant.length >= MIN_BULLETS_PER_ROLE
+          ? relevant
+          : top(
+              inPool,
+              (b) => bulletScore(b, requirements),
+              MIN_BULLETS_PER_ROLE,
+            )
+    for (const b of keep) chosen.add(b.id)
   }
 
   const projectScore = (p: ProfileSnapshot["projects"][number]) => {

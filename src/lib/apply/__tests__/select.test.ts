@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { ProfileSnapshot } from "../../types"
-import { ONE_PAGE, budgetFor, cvForJob } from "../select"
+import { type Budget, LEVELS, ONE_PAGE, budgetFor, cvForJob } from "../select"
 
 const bullet = (id: string, text: string, skills: string[] = []) => ({
   id,
@@ -109,8 +109,8 @@ const req = (
   }> = {},
 ) => ({ text, must: false, covered: true, bulletId: null, ...over })
 
-const small = {
-  bulletsPerRole: [2, 1],
+const small: Budget = {
+  bullets: "relevant",
   projects: 1,
   bulletsPerProject: 2,
   skills: 3,
@@ -131,18 +131,69 @@ describe("cvForJob", () => {
     expect(texts(cv, 0)).toContain("Wrote Cypress tests.")
   })
 
-  it("ranks a must-have above a nice-to-have", () => {
+  it("keeps every relevant bullet, however many there are", () => {
     const cv = cvForJob(
       variant,
       snapshot,
       "s",
       [
-        req("Payments", { bulletId: "b2" }),
-        req("Quality", { must: true, bulletId: "b5" }),
+        req("a", { bulletId: "b1" }),
+        req("b", { bulletId: "b2" }),
+        req("c", { must: true, bulletId: "b5" }),
+        req("d", { bulletId: "b6" }),
       ],
-      { ...small, bulletsPerRole: [1, 1] },
+      small,
     )
-    expect(texts(cv, 0)).toEqual(["Tuned SQL queries."])
+    expect(texts(cv, 0)).toEqual([
+      "Wrote Cypress tests.",
+      "Built payment flows.",
+      "Tuned SQL queries.",
+      "Ran the release train.",
+    ])
+  })
+
+  it("drops the bullets the posting does not touch, past the first two", () => {
+    const cv = cvForJob(
+      variant,
+      snapshot,
+      "s",
+      [req("a", { bulletId: "b5" })],
+      small,
+    )
+    expect(texts(cv, 0)).toEqual(["Wrote Cypress tests.", "Tuned SQL queries."])
+  })
+
+  it("shows a role with nothing relevant by its first two bullets", () => {
+    const cv = cvForJob(variant, snapshot, "s", [], small)
+    expect(texts(cv, 0)).toEqual([
+      "Wrote Cypress tests.",
+      "Built payment flows.",
+    ])
+    expect(texts(cv, 1)).toEqual([
+      "Learned clean code.",
+      "Built REST APIs in .NET.",
+    ])
+  })
+
+  it("keeps every bullet of the variant when asked for all", () => {
+    const cv = cvForJob(variant, snapshot, "s", [], {
+      ...small,
+      bullets: "all",
+    })
+    expect(texts(cv, 0)).toHaveLength(6)
+    expect(texts(cv, 1)).toHaveLength(3)
+  })
+
+  it("never drops a relevant bullet, even at the tightest level", () => {
+    const tightest = LEVELS[LEVELS.length - 1]
+    const cv = cvForJob(
+      variant,
+      snapshot,
+      "s",
+      ["b1", "b2", "b3", "b5", "b6"].map((id) => req(id, { bulletId: id })),
+      tightest,
+    )
+    expect(texts(cv, 0)).toHaveLength(5)
   })
 
   it("keeps the chosen bullets in their stored order", () => {
@@ -164,16 +215,7 @@ describe("cvForJob", () => {
       [req("Experience with C# and .NET", { must: true, covered: false })],
       small,
     )
-    expect(texts(cv, 1)).toEqual(["Built REST APIs in .NET."])
-  })
-
-  it("gives the newest role its budget and each older one the next", () => {
-    const cv = cvForJob(variant, snapshot, "s", [], {
-      ...small,
-      bulletsPerRole: [3, 1],
-    })
-    expect(texts(cv, 0)).toHaveLength(3)
-    expect(texts(cv, 1)).toHaveLength(1)
+    expect(texts(cv, 1)).toContain("Built REST APIs in .NET.")
   })
 
   it("lists the skills the posting names first, then the variant's order", () => {
@@ -238,14 +280,6 @@ describe("cvForJob", () => {
     expect(texts(cv, 0)).toHaveLength(6)
     expect(cv.selectedProjects).toHaveLength(2)
     expect(cv.selectedSkills).toHaveLength(8)
-  })
-
-  it("drops a role left with no bullets", () => {
-    const cv = cvForJob(variant, snapshot, "s", [], {
-      ...small,
-      bulletsPerRole: [2, 0],
-    })
-    expect(cv.selectedExperiences).toHaveLength(1)
   })
 })
 

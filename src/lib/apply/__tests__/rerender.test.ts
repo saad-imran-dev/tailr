@@ -120,7 +120,7 @@ describe("rerenderPdf", () => {
     expect(app.pdfPath).toBe("saved/applications/abcd1234abcd1234/cv.pdf")
   })
 
-  it("prints what the posting asks for when the profile is for one page", async () => {
+  it("starts from the whole variant and falls back to the relevant bullets when it runs over one page", async () => {
     prismaMock.application.findUnique.mockResolvedValue(
       stored({ searchProfileId: "sp1" }),
     )
@@ -147,19 +147,27 @@ describe("rerenderPdf", () => {
       text: `Bullet ${id}`,
       skills: [],
     }))
+    const twoPages = "<< /Type /Page >> << /Type /Page >> << /Type /Pages >>"
+    const onePage = "<< /Type /Page >> << /Type /Pages >>"
+    let renders = 0
     const d = deps({
       snapshot: vi.fn(async () => ({
         ...snapshot,
         experiences: [{ ...snapshot.experiences[0], bullets }],
       })),
+      // The whole variant runs to two pages; the relevant bullets fit one.
+      pdf: vi.fn(async ({ outPath }: { outPath: string }) => {
+        await mkdir(path.dirname(outPath), { recursive: true })
+        await writeFile(outPath, renders++ === 0 ? twoPages : onePage)
+      }),
     })
     await rerenderPdf("abcd1234abcd1234", d)
-    const call = d.pdf.mock.calls[0] as unknown as [
-      { cv: { selectedExperiences: { bullets: string[] }[] } },
-    ]
-    const printed = call[0].cv.selectedExperiences[0].bullets
-    expect(printed).toHaveLength(4)
-    expect(printed).toContain("Bullet b5")
+    type Call = [{ cv: { selectedExperiences: { bullets: string[] }[] } }]
+    const calls = d.pdf.mock.calls as unknown as Call[]
+    expect(calls).toHaveLength(2)
+    expect(calls[0][0].cv.selectedExperiences[0].bullets).toHaveLength(5)
+    const printed = calls[1][0].cv.selectedExperiences[0].bullets
+    expect(printed).toEqual(["Bullet b1", "Bullet b5"])
     expect(printed).not.toContain("Bullet b4")
   })
 

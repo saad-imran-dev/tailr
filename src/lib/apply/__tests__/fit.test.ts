@@ -56,16 +56,16 @@ describe("renderFitted", () => {
   }
 
   it("stops at the first level that fits one page", async () => {
-    expect(await run([2, 2, 1, 1])).toEqual({ tried: [0, 1, 2], final: 1 })
+    expect(await run([2, 2, 1, 1, 1])).toEqual({ tried: [0, 1, 2], final: 1 })
   })
 
   it("renders once when the first level already fits", async () => {
-    expect((await run([1, 1, 1, 1])).tried).toEqual([0])
+    expect((await run([1, 1, 1, 1, 1])).tried).toEqual([0])
   })
 
   it("ends on the tightest level when nothing fits, and keeps that file", async () => {
-    const r = await run([3, 3, 3, 3])
-    expect(r.tried).toEqual([0, 1, 2, 3])
+    const r = await run(LEVELS.map(() => 3))
+    expect(r.tried).toEqual(LEVELS.map((_, i) => i))
     expect(r.final).toBe(3)
   })
 
