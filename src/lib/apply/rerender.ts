@@ -3,8 +3,10 @@ import path from "node:path"
 import type { Application } from "@prisma/client"
 import { prisma } from "../prisma"
 import { loadProfileSnapshot } from "../profile-snapshot"
-import { cvFromVariant } from "./cv"
+import { renderFitted } from "./fit"
+import { requirementsOf } from "./packet"
 import type { renderCvPdf } from "./render-cv"
+import { cvForJob, levelsFor } from "./select"
 import { PACKET_ID_SHAPE, PDF_FAILED_WARNING, isPreparing } from "./status"
 
 export type RerenderErrorCode =
@@ -128,17 +130,41 @@ async function render(
       "The CV variant of this packet no longer exists",
     )
   }
+  // What the posting asks for decides which of the variant's items are printed.
+  const job = await prisma.jobPosting.findUnique({
+    where: { id: application.jobId },
+    include: { score: true },
+  })
+  const searchProfile = application.searchProfileId
+    ? await prisma.searchProfile.findUnique({
+        where: { id: application.searchProfileId },
+      })
+    : null
   const snapshot = await (deps.snapshot ?? loadProfileSnapshot)()
   if (!snapshot.profile) {
     throw new RerenderError("no_profile", "There is no profile yet")
   }
 
   try {
+    const profile = snapshot.profile
     const render = deps.pdf ?? (await import("./render-cv")).renderCvPdf
-    await render({
-      cv: cvFromVariant(variant, snapshot, application.summaryText),
-      profile: { ...snapshot.profile, email: application.alias },
+    await renderFitted({
+      levels: levelsFor(searchProfile?.jobTypes),
       outPath,
+      build: (budget) =>
+        cvForJob(
+          variant,
+          snapshot,
+          application.summaryText,
+          requirementsOf(job?.score?.requirements),
+          budget,
+        ),
+      render: ({ cv, outPath }) =>
+        render({
+          cv,
+          profile: { ...profile, email: application.alias },
+          outPath,
+        }),
     })
   } catch (err) {
     // Only the kind of failure goes to the log: the message can carry paths or
