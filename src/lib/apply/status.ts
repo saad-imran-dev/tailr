@@ -38,5 +38,6 @@ export const isPreparing = (application: { warnings: string[] }) =>
 // The warning a packet carries when its PDF could not be made.
 export const PDF_FAILED_WARNING = "The CV PDF could not be rendered"
 
-// The ids the code makes for a packet: the only names a folder may have.
-export const PACKET_ID_SHAPE = /^[a-z0-9]{8,32}$/
+// The ids the code makes for a packet (a number from the database counter, or
+// the 16 hex characters of older packets): the only names a folder may have.
+export const PACKET_ID_SHAPE = /^[a-z0-9]{1,32}$/

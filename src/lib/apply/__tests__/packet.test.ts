@@ -17,6 +17,7 @@ const { prismaMock } = vi.hoisted(() => {
       jobPosting: model(),
       cvVariant: model(),
       searchProfile: model(),
+      $queryRaw: vi.fn(),
     },
   }
 })
@@ -30,6 +31,7 @@ import {
   pickVariant,
   prepareApplication,
 } from "../packet"
+import { PACKET_ID_SHAPE } from "../status"
 
 const NOW = new Date("2026-12-16T00:00:00Z")
 
@@ -375,6 +377,23 @@ describe("pickVariant", () => {
     ).toBe("a")
     expect(pickVariant([v("a", []), v("b", [])], [])).toBe("a")
     expect(pickVariant([], [{ bulletId: "b1" }])).toBeNull()
+  })
+})
+
+describe("the packet number", () => {
+  it("is the next number of the database counter, and the alias carries it", async () => {
+    prismaMock.$queryRaw.mockResolvedValue([{ n: 7n }])
+    const app = await prepareApplication("job1", {}, deps({ newId: undefined }))
+    expect(app.id).toBe("7")
+    expect(app.alias).toBe("sara+7@x.com")
+    expect(prismaMock.application.create.mock.calls[0][0].data.id).toBe("7")
+  })
+
+  it("accepts a short number as an id and still refuses anything that is not plain", () => {
+    for (const ok of ["1", "42", "abc123def4567890"])
+      expect(PACKET_ID_SHAPE.test(ok), ok).toBe(true)
+    for (const bad of ["", "../1", "A1", "1/2", "1 ", "9".repeat(33)])
+      expect(PACKET_ID_SHAPE.test(bad), bad).toBe(false)
   })
 })
 

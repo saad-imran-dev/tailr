@@ -21,6 +21,7 @@ const { prismaMock, model } = vi.hoisted(() => {
       jobPosting: m(),
       cvVariant: m(),
       searchProfile: m(),
+      $queryRaw: vi.fn(async () => [{ n: 1n }]),
     },
     // What the fake model says, by writer; and every prompt it was sent.
     model: {

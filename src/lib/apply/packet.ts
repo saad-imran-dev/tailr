@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto"
 import { mkdir, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import type { Application, SearchProfile } from "@prisma/client"
@@ -63,6 +62,15 @@ const PACKETS_DIR = path.join("saved", "applications")
 export { PREPARING_MARKER, STALE_AFTER_MS, isPreparing }
 
 // ------------------------------------------------------------------- alias
+
+// The next number of the database counter: 1, 2, 3 ... A number is never given
+// out twice, so a late reply to an old address cannot land on a newer packet.
+async function nextPacketNumber(): Promise<string> {
+  const rows = await prisma.$queryRaw<
+    { n: bigint }[]
+  >`select nextval('application_number_seq') as n`
+  return String(rows[0].n)
+}
 
 // saad@x.com and abc123 give saad+abc123@x.com.
 export function aliasFor(mailbox: string, applicationId: string): string {
@@ -298,7 +306,7 @@ export type PrepareDeps = {
   snapshot?: typeof loadProfileSnapshot
   // The blocklist the writers sanitize with; throws when there is none.
   ingestConfig?: () => IngestConfig
-  newId?: () => string
+  newId?: () => string | Promise<string>
 }
 
 const isUniqueViolation = (err: unknown) =>
@@ -396,7 +404,7 @@ export async function prepareApplication(
     throw new PacketError("no_variant", "There is no CV variant yet")
 
   // The id is made here, so the alias can be stored with the row in one write.
-  const id = (deps.newId ?? (() => randomBytes(8).toString("hex")))()
+  const id = await (deps.newId ?? nextPacketNumber)()
   if (!PACKET_ID_SHAPE.test(id))
     throw new PacketError("bad_id", "The application id is not a plain id")
   const alias = aliasFor(mailbox, id)

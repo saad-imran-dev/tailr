@@ -31,7 +31,9 @@ const { db, prismaMock } = vi.hoisted(() => {
       where.id ? r.id === where.id : r.jobId === where.jobId,
     ) ?? null
   const unique = () => Object.assign(new Error("unique"), { code: "P2002" })
+  let counter = 0
   const prismaMock = {
+    $queryRaw: vi.fn(async () => [{ n: BigInt(++counter) }]),
     application: {
       findUnique: vi.fn(
         async ({ where }: { where: { id?: string; jobId?: string } }) =>

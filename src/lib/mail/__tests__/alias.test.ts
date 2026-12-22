@@ -217,4 +217,11 @@ describe("applicationIdFromAddresses", () => {
       applicationIdFromAddresses(["saad+jobs+abc@x.com"], "saad+jobs@x.com"),
     ).toBeNull()
   })
+
+  it("reads a plain packet number as the id", () => {
+    expect(applicationIdFromAddresses(["sara+1@x.com"], "sara@x.com")).toBe("1")
+    expect(
+      applicationIdFromAddresses("Sara <sara+42@x.com>, a@b.com", "sara@x.com"),
+    ).toBe("42")
+  })
 })
