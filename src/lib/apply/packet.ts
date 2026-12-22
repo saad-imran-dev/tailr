@@ -8,13 +8,15 @@ import { prisma } from "../prisma"
 import { loadProfileSnapshot } from "../profile-snapshot"
 import { namesBlockedClient } from "../sanitize"
 import type { ProfileSnapshot } from "../types"
-import { type VariantLike, cvFromVariant } from "./cv"
+import type { VariantLike } from "./cv"
+import { renderFitted } from "./fit"
 import type { renderCvPdf } from "./render-cv"
 import {
   hasPlaceholder,
   sanitizeLine,
   sanitizeSnapshot,
 } from "./sanitize-inputs"
+import { cvForJob, levelsFor } from "./select"
 import {
   PACKET_ID_SHAPE,
   PDF_FAILED_WARNING,
@@ -238,7 +240,7 @@ type StoredRequirement = {
   evidence: string | null
 }
 
-function requirementsOf(json: unknown): StoredRequirement[] {
+export function requirementsOf(json: unknown): StoredRequirement[] {
   if (!Array.isArray(json)) return []
   return json.flatMap((r): StoredRequirement[] => {
     if (typeof r !== "object" || r === null) return []
@@ -545,10 +547,13 @@ export async function prepareApplication(
     )
     try {
       const render = deps.pdf ?? (await import("./render-cv")).renderCvPdf
-      await render({
-        cv: cvFromVariant(variant, snapshot, summary.text),
-        profile: { ...profile, email: alias },
+      await renderFitted({
+        levels: levelsFor(sp?.jobTypes),
         outPath: pdfOut,
+        build: (budget) =>
+          cvForJob(variant, snapshot, summary.text, requirements, budget),
+        render: ({ cv, outPath }) =>
+          render({ cv, profile: { ...profile, email: alias }, outPath }),
       })
     } catch (err) {
       // The texts are still worth keeping. The log gets the kind of failure

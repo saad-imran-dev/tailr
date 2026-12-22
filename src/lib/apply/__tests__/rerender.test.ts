@@ -7,6 +7,8 @@ const { prismaMock } = vi.hoisted(() => ({
   prismaMock: {
     application: { findUnique: vi.fn(), update: vi.fn() },
     cvVariant: { findUnique: vi.fn() },
+    jobPosting: { findUnique: vi.fn() },
+    searchProfile: { findUnique: vi.fn() },
   },
 }))
 vi.mock("@/lib/prisma", () => ({ prisma: prismaMock }))
@@ -66,6 +68,12 @@ beforeEach(async () => {
     experienceBulletIds: ["b1"],
     projectIds: [],
   })
+  prismaMock.jobPosting.findUnique.mockResolvedValue({
+    score: { requirements: [] },
+  })
+  prismaMock.searchProfile.findUnique.mockResolvedValue({
+    jobTypes: ["full_time"],
+  })
   prismaMock.application.update.mockImplementation(
     async ({ data }: { data: Record<string, unknown> }) => ({
       ...stored(),
@@ -110,6 +118,49 @@ describe("rerenderPdf", () => {
       },
     })
     expect(app.pdfPath).toBe("saved/applications/abcd1234abcd1234/cv.pdf")
+  })
+
+  it("prints what the posting asks for when the profile is for one page", async () => {
+    prismaMock.application.findUnique.mockResolvedValue(
+      stored({ searchProfileId: "sp1" }),
+    )
+    prismaMock.searchProfile.findUnique.mockResolvedValue({
+      jobTypes: ["internship"],
+    })
+    prismaMock.cvVariant.findUnique.mockResolvedValue({
+      id: "v1",
+      name: "v",
+      summary: "",
+      skillOrder: [],
+      experienceBulletIds: ["b1", "b2", "b3", "b4", "b5"],
+      projectIds: [],
+    })
+    prismaMock.jobPosting.findUnique.mockResolvedValue({
+      score: {
+        requirements: [
+          { text: "Testing", must: true, covered: true, bulletId: "b5" },
+        ],
+      },
+    })
+    const bullets = ["b1", "b2", "b3", "b4", "b5"].map((id) => ({
+      id,
+      text: `Bullet ${id}`,
+      skills: [],
+    }))
+    const d = deps({
+      snapshot: vi.fn(async () => ({
+        ...snapshot,
+        experiences: [{ ...snapshot.experiences[0], bullets }],
+      })),
+    })
+    await rerenderPdf("abcd1234abcd1234", d)
+    const call = d.pdf.mock.calls[0] as unknown as [
+      { cv: { selectedExperiences: { bullets: string[] }[] } },
+    ]
+    const printed = call[0].cv.selectedExperiences[0].bullets
+    expect(printed).toHaveLength(4)
+    expect(printed).toContain("Bullet b5")
+    expect(printed).not.toContain("Bullet b4")
   })
 
   it("never sends the snapshot anywhere but the CV builder, and asks for no metrics", async () => {
