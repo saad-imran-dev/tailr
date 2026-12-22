@@ -262,6 +262,45 @@ export async function writeSummary(
   }
 }
 
+const GREETING = /^dear\b.*,$/i
+const SIGN_OFF =
+  /^(kind regards|best regards|warm regards|regards|best wishes|sincerely|yours sincerely|yours faithfully|yours truly),?$/i
+
+// The model is never given the candidate's name (the profile is not sent), so it
+// signs with a stand-in. The name is put in here, after the model has written,
+// and the blank lines the model puts around the greeting and the sign-off are
+// taken out: they are not paragraphs, and the checker counts them as such.
+export function finishLetter(
+  text: string,
+  name: string | null | undefined,
+): string {
+  const lines = text.split("\n").map((l) => l.trimEnd())
+  const first = lines.findIndex((l) => l.trim() !== "")
+  if (first >= 0 && GREETING.test(lines[first].trim())) {
+    while (lines[first + 1]?.trim() === "") lines.splice(first + 1, 1)
+  }
+  let signOff = lines.findLastIndex((l) => SIGN_OFF.test(l.trim()))
+  if (signOff > 0) {
+    while (lines[signOff - 1]?.trim() === "") {
+      lines.splice(signOff - 1, 1)
+      signOff--
+    }
+    const after = lines.slice(signOff + 1)
+    while (after[0]?.trim() === "") after.shift()
+    const stand = after.findIndex((l) => l.trim() !== "")
+    const label = name?.trim()
+    // Only the name line is replaced: any other line the model wrote stays, so
+    // the checks still see it.
+    const rest = !label
+      ? after
+      : stand < 0
+        ? [label]
+        : after.map((l, i) => (i === stand ? label : l))
+    return [...lines.slice(0, signOff + 1), ...rest].join("\n").trim()
+  }
+  return lines.join("\n").trim()
+}
+
 export async function writeCoverLetter(
   input: WritingInput,
   snapshot: ProfileSnapshot,
@@ -271,12 +310,16 @@ export async function writeCoverLetter(
   // The checks see what the prompt shows, and no more: a posting can be 100,000
   // characters long, and the checks run on every attempt.
   const posting = input.description.slice(0, MAX_DESCRIPTION_CHARS)
+  // What is judged, stored and shown is the finished letter; the model is only
+  // ever sent its own raw text (in the retry), never the name.
+  const name = snapshot.profile?.name
+  const finished = (text: string) => finishLetter(text, name)
   const issuesOf = (text: string) =>
     letterTooLong(text)
       ? [letterTooLongIssue(text)]
       : [
-          ...checkCoverLetter(text, input),
-          ...checkGrounding(text, snapshot, posting, allowed),
+          ...checkCoverLetter(finished(text), input),
+          ...checkGrounding(finished(text), snapshot, posting, allowed),
         ]
   const ask = async (user: string) =>
     (
@@ -300,7 +343,7 @@ export async function writeCoverLetter(
     }
   }
   const firstIssues = issuesOf(first)
-  if (firstIssues.length === 0) return { text: first, warnings: [] }
+  if (firstIssues.length === 0) return { text: finished(first), warnings: [] }
 
   let second: string
   try {
@@ -309,21 +352,22 @@ export async function writeCoverLetter(
     // The first attempt, with its problems shown (an over-long one has no text).
     return letterTooLong(first)
       ? { text: "", warnings: firstIssues, reason: "too_long" }
-      : { text: first, warnings: firstIssues, reason: "model_error" }
+      : { text: finished(first), warnings: firstIssues, reason: "model_error" }
   }
   const secondIssues = issuesOf(second)
   // An over-long answer is never kept: no text, or the other attempt.
   if (letterTooLong(second)) {
     return letterTooLong(first)
       ? { text: "", warnings: secondIssues, reason: "too_long" }
-      : { text: first, warnings: firstIssues }
+      : { text: finished(first), warnings: firstIssues }
   }
-  if (letterTooLong(first)) return { text: second, warnings: secondIssues }
+  if (letterTooLong(first))
+    return { text: finished(second), warnings: secondIssues }
   // The attempt with fewer problems; the retry on a tie. The problems that are
   // left are shown to the owner, not cleaned away.
   return secondIssues.length <= firstIssues.length
-    ? { text: second, warnings: secondIssues }
-    : { text: first, warnings: firstIssues }
+    ? { text: finished(second), warnings: secondIssues }
+    : { text: finished(first), warnings: firstIssues }
 }
 
 export async function writeMotivation(

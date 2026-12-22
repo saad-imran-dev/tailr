@@ -6,6 +6,7 @@ import {
   type WritingInput,
   checkCoverLetter,
   checkGrounding,
+  finishLetter,
   writeCoverLetter,
   writeMotivation,
   writeSummary,
@@ -700,18 +701,31 @@ describe("m8: the greeting and the sign-off are part of the letter", () => {
     ).toEqual([])
   })
 
-  it("checks them for grounding, and allows the candidate's own name", async () => {
+  it("checks names for grounding, and puts the candidate's own name under the sign-off", async () => {
     const mine = await writeCoverLetter(
       input,
       snapshot,
       fakeLlm({ text: inside }),
     )
     expect(mine.warnings).toEqual([])
-    const other = inside.replace("Ada Lovelace", "Maria Rossi")
+    // A foreign name under the sign-off is replaced by the candidate's.
+    const signed = inside.replace("Ada Lovelace", "Maria Rossi")
+    const fixed = await writeCoverLetter(
+      input,
+      snapshot,
+      fakeLlm({ text: signed }),
+    )
+    expect(fixed.text).not.toContain("Rossi")
+    expect(fixed.text).toContain("Ada Lovelace")
+    // A foreign name in the body is still caught.
+    const inBody = inside.replace(
+      "I am applying for",
+      "Maria Rossi recommended that I apply. I am applying for",
+    )
     const out = await writeCoverLetter(
       input,
       snapshot,
-      fakeLlm({ text: other }, { text: other }),
+      fakeLlm({ text: inBody }, { text: inBody }),
     )
     expect(out.warnings.join(" ")).toContain("Rossi")
   })
@@ -981,5 +995,79 @@ describe("a redaction placeholder in the evidence", () => {
     const out = await writeSummary(redacted, snapshot, llm)
     expect(out.usedFallback).toBe(true)
     expect(out.reason).toBe("checks_failed")
+  })
+})
+
+describe("finishLetter", () => {
+  const body = "I am applying for the role.\n\nMy work fits it.\n\nThank you."
+
+  it("puts the candidate's name under the sign-off", () => {
+    const text = `Dear Team,\n${body}\nKind regards,\nThe Candidate`
+    expect(finishLetter(text, "Ada Lovelace")).toBe(
+      `Dear Team,\n${body}\nKind regards,\nAda Lovelace`,
+    )
+  })
+
+  it("removes the blank lines around the greeting and the sign-off, and keeps the body's", () => {
+    const text = `Dear Team,\n\n${body}\n\nBest regards,\n\nSomeone`
+    expect(finishLetter(text, "Ada Lovelace")).toBe(
+      `Dear Team,\n${body}\nBest regards,\nAda Lovelace`,
+    )
+  })
+
+  it("makes the paragraph count the body's, not the greeting's and the sign-off's", () => {
+    const out = finishLetter(
+      `Dear Team,\n\n${body}\n\nKind regards,\n\nThe Candidate`,
+      "Ada Lovelace",
+    )
+    expect(out.split(/\n\s*\n/)).toHaveLength(3)
+  })
+
+  it("leaves what follows the sign-off alone when no name is known", () => {
+    const text = `Dear Team,\n${body}\nKind regards,\nThe Candidate`
+    expect(finishLetter(text, null)).toBe(text)
+    expect(finishLetter(text, "  ")).toBe(text)
+  })
+
+  it("replaces only the name line, and keeps any line after it", () => {
+    const text = `Dear Team,\n${body}\nKind regards,\nThe Candidate\nMilan, Italy`
+    expect(finishLetter(text, "Ada Lovelace")).toBe(
+      `Dear Team,\n${body}\nKind regards,\nAda Lovelace\nMilan, Italy`,
+    )
+  })
+
+  it("changes nothing in a letter with no sign-off", () => {
+    const text = `Dear Team,\n${body}`
+    expect(finishLetter(text, "Ada Lovelace")).toBe(text)
+  })
+})
+
+describe("the letter's sign-off in writeCoverLetter", () => {
+  const signed = (name: string) =>
+    `${goodLetter().replace("Dear Hiring Team, ", "Dear Hiring Team,\n\n")}\n\nKind regards,\n\n${name}`
+
+  it("is the candidate's name, and the letter then passes the paragraph limit", async () => {
+    const llm = fakeLlm({ text: signed("The Candidate") })
+    const out = await writeCoverLetter(input, snapshot, llm)
+    expect(out.text.endsWith("Kind regards,\nAda Lovelace")).toBe(true)
+    expect(out.warnings).toEqual([])
+    expect(llm).toHaveBeenCalledTimes(1)
+  })
+
+  it("never reaches the model: not in the prompt, not in the retry", async () => {
+    const llm = fakeLlm(
+      {
+        text: signed("The Candidate").replace(
+          "Thank you for reading.",
+          "Cut errors by 73%.",
+        ),
+      },
+      { text: signed("The Candidate") },
+    )
+    await writeCoverLetter(input, snapshot, llm)
+    expect(llm).toHaveBeenCalledTimes(2)
+    for (const call of llm.mock.calls) {
+      expect((call[0] as { user: string }).user).not.toContain("Ada Lovelace")
+    }
   })
 })
