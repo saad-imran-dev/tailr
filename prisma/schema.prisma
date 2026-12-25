@@ -105,6 +105,13 @@ model CvVariant {
   skillOrder          String[]
   experienceBulletIds String[]
   projectIds          String[]
+  // Candidates the job ranks, per role (a superset of experienceBulletIds, which
+  // stays the default selection). Empty means: only the default selection.
+  poolBulletIds       String[] @default([])
+  // How many bullets to show per role, by experience id. A role without an
+  // entry shows as many as its default selection has.
+  bulletQuotas        Json     @default("{}")
+  skillQuota          Int      @default(14)
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 }

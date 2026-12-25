@@ -120,7 +120,7 @@ describe("rerenderPdf", () => {
     expect(app.pdfPath).toBe("saved/applications/abcd1234abcd1234/cv.pdf")
   })
 
-  it("starts from the whole variant and falls back to the relevant bullets when it runs over one page", async () => {
+  it("starts from the whole quota and lowers it by a bullet, dropping the lowest ranked, when it runs over one page", async () => {
     prismaMock.application.findUnique.mockResolvedValue(
       stored({ searchProfileId: "sp1" }),
     )
@@ -155,7 +155,7 @@ describe("rerenderPdf", () => {
         ...snapshot,
         experiences: [{ ...snapshot.experiences[0], bullets }],
       })),
-      // The whole variant runs to two pages; the relevant bullets fit one.
+      // The whole quota runs to two pages; one bullet fewer fits one.
       pdf: vi.fn(async ({ outPath }: { outPath: string }) => {
         await mkdir(path.dirname(outPath), { recursive: true })
         await writeFile(outPath, renders++ === 0 ? twoPages : onePage)
@@ -167,7 +167,14 @@ describe("rerenderPdf", () => {
     expect(calls).toHaveLength(2)
     expect(calls[0][0].cv.selectedExperiences[0].bullets).toHaveLength(5)
     const printed = calls[1][0].cv.selectedExperiences[0].bullets
-    expect(printed).toEqual(["Bullet b1", "Bullet b5"])
+    // The cited bullet goes first; the rest keep their order, and the last,
+    // lowest-ranked one is the bullet the lower level gives up.
+    expect(printed).toEqual([
+      "Bullet b5",
+      "Bullet b1",
+      "Bullet b2",
+      "Bullet b3",
+    ])
     expect(printed).not.toContain("Bullet b4")
   })
 
