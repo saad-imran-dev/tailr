@@ -380,6 +380,90 @@ describe("pickVariant", () => {
   })
 })
 
+describe("pickVariant: breaking a tie", () => {
+  const v = (
+    id: string,
+    bullets: string[],
+    extra: { poolBulletIds?: string[]; skillOrder?: string[] } = {},
+  ) => ({ ...variant(id, bullets), ...extra })
+
+  it("goes by the bullets in the pool when the defaults tie", () => {
+    const reqs = [{ bulletId: "b1" }, { bulletId: "b5" }]
+    expect(
+      pickVariant(
+        [v("a", ["b1"]), v("b", ["b1"], { poolBulletIds: ["b5"] })],
+        reqs,
+      ),
+    ).toBe("b")
+  })
+
+  it("counts a must-have in the pool for more than a nice-to-have", () => {
+    const reqs = [
+      { bulletId: "b5", must: false },
+      { bulletId: "b6", must: false },
+      { bulletId: "b7", must: true },
+    ]
+    expect(
+      pickVariant(
+        [
+          v("a", [], { poolBulletIds: ["b5", "b6"] }),
+          v("b", [], { poolBulletIds: ["b7"] }),
+        ],
+        reqs,
+      ),
+    ).toBe("b")
+  })
+
+  it("goes by the skills the requirements name when the pool ties too", () => {
+    const reqs = [
+      { bulletId: null, text: "Experience with AWS and Docker", must: true },
+    ]
+    expect(
+      pickVariant(
+        [
+          v("a", [], { skillOrder: ["Python"] }),
+          v("b", [], { skillOrder: ["AWS", "Docker"] }),
+        ],
+        reqs,
+      ),
+    ).toBe("b")
+  })
+
+  it("matches a skill whole, not inside another word", () => {
+    const reqs = [{ bulletId: null, text: "We use sqlite", must: true }]
+    expect(
+      pickVariant(
+        [
+          v("a", [], { skillOrder: ["Go"] }),
+          v("b", [], { skillOrder: ["SQL"] }),
+        ],
+        reqs,
+      ),
+    ).toBe("a")
+  })
+
+  it("lets the default bullets decide first, whatever the pool and skills say", () => {
+    const reqs = [
+      { bulletId: "b1", text: "AWS", must: true },
+      { bulletId: "b5", text: "AWS", must: true },
+    ]
+    expect(
+      pickVariant(
+        [
+          v("a", ["b1"]),
+          v("b", [], { poolBulletIds: ["b1", "b5"], skillOrder: ["AWS"] }),
+        ],
+        reqs,
+      ),
+    ).toBe("a")
+  })
+
+  it("still gives a full tie to the first variant given", () => {
+    const reqs = [{ bulletId: null, text: "Kubernetes", must: true }]
+    expect(pickVariant([v("a", []), v("b", [])], reqs)).toBe("a")
+  })
+})
+
 describe("the packet number", () => {
   it("is the next number of the database counter, and the alias carries it", async () => {
     prismaMock.$queryRaw.mockResolvedValue([{ n: 7n }])
@@ -625,6 +709,34 @@ describe("prepareApplication", () => {
     expect(
       prismaMock.application.create.mock.calls[0][0].data.cvVariantId,
     ).toBe("v2")
+  })
+
+  it("asks for the search profile's variants in name order, so a tie always goes to the same one", async () => {
+    prismaMock.searchProfile.findUnique.mockResolvedValue({
+      ...sp,
+      cvVariantIds: ["v2", "v3"],
+    })
+    prismaMock.cvVariant.findMany.mockResolvedValue([
+      variant("v2", []),
+      variant("v3", []),
+    ])
+    await prepareApplication("job1", {}, deps())
+    expect(prismaMock.cvVariant.findMany).toHaveBeenCalledWith({
+      where: { id: { in: ["v2", "v3"] } },
+      orderBy: { name: "asc" },
+    })
+  })
+
+  it("asks for all variants in name order when the search profile names none", async () => {
+    prismaMock.searchProfile.findUnique.mockResolvedValue({
+      ...sp,
+      cvVariantIds: [],
+    })
+    prismaMock.cvVariant.findMany.mockResolvedValue([variant("v1", [])])
+    await prepareApplication("job1", {}, deps())
+    expect(prismaMock.cvVariant.findMany).toHaveBeenCalledWith({
+      orderBy: { name: "asc" },
+    })
   })
 
   it("rejects a variant id that does not exist", async () => {

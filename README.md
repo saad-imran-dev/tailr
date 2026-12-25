@@ -38,7 +38,7 @@ Do these in order. Nothing here is hard-coded to one person: your names, clients
 7. **Import LinkedIn.** Upload the ZIP at `/import`. Positions become experiences with one bullet per description line, and skills, education, certifications and languages are added. Uploading the same ZIP again creates nothing (the second summary shows only `skipped`).
 8. **Generate candidates.** `npm run gen:candidates` collects Shortcut and GitHub activity, drafts bullet candidates with Claude and writes `saved/candidates.json` (git-ignored). It prints counts and warnings only.
 9. **Review.** Open `/candidates`: edit the text, skills and metric, pick the experience or project it belongs to, then Accept (a bullet is created on the profile) or Reject. Hide puts a card away for this session only.
-10. **Create CV variants** at `/cv-variants` (for example Backend, Full-stack, Student).
+10. **Create CV variants** at `/cv-variants` (for example Backend, Full-stack, Student). A variant is a recipe, not a finished list: its **pool** is the bullets that may be shown, its **quotas** say how many to show per role (and how many skills), and its **default** bullets are what shows when a job gives nothing to rank by, and win a tie. "Generate pool" fills the pool with the default bullets plus the bullets that carry at least 3 of the variant's skills (at most 25 per role) and sets each quota to the number of defaults; adjust them by hand afterwards and press Save. Each job then ranks the pool and shows the top bullets of each role, most relevant first. It never rewrites a bullet. See "How the CV is chosen".
 
 11. **Create Search Profiles** at `/search-profiles` (button "Add starter profiles", then edit). Nothing is hard-coded: queries, locations, countries, job types, exclusions and the minimum score are all yours. Set the work-rights answers on at least one profile. **Put your own country (for example Italy) in the countries of the remote profile**: a remote job that names another country ("Remote - US") is rejected only when the profile lists countries and none of them matches; with an empty list it is accepted.
 12. **Check the readiness checklist.** `/jobs` shows what is missing, and discovery and scoring refuse to run until it is empty: a profile, one role with at least 3 bullets, one CV variant, and one enabled search profile with both work-rights answers.
@@ -60,7 +60,7 @@ Before the first real run, read "Caveats", "Calibrating the first real run", "Fi
 | `/generate` | Paste a job description, get a tailored CV (Gemini) and print or save it as a PDF; unchanged by the career engine |
 | `/import` | Upload a LinkedIn export ZIP; shows what was created and what was skipped |
 | `/candidates` | Review the generated bullet candidates; Accept, Reject, Hide; a failed save of the decision can be retried without creating a second bullet |
-| `/cv-variants` | Named CV variants (which skills and bullets each one shows) |
+| `/cv-variants` | Named CV variants: the pool of bullets, how many to show per role, the skill quota, the default bullets and the projects each one shows |
 | `/search-profiles` | Create, edit and delete search profiles; "Add starter profiles" adds four examples you then edit |
 | `/jobs` | Readiness checklist, "Discover now" and "Score new" buttons (the page polls the background run every 3 s), and the jobs by status with score, coverage evidence, ghost chips and liveness; Dismiss; "Prepare packet" on a shortlisted job |
 | `/applications` | The packets: status, score, CV variant, applied date, warnings; set the status of several at once (not "applied": that is done on the packet) |
@@ -323,6 +323,18 @@ What it will and will not do:
 - **Errors are codes.** A failure prints a code and a fixed message such as `Set IMAP_PASSWORD in .env`; it never prints what the server said, because that can contain your user name.
 - **The Inbox page** (`/inbox`) lists replies: offers and rejections first, then suggested status changes (Accept or Dismiss: a suggestion is only offered while its status is still ahead of the packet's), replies to packets you have not marked applied ("Mark applied?"), interviews, assessments and screens, mail with no packet (pick one and Assign), and the latest mail. A rejection or an offer is never applied by itself: it waits there for you. Mail text is shown as plain text only (never as links or markup). A class that a model guessed, not a phrase rule, is worded "Possibly". The page never sends mail.
 - **The route.** `POST /api/mail/sync` does the same and returns counts only. The Inbox page's "Sync now" button calls it. It needs the header `x-tailr-action: sync` (a web page on another site cannot add a custom header without a preflight that the route does not answer), and a request with a foreign `Origin` is refused; the real protection against other machines is that Tailr listens on `127.0.0.1` only (next section). There is no scheduler: run it by hand.
+
+
+## How the CV is chosen
+
+The CV of a packet is built from the variant, with no model involved in choosing the lines (the summary is the only text a model writes):
+
+- **Bullets.** Each role shows the top *quota* bullets of the variant's pool, ranked by the posting: the bullet the scorer cited for a requirement counts most (3 for a must-have, 1 otherwise), then a skill the bullet carries that a requirement names (1 or 0.5), then the share of a requirement's words the bullet uses. A tie goes to a default bullet, then to the stored order, so a posting that touches nothing shows your defaults. Up to 3 bullets the scorer cited from outside the pool may join, from a role the variant shows. A role with a quota of 0 is left out.
+- **Skills.** The whole profile is ranked: skills the posting names first (a must-have before a nice-to-have), then the variant's order. The top *skill quota* (14 unless you change it) are shown.
+- **Projects.** The variant's listed projects, exactly as they are.
+- **No requirements** (nothing to rank by): the default bullets, capped by the quotas.
+- **One-page profiles** (internship, part-time, student jobs): if the CV runs past one page, the quotas are lowered a bullet at a time (never below 2 per role) and the skills are cut, and the projects are left alone. If it still does not fit, the CV is two clean pages.
+- A variant that has no pool (as before) shows its default bullets, ranked.
 
 ## Notes / constraints
 

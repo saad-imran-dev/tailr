@@ -15,7 +15,7 @@ import {
   sanitizeLine,
   sanitizeSnapshot,
 } from "./sanitize-inputs"
-import { cvForJob, levelsFor } from "./select"
+import { cvForJob, levelsFor, mentions } from "./select"
 import {
   PACKET_ID_SHAPE,
   PDF_FAILED_WARNING,
@@ -223,17 +223,46 @@ export function buildAnswers(args: {
 
 // ------------------------------------------------------------------ variant
 
+// The variant that suits the posting best, by, in turn:
+//  1. how many requirements cite a bullet in its default selection;
+//  2. on a tie, how much the requirements cite a bullet it could show, default
+//     or pool (a must-have counts 3, other 1);
+//  3. on a tie, how many of its listed skills the requirements name (a must-have
+//     counts 2, other 1), a sign of its theme;
+//  4. on a tie, the first in the order given. Callers pass the variants in name
+//     order, so a tie is settled the same way every time.
+// Among your 69 scored jobs the first rule alone left 60 tied.
 export function pickVariant(
   variants: (VariantLike & { id: string })[],
-  requirements: { bulletId: string | null }[],
+  requirements: { bulletId: string | null; text?: string; must?: boolean }[],
 ): string | null {
-  let best: { id: string; hits: number } | null = null
+  const keyOf = (v: VariantLike): number[] => {
+    const defaults = new Set(v.experienceBulletIds)
+    const pool = new Set([...defaults, ...(v.poolBulletIds ?? [])])
+    return [
+      requirements.filter((r) => r.bulletId && defaults.has(r.bulletId)).length,
+      requirements.reduce(
+        (sum, r) =>
+          sum + (r.bulletId && pool.has(r.bulletId) ? (r.must ? 3 : 1) : 0),
+        0,
+      ),
+      requirements.reduce(
+        (sum, r) =>
+          sum +
+          (r.must ? 2 : 1) *
+            v.skillOrder.filter((k) => mentions(r.text ?? "", k)).length,
+        0,
+      ),
+    ]
+  }
+  const later = (a: number[], b: number[]) => {
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] > b[i]
+    return false
+  }
+  let best: { id: string; key: number[] } | null = null
   for (const v of variants) {
-    const ids = new Set(v.experienceBulletIds)
-    const hits = requirements.filter(
-      (r) => r.bulletId && ids.has(r.bulletId),
-    ).length
-    if (!best || hits > best.hits) best = { id: v.id, hits }
+    const key = keyOf(v)
+    if (!best || later(key, best.key)) best = { id: v.id, key }
   }
   return best?.id ?? null
 }
@@ -394,9 +423,15 @@ export async function prepareApplication(
     const own = sp?.cvVariantIds.length
       ? await prisma.cvVariant.findMany({
           where: { id: { in: sp.cvVariantIds } },
+          orderBy: { name: "asc" },
         })
       : []
-    const pool = own.length > 0 ? own : await prisma.cvVariant.findMany()
+    // In name order: a tie between variants goes to the first, and without an
+    // order the database returns rows in whatever order they were last written.
+    const pool =
+      own.length > 0
+        ? own
+        : await prisma.cvVariant.findMany({ orderBy: { name: "asc" } })
     const id = pickVariant(pool, requirements)
     variant = pool.find((v) => v.id === id) ?? null
   }

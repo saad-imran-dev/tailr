@@ -9,6 +9,12 @@ const updateSchema = z.object({
   skillOrder: z.array(z.string()).optional(),
   experienceBulletIds: z.array(z.string()).optional(),
   projectIds: z.array(z.string()).optional(),
+  poolBulletIds: z.array(z.string()).optional(),
+  // Bullets to show per role, by experience id.
+  bulletQuotas: z
+    .record(z.string(), z.number().int().min(0).max(50))
+    .optional(),
+  skillQuota: z.number().int().min(1).max(60).optional(),
 })
 
 export async function PUT(

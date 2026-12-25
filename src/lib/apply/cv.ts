@@ -6,6 +6,11 @@ export type VariantLike = {
   skillOrder: string[]
   experienceBulletIds: string[]
   projectIds: string[]
+  // The pool the job ranks and the quotas that cap what is shown (see select.ts).
+  // Absent or empty: the variant's default selection is the whole pool.
+  poolBulletIds?: string[]
+  bulletQuotas?: unknown
+  skillQuota?: number
 }
 
 // A CV made only of what the variant selects. Nothing is rewritten: bullets are

@@ -9,6 +9,9 @@ type Variant = {
   skillOrder: string[]
   experienceBulletIds: string[]
   projectIds: string[]
+  poolBulletIds: string[]
+  bulletQuotas: Record<string, number>
+  skillQuota: number
 }
 
 type Bullet = { id: string; text: string }
@@ -125,10 +128,28 @@ function VariantCard({
           .filter(Boolean),
         experienceBulletIds: v.experienceBulletIds,
         projectIds: v.projectIds,
+        poolBulletIds: v.poolBulletIds,
+        bulletQuotas: v.bulletQuotas,
+        skillQuota: v.skillQuota,
       }),
     })
     if (!res.ok) {
       setError((await res.json()).error ?? "Save failed")
+      return
+    }
+    setError("")
+    onChanged()
+  }
+  async function generate() {
+    if (
+      !confirm(
+        "Replace the pool and the bullet quotas with generated ones? Your edits to them are lost.",
+      )
+    )
+      return
+    const res = await fetch(`/api/cv-variants/${v.id}/pool`, { method: "POST" })
+    if (!res.ok) {
+      setError((await res.json()).error ?? "Could not generate the pool")
       return
     }
     setError("")
@@ -140,7 +161,7 @@ function VariantCard({
     onChanged()
   }
 
-  function toggle(key: "experienceBulletIds" | "projectIds", id: string) {
+  function toggle(key: "projectIds", id: string) {
     setV((prev) => ({
       ...prev,
       [key]: prev[key].includes(id)
@@ -148,6 +169,42 @@ function VariantCard({
         : [...prev[key], id],
     }))
   }
+  // A default bullet is always in the pool: turning one on adds it to the pool,
+  // and taking a bullet out of the pool takes it out of the defaults too.
+  const inPool = (id: string) =>
+    v.poolBulletIds.includes(id) || v.experienceBulletIds.includes(id)
+  function toggleDefault(id: string) {
+    setV((prev) => {
+      const on = prev.experienceBulletIds.includes(id)
+      return {
+        ...prev,
+        experienceBulletIds: on
+          ? prev.experienceBulletIds.filter((x) => x !== id)
+          : [...prev.experienceBulletIds, id],
+        poolBulletIds: prev.poolBulletIds.includes(id)
+          ? prev.poolBulletIds
+          : [...prev.poolBulletIds, id],
+      }
+    })
+  }
+  function togglePool(id: string) {
+    setV((prev) => {
+      const on =
+        prev.poolBulletIds.includes(id) || prev.experienceBulletIds.includes(id)
+      return {
+        ...prev,
+        poolBulletIds: on
+          ? prev.poolBulletIds.filter((x) => x !== id)
+          : [...prev.poolBulletIds, id],
+        experienceBulletIds: on
+          ? prev.experienceBulletIds.filter((x) => x !== id)
+          : prev.experienceBulletIds,
+      }
+    })
+  }
+  const quotaOf = (e: Experience) =>
+    v.bulletQuotas[e.id] ??
+    e.bullets.filter((b) => v.experienceBulletIds.includes(b.id)).length
 
   return (
     <section className="bg-white border rounded p-4 space-y-3">
@@ -172,28 +229,83 @@ function VariantCard({
           onChange={(e) => setSkillsText(e.target.value)}
         />
       </Field>
+      <Field label="Skills to show (the job's skills first, then this order)">
+        <input
+          type="number"
+          min={1}
+          max={60}
+          className={`${inp} w-24`}
+          value={v.skillQuota}
+          onChange={(e) =>
+            setV({ ...v, skillQuota: Math.max(1, Number(e.target.value) || 1) })
+          }
+        />
+      </Field>
       <div className="space-y-2">
-        <div className="text-sm font-medium text-gray-600">Bullets</div>
+        <div className="flex items-center gap-3">
+          <div className="text-sm font-medium text-gray-600">Bullets</div>
+          <button className={btnSm} onClick={generate}>
+            Generate pool
+          </button>
+        </div>
+        <p className="text-xs text-gray-500">
+          Each job ranks the pool and shows the top number for each role. The
+          default is what shows when a job gives nothing to rank by, and wins a
+          tie.
+        </p>
         {experiences.map((e) => (
           <div key={e.id} className="border rounded p-2 bg-gray-50 space-y-1">
             <div className="text-sm font-medium">
               {e.role} · {e.company}
             </div>
+            <label className="flex items-center gap-2 text-xs text-gray-600">
+              Bullets to show
+              <input
+                type="number"
+                min={0}
+                max={50}
+                className={`${inp} w-16`}
+                value={quotaOf(e)}
+                onChange={(ev) =>
+                  setV({
+                    ...v,
+                    bulletQuotas: {
+                      ...v.bulletQuotas,
+                      [e.id]: Math.max(0, Number(ev.target.value) || 0),
+                    },
+                  })
+                }
+              />
+              of {e.bullets.filter((b) => inPool(b.id)).length} in the pool
+            </label>
             {e.bullets.map((b) => (
-              <label key={b.id} className="flex gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={v.experienceBulletIds.includes(b.id)}
-                  onChange={() => toggle("experienceBulletIds", b.id)}
-                />
-                {b.text}
-              </label>
+              <div key={b.id} className="flex gap-3 text-sm">
+                <label className="flex gap-1 text-xs text-gray-600 shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={inPool(b.id)}
+                    onChange={() => togglePool(b.id)}
+                  />
+                  pool
+                </label>
+                <label className="flex gap-1 text-xs text-gray-600 shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={v.experienceBulletIds.includes(b.id)}
+                    onChange={() => toggleDefault(b.id)}
+                  />
+                  default
+                </label>
+                <span>{b.text}</span>
+              </div>
             ))}
           </div>
         ))}
       </div>
       <div className="space-y-1">
-        <div className="text-sm font-medium text-gray-600">Projects</div>
+        <div className="text-sm font-medium text-gray-600">
+          Projects (all of these are shown, as they are)
+        </div>
         {projects.map((p) => (
           <label key={p.id} className="flex gap-2 text-sm">
             <input
